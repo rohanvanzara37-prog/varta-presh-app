@@ -13,8 +13,8 @@ const TABS: {
   label: string;
   Icon: React.ComponentType<{ className?: string }>;
 }[] = [
-  { id: 'terminal', label: 'Terminal', Icon: CandlestickChart },
-  { id: 'ai', label: 'AI Suite', Icon: Sparkles },
+  { id: 'terminal', label: 'Chart', Icon: CandlestickChart },
+  { id: 'ai', label: 'AI Analysis', Icon: Sparkles },
   { id: 'news', label: 'News', Icon: Newspaper },
   { id: 'academy', label: 'Academy', Icon: GraduationCap },
 ];
@@ -42,7 +42,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
               type="button"
               onClick={() => onSelectTab(id)}
               aria-current={isActive ? 'page' : undefined}
-              className="relative min-h-[48px] h-full flex flex-col items-center justify-center gap-1 cursor-pointer transition-all duration-200 active:scale-95"
+              className="relative min-h-[48px] h-full flex flex-col items-center justify-center gap-1 cursor-pointer transition-transform duration-100 active:scale-95"
               style={{
                 color: isActive ? '#F59E0B' : 'var(--vp-text)',
               }}

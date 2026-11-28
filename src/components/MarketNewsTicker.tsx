@@ -330,7 +330,7 @@ export const MarketNewsTicker: React.FC<MarketNewsTickerProps> = ({ onOpenNewsTa
                 {errorMsg}
               </p>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-64 overflow-y-auto no-scrollbar pr-1">
                 {filteredItems.map((item) => (
                   <button
                     key={item.id}

@@ -176,8 +176,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     const chart = createChart(el, {
       autoSize: true,
       layout: {
-        background: { type: ColorType.Solid, color: isDark ? '#05070D' : '#FFFFFF' },
-        textColor: isDark ? '#FFFFFF' : '#131722',
+        background: { type: ColorType.Solid, color: isDark ? '#060911' : '#FFFFFF' },
+        textColor: isDark ? '#FFFFFF' : '#0F172A',
         fontFamily: '"JetBrains Mono", ui-monospace, monospace',
         fontSize: 10,
         attributionLogo: false,
@@ -190,11 +190,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         mode: CrosshairMode.Normal,
         vertLine: {
           color: 'rgba(245, 158, 11, 0.75)',
-          labelBackgroundColor: '#0F1626',
+          labelBackgroundColor: isDark ? '#0F1626' : '#0F172A',
         },
         horzLine: {
           color: 'rgba(245, 158, 11, 0.75)',
-          labelBackgroundColor: '#0F1626',
+          labelBackgroundColor: isDark ? '#0F1626' : '#0F172A',
         },
       },
       handleScroll: {
@@ -220,7 +220,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         mouse: true,
       },
       timeScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E5E7EB',
+        borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 8,
@@ -231,7 +231,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         shiftVisibleRangeOnNewBar: false,
       },
       rightPriceScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E5E7EB',
+        borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
         autoScale: true,
         scaleMargins: { top: 0.14, bottom: 0.14 },
       },
@@ -308,16 +308,16 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   useEffect(() => {
     chartApiRef.current?.applyOptions({
       layout: {
-        background: { type: ColorType.Solid, color: isDark ? '#05070D' : '#FFFFFF' },
-        textColor: isDark ? '#FFFFFF' : '#131722',
+        background: { type: ColorType.Solid, color: isDark ? '#060911' : '#FFFFFF' },
+        textColor: isDark ? '#FFFFFF' : '#0F172A',
         fontFamily: '"JetBrains Mono", ui-monospace, monospace',
       },
       grid: {
         vertLines: { color: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(148, 163, 184, 0.15)' },
         horzLines: { color: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(148, 163, 184, 0.15)' },
       },
-      timeScale: { borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E5E7EB' },
-      rightPriceScale: { borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E5E7EB' },
+      timeScale: { borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0' },
+      rightPriceScale: { borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0' },
     });
     overlayRedrawRef.current?.();
   }, [isDark]);
@@ -724,9 +724,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     <div className="h-full min-h-0 flex flex-col gap-1.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-hidden">
       {/* 1. Ultra-Compact Top Bar: Full Unclipped Pair Selector + Timeframe + Layers + Scan */}
       <div className="flex items-center justify-between gap-1.5 rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2 py-1 shrink-0 shadow-[var(--vp-card-shadow)]">
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <select
-            aria-label="AI Suite trading pair"
+            aria-label="AI Analysis trading pair"
             value={symbol}
             onChange={(e) => setSymbol(e.target.value as SmcSymbol)}
             className="shrink-0 w-auto rounded-lg border border-[#F59E0B] bg-[#F59E0B] px-2.5 py-1 text-[11px] font-extrabold text-[#060911] outline-none cursor-pointer whitespace-nowrap"
@@ -737,6 +737,19 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </option>
             ))}
           </select>
+
+          <span
+            aria-label="Live market feed and spread"
+            className="hidden sm:inline-flex items-center gap-1 rounded-full border border-[#10B981]/50 bg-[#10B981]/12 px-2 py-0.5 text-[9.5px] font-mono-tabular font-bold text-[#10B981] whitespace-nowrap shrink-0 shadow-[0_0_12px_rgba(16,185,129,0.28)]"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-pulse shadow-[0_0_6px_#10B981]" />
+            <span>
+              Live • {(() => {
+                const spSpec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
+                return (spSpec.pipSize > 0 ? spSpec.spread / spSpec.pipSize : 0).toFixed(1);
+              })()} pips
+            </span>
+          </span>
         </div>
 
         <div className="flex items-center gap-1 min-w-0 flex-1 justify-end">
@@ -746,7 +759,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 key={tf}
                 type="button"
                 onClick={() => setTimeframe(tf)}
-                className={`rounded px-2 py-1 text-[10.5px] font-mono-tabular font-bold cursor-pointer uppercase whitespace-nowrap shrink-0 ${
+                className={`rounded px-2 py-1 text-[10.5px] font-mono-tabular font-bold cursor-pointer uppercase whitespace-nowrap shrink-0 transition-transform duration-100 active:scale-95 ${
                   timeframe === tf
                     ? 'bg-[#F59E0B] text-[#060911]'
                     : 'text-[var(--vp-text)] hover:text-[#F59E0B]'
@@ -794,8 +807,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         </div>
       </div>
 
-      {/* 2. Expanded AI Candlestick Chart Stage (Instant Load, Deep Obsidian #05070D, Touch-Smooth 60fps) */}
-      <div className="relative flex-1 min-h-[200px] rounded-xl border border-[var(--vp-border)] bg-[#05070D] overflow-hidden shadow-[var(--vp-card-shadow)]">
+      {/* 2. Expanded AI Candlestick Chart Stage */}
+      <div className="relative flex-1 min-h-[200px] rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] overflow-hidden shadow-[var(--vp-card-shadow)]">
         <div ref={chartContainerRef} className="smc-chart-host absolute inset-0 touch-none select-none" />
 
         <ChartCanvasOverlay
@@ -827,23 +840,25 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           }
         />
 
-        {/* Compact Bottom-Left Sniper Countdown Pill (never overlaps top-left pattern badges) */}
-        <div className="pointer-events-none absolute bottom-2 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[var(--vp-border)] bg-[#0F1626]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-bold text-[#FFFFFF] shadow-sm">
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              sniperTriggered ? 'bg-[#10B981] animate-ping' : 'bg-[#F59E0B] animate-pulse'
-            }`}
-          />
-          <span>
-            {sniperTriggered ? 'AI SIGNAL ACTIVE' : `Close ${formatMmSs(countdownSec)}`}
-          </span>
+        {/* Top-Left AI Signal Active Badge (separated from bottom-left Close timer) */}
+        {sniperTriggered && (
+          <div className="pointer-events-none absolute top-1.5 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[#10B981]/60 bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-extrabold text-[#10B981] shadow-sm">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-ping" />
+            <span>AI SIGNAL ACTIVE</span>
+          </div>
+        )}
+
+        {/* Compact Bottom-Left Candle Close Countdown Pill */}
+        <div className="pointer-events-none absolute bottom-2 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-bold text-[var(--vp-text)] shadow-sm">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B] animate-pulse" />
+          <span>Close {formatMmSs(countdownSec)}</span>
         </div>
 
         {/* Clean Layers Popover (Fibonacci unselected / OFF by default) */}
         {layersOpen && (
           <div
             role="menu"
-            aria-label="AI Suite Chart Layers"
+            aria-label="AI Analysis Chart Layers"
             className="absolute top-2 right-2 z-30 w-52 rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2 shadow-xl space-y-1.5"
           >
             <div className="flex items-center justify-between px-1 pb-1 border-b border-[var(--vp-border)]">
@@ -905,8 +920,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 <span
                   className="rounded px-1.5 py-0.5 text-[9px] font-mono-tabular font-bold shrink-0"
                   style={{
-                    backgroundColor: item.enabled ? '#10B981' : 'rgba(255,255,255,0.08)',
-                    color: '#FFFFFF',
+                    backgroundColor: item.enabled ? '#10B981' : 'var(--vp-control)',
+                    color: item.enabled ? '#FFFFFF' : 'var(--vp-text)',
                   }}
                 >
                   {item.enabled ? 'ON' : 'OFF'}
@@ -917,9 +932,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         )}
       </div>
 
-      {/* 3. Clean VIP AI Signal Card Directly Below Chart */}
+      {/* 3. Clean AI Analysis Signal Card Directly Below Chart */}
       <section
-        aria-label="VIP AI Signal Card"
+        aria-label="AI Analysis Signal Card"
         className="shrink-0 rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2.5 py-2 sm:px-3.5 sm:py-2.5 shadow-[var(--vp-card-shadow)] space-y-2"
       >
         {/* Top Header Row: Signal Badge, Readable Black-on-Gold Win Rate, RR */}
@@ -939,7 +954,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             >
               {vipSignal.winRatePct}% Win Rate
             </span>
-            <span className="rounded-md border border-[var(--vp-border)] bg-[#060911] px-2 py-0.5 text-[10.5px] font-mono-tabular font-extrabold text-[#FFFFFF] whitespace-nowrap">
+            <span className="rounded-md border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 py-0.5 text-[10.5px] font-mono-tabular font-extrabold text-[var(--vp-text)] whitespace-nowrap">
               {vipSignal.rrText} RR
             </span>
           </div>
@@ -947,42 +962,42 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
         {/* 4-Column Equal-Height Price Row (ENTRY, SL, TP 1, TP 2) */}
         <div className="grid grid-cols-4 items-stretch gap-1.5 font-mono-tabular">
-          <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[#060911] px-2 py-1.5 min-w-0">
-            <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[#FFFFFF] whitespace-nowrap">
+          <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 py-1.5 min-w-0">
+            <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[var(--vp-text)] whitespace-nowrap">
               <span className="h-1.5 w-1.5 rounded-full bg-[#FBBF24] shrink-0" />
               ENTRY
             </span>
-            <span className="block text-[11.5px] sm:text-xs font-extrabold text-[#FFFFFF] truncate">
+            <span className="block text-[11.5px] sm:text-xs font-extrabold text-[var(--vp-text)] truncate">
               {vipSignal.entry.toFixed(activeAssetSpec.precision)}
             </span>
           </div>
 
-          <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[#060911] px-2 py-1.5 min-w-0">
-            <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[#FFFFFF] whitespace-nowrap">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#FF2A5F] shrink-0" />
+          <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 py-1.5 min-w-0">
+            <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[var(--vp-text)] whitespace-nowrap">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#F43F5E] shrink-0" />
               SL
             </span>
-            <span className="block text-[11.5px] sm:text-xs font-extrabold text-[#FFFFFF] truncate">
+            <span className="block text-[11.5px] sm:text-xs font-extrabold text-[var(--vp-text)] truncate">
               {vipSignal.sl.toFixed(activeAssetSpec.precision)}
             </span>
           </div>
 
-          <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[#060911] px-2 py-1.5 min-w-0">
-            <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[#FFFFFF] whitespace-nowrap">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#00FFA3] shrink-0" />
+          <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 py-1.5 min-w-0">
+            <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[var(--vp-text)] whitespace-nowrap">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
               TP 1
             </span>
-            <span className="block text-[11.5px] sm:text-xs font-extrabold text-[#FFFFFF] truncate">
+            <span className="block text-[11.5px] sm:text-xs font-extrabold text-[var(--vp-text)] truncate">
               {vipSignal.tp1.toFixed(activeAssetSpec.precision)}
             </span>
           </div>
 
-          <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[#060911] px-2 py-1.5 min-w-0">
-            <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[#FFFFFF] whitespace-nowrap">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#00FFA3] shrink-0" />
+          <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 py-1.5 min-w-0">
+            <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[var(--vp-text)] whitespace-nowrap">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
               TP 2
             </span>
-            <span className="block text-[11.5px] sm:text-xs font-extrabold text-[#FFFFFF] truncate">
+            <span className="block text-[11.5px] sm:text-xs font-extrabold text-[var(--vp-text)] truncate">
               {vipSignal.tp2.toFixed(activeAssetSpec.precision)}
             </span>
           </div>
@@ -999,7 +1014,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           <button
             type="button"
             onClick={handleExecuteAiTrade}
-            className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[11px] font-extrabold text-[#FFFFFF] cursor-pointer whitespace-nowrap shrink-0 transition-all hover:brightness-110 active:scale-[0.98]"
+            className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[11px] font-extrabold text-[#FFFFFF] cursor-pointer whitespace-nowrap shrink-0 transition-transform duration-100 hover:brightness-110 active:scale-95"
             style={{
               backgroundColor: vipSignal.direction === 'BUY' ? '#10B981' : '#F43F5E',
               boxShadow:

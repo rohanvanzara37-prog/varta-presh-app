@@ -270,6 +270,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
     <div className="fixed inset-0 z-[130] flex justify-end" role="dialog" aria-modal="true" aria-label="Demo Trading Account Panel">
       <button
         type="button"
+        data-no-scale="true"
         aria-label="Close Demo Account Panel"
         onClick={onClose}
         className="flex-1 bg-black/45 backdrop-blur-[1px] cursor-pointer"
@@ -316,7 +317,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3 bg-[var(--vp-canvas)]">
+        <div className="flex-1 overflow-y-auto no-scrollbar px-3.5 py-3 space-y-3 bg-[var(--vp-canvas)]">
           {confirmingReset && (
             <div
               role="alertdialog"
@@ -1107,6 +1108,13 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
             )}
           </section>
         </div>
+
+        {/* Pro Version Footer */}
+        <footer className="shrink-0 border-t border-[var(--vp-border)] bg-[var(--vp-surface)] px-3.5 py-2 text-center">
+          <p className="text-[10px] font-semibold tracking-tight text-[var(--vp-muted)]">
+            TREDAURA Pro v1.0 • AI Market Analytics &amp; Paper Trading Simulator
+          </p>
+        </footer>
       </aside>
     </div>
   );

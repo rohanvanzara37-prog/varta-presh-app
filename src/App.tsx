@@ -229,6 +229,13 @@ export default function App() {
     loadJson<boolean>(STORAGE_KEYS.pushEnabled, true)
   );
   const [alertBanner, setAlertBanner] = useState<{ title: string; body: string } | null>(null);
+  const [orderToast, setOrderToast] = useState<{ id: number; side: 'BUY' | 'SELL'; message: string } | null>(null);
+
+  useEffect(() => {
+    if (!orderToast) return;
+    const timer = window.setTimeout(() => setOrderToast(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [orderToast]);
 
   // $1,000 Paper Demo Account State (fully persisted)
   const [demoAccount, setDemoAccount] = useState<DemoAccountState>(() => loadDemoAccount());
@@ -259,21 +266,21 @@ export default function App() {
     root.style.setProperty('--vp-surface', activePalette.surface);
     root.style.setProperty(
       '--vp-surface-glass',
-      isDark ? 'rgba(15, 22, 38, 0.94)' : 'rgba(248, 250, 252, 0.92)'
+      isDark ? 'rgba(15, 22, 38, 0.94)' : 'rgba(255, 255, 255, 0.94)'
     );
-    root.style.setProperty('--vp-header', isDark ? '#0F1626' : '#F1F5F9');
+    root.style.setProperty('--vp-header', isDark ? '#0F1626' : '#FFFFFF');
     root.style.setProperty('--vp-elevated', activePalette.elevated);
     root.style.setProperty('--vp-control', isDark ? '#162138' : '#E2E8F0');
     root.style.setProperty('--vp-text', activePalette.text);
     root.style.setProperty('--vp-muted', activePalette.mutedText);
     root.style.setProperty('--vp-border', isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0');
-    root.style.setProperty('--vp-bull', isDark ? '#089981' : '#089981');
-    root.style.setProperty('--vp-bear', isDark ? '#F23645' : '#DC2626');
+    root.style.setProperty('--vp-bull', '#10B981');
+    root.style.setProperty('--vp-bear', '#F43F5E');
     root.style.setProperty(
       '--vp-card-shadow',
       isDark
-        ? '0 12px 32px -12px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
-        : '0 10px 26px -12px rgba(15, 23, 42, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.8)'
+        ? '0 8px 24px -6px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
+        : '0 10px 26px -12px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9)'
     );
 
     const selfBg =
@@ -693,7 +700,12 @@ export default function App() {
         positions: [newPos, ...prev.positions].slice(0, 40),
       }));
       playTradeChime('entry', demoAccount.propShield.soundEnabled);
-      triggerHaptic(16, demoAccount.propShield.hapticsEnabled);
+      triggerHaptic(40, demoAccount.propShield.hapticsEnabled);
+      setOrderToast({
+        id: Date.now(),
+        side,
+        message: `✅ ${side} ${cleanLots.toFixed(2)} ${spec.shortLabel} Executed`,
+      });
 
       if (isRevengeRisk) {
         setAlertBanner({
@@ -1340,6 +1352,26 @@ export default function App() {
         onRefreshCharts={handleRefreshCharts}
         isRefreshingCharts={isRefreshingMarkets}
       />
+
+      {orderToast && (
+        <div
+          key={orderToast.id}
+          role="status"
+          aria-live="polite"
+          className="vp-modal-in pointer-events-none fixed top-2.5 left-1/2 -translate-x-1/2 z-[160] flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-extrabold shadow-2xl backdrop-blur-md whitespace-nowrap"
+          style={{
+            backgroundColor: themeMode === 'dark' ? 'rgba(15, 22, 38, 0.96)' : 'rgba(255, 255, 255, 0.96)',
+            borderColor: orderToast.side === 'BUY' ? '#10B981' : '#F43F5E',
+            color: themeMode === 'dark' ? '#FFFFFF' : '#0F172A',
+            boxShadow:
+              orderToast.side === 'BUY'
+                ? '0 10px 28px -6px rgba(16, 185, 129, 0.45)'
+                : '0 10px 28px -6px rgba(244, 63, 94, 0.45)',
+          }}
+        >
+          <span>{orderToast.message}</span>
+        </div>
+      )}
 
       {alertBanner && (
         <div className="mx-auto max-w-7xl px-3 sm:px-6 pt-3">

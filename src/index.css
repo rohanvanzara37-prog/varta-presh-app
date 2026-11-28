@@ -3,27 +3,27 @@
 
 :root {
   --vp-primary: #F59E0B;
-  --vp-primary-fg: #0B0E14;
+  --vp-primary-fg: #0F172A;
   --vp-secondary: #E2E8F0;
   --vp-secondary-fg: #0F172A;
   --vp-accent: #D97706;
   --vp-accent-fg: #FFFFFF;
   --vp-accent-text: #B45309;
-  --vp-canvas: #FFFFFF;
-  --vp-surface: #F8FAFC;
-  --vp-surface-glass: rgba(248, 250, 252, 0.92);
-  --vp-header: #F1F5F9;
+  --vp-canvas: #F8FAFC;
+  --vp-surface: #FFFFFF;
+  --vp-surface-glass: rgba(255, 255, 255, 0.94);
+  --vp-header: #FFFFFF;
   --vp-elevated: #F1F5F9;
   --vp-control: #E2E8F0;
   --vp-text: #0F172A;
-  --vp-muted: #64748B;
+  --vp-muted: #334155;
   --vp-border: #E2E8F0;
-  --vp-bull: #089981;
-  --vp-bear: #DC2626;
-  --vp-card-shadow: 0 10px 26px -12px rgba(15, 23, 42, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --vp-bull: #10B981;
+  --vp-bear: #F43F5E;
+  --vp-card-shadow: 0 10px 26px -12px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --vp-glow-gold: 0 0 18px rgba(245, 158, 11, 0.22);
   --vp-msg-self-bg: #F59E0B;
-  --vp-msg-self-fg: #0B0E14;
+  --vp-msg-self-fg: #0F172A;
   --vp-msg-other-bg: #F1F5F9;
   --vp-msg-other-fg: #0F172A;
 }
@@ -56,11 +56,11 @@
 
 .light {
   --vp-accent-text: #B45309;
-  --vp-bull: #089981;
-  --vp-bear: #DC2626;
+  --vp-bull: #10B981;
+  --vp-bear: #F43F5E;
   --vp-border: #E2E8F0;
-  --vp-surface-glass: rgba(248, 250, 252, 0.92);
-  --vp-card-shadow: 0 10px 26px -12px rgba(15, 23, 42, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --vp-surface-glass: rgba(255, 255, 255, 0.94);
+  --vp-card-shadow: 0 10px 26px -12px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 @layer base {
@@ -89,6 +89,16 @@
   select,
   textarea {
     font-family: inherit;
+  }
+
+  button:not(:disabled):not([data-no-scale]) {
+    transition-property: transform, background-color, border-color, color, opacity, box-shadow;
+    transition-duration: 100ms;
+    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  button:not(:disabled):not([data-no-scale]):active {
+    transform: scale(0.95);
   }
 
   html,
@@ -128,7 +138,7 @@
   transition: background-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
     border-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
     box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1),
-    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    transform 100ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .vp-pill-btn {
@@ -137,12 +147,12 @@
     border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
     color 180ms cubic-bezier(0.16, 1, 0.3, 1),
     box-shadow 200ms cubic-bezier(0.16, 1, 0.3, 1),
-    transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 100ms cubic-bezier(0.16, 1, 0.3, 1),
     opacity 140ms ease;
 }
 
 .vp-pill-btn:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.95);
 }
 
 @keyframes vpFadeSlideIn {

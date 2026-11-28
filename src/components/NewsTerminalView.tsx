@@ -929,7 +929,7 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
   );
 
   return (
-    <div className="h-[calc(100dvh-110px)] md:h-[calc(100dvh-64px)] overflow-y-auto overflow-x-hidden overscroll-contain mx-auto max-w-7xl space-y-2 pb-3 pr-0.5 text-[var(--vp-text)]">
+    <div className="h-[calc(100dvh-110px)] md:h-[calc(100dvh-64px)] overflow-y-auto overflow-x-hidden no-scrollbar overscroll-contain mx-auto max-w-7xl space-y-2 pb-3 pr-0.5 text-[var(--vp-text)]">
       {/* 1. Top Live Price Strip + News Sentiment + Weekend Gap Badge */}
       <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2.5 py-1.5 space-y-1.5">
         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1074,7 +1074,7 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
             </div>
           </div>
 
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pr-4 w-full min-w-0">
             {(
               [
                 { id: 'UPCOMING_RECENT', label: 'Upcoming & Today' },
@@ -1089,7 +1089,7 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
                   key={tab.id}
                   type="button"
                   onClick={() => setCalendarFilter(tab.id)}
-                  className="rounded-lg px-2.5 py-1 text-[10.5px] sm:text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  className="rounded-lg px-2 py-1 text-[10px] sm:text-xs sm:px-2.5 font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                   style={{
                     backgroundColor: active ? '#F59E0B' : 'var(--vp-elevated)',
                     color: active ? '#0B0E14' : 'var(--vp-muted)',

@@ -195,8 +195,8 @@ function getChartThemeOptions(themeMode: ThemeMode, showGrid = true) {
     : 'rgba(0, 0, 0, 0)';
   return {
     layout: {
-      background: { type: ColorType.Solid, color: isDark ? '#05070D' : '#FFFFFF' },
-      textColor: isDark ? '#FFFFFF' : '#131722',
+      background: { type: ColorType.Solid, color: isDark ? '#060911' : '#FFFFFF' },
+      textColor: isDark ? '#FFFFFF' : '#0F172A',
       fontFamily: '"JetBrains Mono", ui-monospace, monospace',
     },
     grid: {
@@ -212,18 +212,18 @@ function getChartThemeOptions(themeMode: ThemeMode, showGrid = true) {
     crosshair: {
       vertLine: {
         color: isDark ? 'rgba(245, 158, 11, 0.75)' : 'rgba(180, 83, 9, 0.45)',
-        labelBackgroundColor: isDark ? '#0F1626' : '#131722',
+        labelBackgroundColor: isDark ? '#0F1626' : '#0F172A',
       },
       horzLine: {
         color: isDark ? 'rgba(245, 158, 11, 0.75)' : 'rgba(180, 83, 9, 0.45)',
-        labelBackgroundColor: isDark ? '#0F1626' : '#131722',
+        labelBackgroundColor: isDark ? '#0F1626' : '#0F172A',
       },
     },
     timeScale: {
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E5E7EB',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
     },
     rightPriceScale: {
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E5E7EB',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
     },
   };
 }
@@ -594,6 +594,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const [tradesStripTab, setTradesStripTab] = useState<'open' | 'limits' | 'history' | null>(null);
   const [liveRsi, setLiveRsi] = useState<number | null>(null);
   const [quickOrderNote, setQuickOrderNote] = useState<string | null>(null);
+  useEffect(() => {
+    if (!quickOrderNote) return;
+    const t = window.setTimeout(() => setQuickOrderNote(null), 2600);
+    return () => window.clearTimeout(t);
+  }, [quickOrderNote]);
   const [customLotInput, setCustomLotInput] = useState<string>(() => demoDefaultLot.toFixed(2));
   const [sessionBadge, setSessionBadge] = useState(() => getMarketSessionBadge());
   const [crosshairXray, setCrosshairXray] = useState<{
@@ -2811,8 +2816,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (err) {
       setQuickOrderNote(err);
     } else {
-      const px = side === 'BUY' ? bidAsk.ask : bidAsk.bid;
-      setQuickOrderNote(`${side} ${chosenLot.toFixed(2)} ${activeSpec.shortLabel} @ $${px.toFixed(activeSpec.precision)}`);
+      setQuickOrderNote(null);
     }
   };
 
@@ -3023,14 +3027,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           {!isFullScreen && (
             <div className="shrink-0 border-b border-[var(--vp-border)] bg-[var(--vp-surface)] px-2 py-1 space-y-1">
               <div className="flex items-center justify-between gap-[6px] w-full min-w-0">
-                <div className="flex items-center gap-[6px] min-w-0 flex-1 overflow-hidden">
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                      streamStatus === 'LIVE WS'
-                        ? 'bg-[#089981] animate-pulse'
-                        : 'bg-[#F59E0B]'
-                    }`}
-                  />
+                <div className="flex items-center gap-1 min-w-0 flex-1">
                   <select
                     aria-label="Market selector"
                     value={symbol}
@@ -3040,18 +3037,29 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       const found = SYMBOL_OPTIONS.find((opt) => opt.value === nextSym);
                       if (found) onSelectTvSymbol?.(found.tvSymbol);
                     }}
-                    className="min-w-0 flex-1 max-w-[132px] rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] px-2 py-0.5 text-[11px] font-bold outline-none cursor-pointer hover:border-[#F59E0B] truncate"
+                    className="shrink-0 w-auto min-w-[78px] max-w-[132px] rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] px-1.5 sm:px-2 py-0.5 text-[10.5px] sm:text-[11px] font-bold outline-none cursor-pointer hover:border-[#F59E0B]"
                   >
                     {SYMBOL_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
-                        {opt.label}
+                        {opt.shortLabel}
                       </option>
                     ))}
                   </select>
 
                   <span
+                    aria-label="Live market feed and spread"
+                    title={`Live feed (${streamStatus}) • Spread ${(activeSpec.pipSize > 0 ? bidAsk.spread / activeSpec.pipSize : 0).toFixed(1)} pips`}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#10B981]/50 bg-[#10B981]/12 px-1.5 py-0.5 text-[8.5px] sm:text-[9.5px] font-mono-tabular font-bold text-[#10B981] whitespace-nowrap shrink-0 shadow-[0_0_12px_rgba(16,185,129,0.28)]"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-pulse shadow-[0_0_6px_#10B981]" />
+                    <span>
+                      Live • {(activeSpec.pipSize > 0 ? bidAsk.spread / activeSpec.pipSize : 0).toFixed(1)} pips
+                    </span>
+                  </span>
+
+                  <span
                     aria-label="Active trading session"
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--vp-border)] px-1.5 py-0.5 text-[9.5px] font-bold whitespace-nowrap shrink-0"
+                    className="hidden sm:inline-flex items-center gap-1 rounded-md border border-[var(--vp-border)] px-1.5 py-0.5 text-[9.5px] font-bold whitespace-nowrap shrink-0"
                     style={{ backgroundColor: sessionBadge.bgColor, color: sessionBadge.textColor }}
                   >
                     <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: sessionBadge.dotColor }} />
@@ -3059,9 +3067,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
                   <span
-                    className="font-mono-tabular text-xs font-extrabold whitespace-nowrap shrink-0"
+                    className="font-mono-tabular text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 mr-0.5"
                     style={{ color: isBullTick ? '#10B981' : '#F43F5E' }}
                   >
                     ${formatTerminalPrice(livePrice, symbolMeta.precision)}
@@ -3077,7 +3085,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     onClick={() => setShareModalOpen(true)}
                     aria-label="Share Setup"
                     title="Share Trade Setup"
-                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#F59E0B] text-[var(--vp-text)] cursor-pointer"
+                    className="inline-flex h-6 w-6 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#F59E0B] text-[var(--vp-text)] cursor-pointer active:scale-95 transition-transform duration-100"
                   >
                     <ArrowUpRight className="h-3.5 w-3.5" />
                   </button>
@@ -3086,7 +3094,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     onClick={toggleFullScreen}
                     aria-label="Enter Full Screen"
                     title="Full Screen"
-                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#F59E0B] text-[var(--vp-text)] cursor-pointer"
+                    className="inline-flex h-6 w-6 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#F59E0B] text-[var(--vp-text)] cursor-pointer active:scale-95 transition-transform duration-100"
                   >
                     <Maximize2 className="h-3.5 w-3.5" />
                   </button>
@@ -3095,7 +3103,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     onClick={() => setSettingsOpen(true)}
                     aria-label="Chart Settings"
                     title="Chart Settings"
-                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#F59E0B] text-[var(--vp-text)] cursor-pointer"
+                    className="inline-flex h-6 w-6 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#F59E0B] text-[var(--vp-text)] cursor-pointer active:scale-95 transition-transform duration-100"
                   >
                     <Settings className="h-3.5 w-3.5" />
                   </button>
@@ -3117,7 +3125,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         type="button"
                         onClick={() => setTimeframe(tf.value)}
                         aria-pressed={active}
-                        className={`rounded-md border px-2 py-0.5 min-h-[26px] text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        className={`rounded-md border px-2 py-0.5 min-h-[26px] text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-transform duration-100 active:scale-95 ${
                           active
                             ? 'border-[#F59E0B] bg-[var(--vp-primary)] text-[var(--vp-primary-fg)]'
                             : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
@@ -3208,6 +3216,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             {activeDrawTool !== 'none' && (
               <div
                 role="button"
+                data-no-scale="true"
                 aria-label="Tap chart to place drawing point"
                 onClick={(e) => {
                   e.stopPropagation();
@@ -3291,7 +3300,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   type="button"
                   onClick={() => handleQuickDemoOrder('SELL')}
                   title={`Sell @ Bid $${bidAsk.bid.toFixed(symbolMeta.precision)}`}
-                  className="h-[24px] px-1.5 rounded bg-[#F43F5E] hover:brightness-110 text-[#FFFFFF] cursor-pointer active:scale-[0.98] flex flex-col items-center justify-center leading-none"
+                  className="h-[24px] px-1.5 rounded bg-[#F43F5E] hover:brightness-110 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex flex-col items-center justify-center leading-none"
                 >
                   <span className="font-mono-tabular text-[9.5px] font-extrabold leading-none">
                     {bidAsk.bid.toFixed(symbolMeta.precision)}
@@ -3344,7 +3353,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   type="button"
                   onClick={() => handleQuickDemoOrder('BUY')}
                   title={`Buy @ Ask $${bidAsk.ask.toFixed(symbolMeta.precision)}`}
-                  className="h-[24px] px-1.5 rounded bg-[#10B981] hover:brightness-110 text-[#FFFFFF] cursor-pointer active:scale-[0.98] flex flex-col items-center justify-center leading-none"
+                  className="h-[24px] px-1.5 rounded bg-[#10B981] hover:brightness-110 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex flex-col items-center justify-center leading-none"
                 >
                   <span className="font-mono-tabular text-[9.5px] font-extrabold leading-none">
                     {bidAsk.ask.toFixed(symbolMeta.precision)}
@@ -3374,7 +3383,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 ref={layersMenuRef}
                 role="menu"
                 aria-label="Chart Tools, Indicators and Layers"
-                className="absolute top-1.5 right-2 z-[45] w-64 max-h-[72vh] overflow-y-auto rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2.5 shadow-2xl space-y-2.5"
+                className="absolute top-1.5 right-2 z-[45] w-64 max-h-[72vh] overflow-y-auto no-scrollbar rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2.5 shadow-2xl space-y-2.5"
               >
                 <div className="flex items-center justify-between px-0.5 pb-1.5 border-b border-[var(--vp-border)]">
                   <span className="text-[11px] font-extrabold text-[var(--vp-text)]">Tools &amp; Layers</span>
@@ -3945,12 +3954,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       {/* Compact Position / Limits / History / PnL Bar Below Chart */}
       {!isFullScreen && (
         <div className="shrink-0 rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] overflow-hidden">
-          <div className="flex items-center justify-between gap-2 px-2 py-1">
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+          <div className="flex items-center justify-between gap-1 px-1.5 py-1">
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pr-1 min-w-0">
               <button
                 type="button"
                 onClick={() => setTradesStripTab((prev) => (prev === 'open' ? null : 'open'))}
-                className={`rounded-md border px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   tradesStripTab === 'open'
                     ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
                     : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
@@ -3961,7 +3970,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               <button
                 type="button"
                 onClick={() => setTradesStripTab((prev) => (prev === 'limits' ? null : 'limits'))}
-                className={`rounded-md border px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   tradesStripTab === 'limits'
                     ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
                     : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
@@ -3972,7 +3981,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               <button
                 type="button"
                 onClick={() => setTradesStripTab((prev) => (prev === 'history' ? null : 'history'))}
-                className={`rounded-md border px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   tradesStripTab === 'history'
                     ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
                     : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
@@ -3982,9 +3991,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5 text-[10.5px] shrink-0">
+            <div className="flex items-center gap-1 text-[10px] shrink-0">
               <span
-                className="font-mono-tabular font-bold"
+                className="font-mono-tabular font-bold whitespace-nowrap"
                 style={{
                   color:
                     (activePositions.length > 0 ? activeFloatingPnl : totalFloatingPnl) > 0.005
@@ -4000,16 +4009,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDemoDrawer}
-                  className="rounded border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--vp-text)] cursor-pointer hover:border-[#F59E0B]"
+                  className="rounded border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--vp-text)] whitespace-nowrap cursor-pointer hover:border-[#F59E0B]"
                 >
-                  Pro Account
+                  <span className="hidden sm:inline">Pro </span>Account
                 </button>
               )}
             </div>
           </div>
 
           {tradesStripTab === 'open' && (
-            <div className="max-h-36 overflow-y-auto border-t border-[var(--vp-border)] px-2 py-1.5 space-y-1">
+            <div className="max-h-36 overflow-y-auto no-scrollbar border-t border-[var(--vp-border)] px-2 py-1.5 space-y-1">
               {demoPositions.length > 0 && (
                 <div className="flex items-center justify-end gap-1 pb-0.5">
                   <button
@@ -4139,10 +4148,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           )}
 
           {tradesStripTab === 'limits' && (
-            <div className="max-h-32 overflow-y-auto border-t border-[var(--vp-border)] px-2 py-1.5 space-y-1">
+            <div className="max-h-32 overflow-y-auto no-scrollbar border-t border-[var(--vp-border)] px-2 py-1.5 space-y-1">
               {demoPendingOrders.length === 0 ? (
                 <p className="text-[10.5px] text-[var(--vp-muted)] text-center py-1">
-                  No pending limit orders. Double-tap chart or place from AI Suite.
+                  No pending limit orders. Double-tap chart or place from AI Analysis.
                 </p>
               ) : (
                 demoPendingOrders.map((ord) => {
@@ -4176,7 +4185,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           )}
 
           {tradesStripTab === 'history' && (
-            <div className="max-h-32 overflow-y-auto border-t border-[var(--vp-border)] px-2 py-1.5 space-y-1">
+            <div className="max-h-32 overflow-y-auto no-scrollbar border-t border-[var(--vp-border)] px-2 py-1.5 space-y-1">
               {demoHistory.length === 0 ? (
                 <p className="text-[10.5px] text-[var(--vp-muted)] text-center py-1">
                   No closed trades yet. Past PnL and AI reviews appear here.
@@ -4381,7 +4390,7 @@ const HeaderCountdownChip: React.FC<HeaderCountdownChipProps> = memo(
       <span
         aria-label="Candle closing countdown"
         title={`Time remaining until current ${currentTfLabel} candle closes`}
-        className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono-tabular text-[11px] font-bold tracking-tight whitespace-nowrap shrink-0"
+        className="hidden min-[385px]:inline-flex items-center gap-1 rounded-md border px-1 sm:px-1.5 py-0.5 font-mono-tabular text-[9.5px] sm:text-[11px] font-bold tracking-tight whitespace-nowrap shrink-0"
         style={{
           borderColor: isBullTick ? 'rgba(8, 153, 129, 0.45)' : 'rgba(242, 54, 69, 0.45)',
           backgroundColor: isBullTick ? 'rgba(8, 153, 129, 0.12)' : 'rgba(242, 54, 69, 0.12)',

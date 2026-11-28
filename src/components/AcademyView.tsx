@@ -274,14 +274,14 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('terminal')}
-              aria-label="Back to Terminal"
+              aria-label="Back to Chart"
               className="inline-flex h-8 w-8 -ml-1 items-center justify-center rounded-lg text-[var(--vp-muted)] hover:bg-[var(--vp-elevated)] hover:text-[var(--vp-text)] cursor-pointer shrink-0"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
           )}
           <h1 className="text-sm sm:text-base font-bold tracking-tight text-[var(--vp-text)] truncate">
-            TREDAURA Academy
+            Academy
           </h1>
         </div>
 
