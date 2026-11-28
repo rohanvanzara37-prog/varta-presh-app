@@ -150,10 +150,13 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     if (!canvas || !chart || !candleSeries) return;
 
     const pane = chart.paneSize(0);
-    if (!pane || pane.width <= 0 || pane.height <= 0) return;
+    const parentEl = canvas.parentElement;
+    const rawW = pane && pane.width > 0 ? pane.width : (parentEl?.clientWidth ? Math.max(40, parentEl.clientWidth - 64) : 0);
+    const rawH = pane && pane.height > 0 ? pane.height : (parentEl?.clientHeight ? Math.max(40, parentEl.clientHeight - 24) : 0);
+    if (rawW <= 0 || rawH <= 0) return;
 
-    const width = Math.floor(pane.width);
-    const height = Math.floor(pane.height);
+    const width = Math.floor(rawW);
+    const height = Math.floor(rawH);
     const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
     const targetW = Math.floor(width * dpr);
     const targetH = Math.floor(height * dpr);
@@ -167,7 +170,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     if (canvas.style.width !== styleW) canvas.style.width = styleW;
     if (canvas.style.height !== styleH) canvas.style.height = styleH;
 
-    const ctx = canvas.getContext('2d', { alpha: true, desynchronized: true });
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -260,7 +263,17 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       placedBoxes.push(candidate);
 
       ctx.beginPath();
-      ctx.roundRect(x1, y1, boxW, boxH, 4);
+      const r = Math.min(4, boxW / 2, boxH / 2);
+      ctx.moveTo(x1 + r, y1);
+      ctx.lineTo(x1 + boxW - r, y1);
+      ctx.quadraticCurveTo(x1 + boxW, y1, x1 + boxW, y1 + r);
+      ctx.lineTo(x1 + boxW, y1 + boxH - r);
+      ctx.quadraticCurveTo(x1 + boxW, y1 + boxH, x1 + boxW - r, y1 + boxH);
+      ctx.lineTo(x1 + r, y1 + boxH);
+      ctx.quadraticCurveTo(x1, y1 + boxH, x1, y1 + boxH - r);
+      ctx.lineTo(x1, y1 + r);
+      ctx.quadraticCurveTo(x1, y1, x1 + r, y1);
+      ctx.closePath();
       ctx.fillStyle = bg;
       ctx.fill();
       ctx.lineWidth = 1.25;
@@ -1188,8 +1201,15 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       redrawRef.current = scheduleDraw;
     }
     scheduleDraw();
+    const parentEl = canvasRef.current?.parentElement;
+    let ro: ResizeObserver | null = null;
+    if (parentEl && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => scheduleDraw());
+      ro.observe(parentEl);
+    }
     return () => {
       if (rafHandle !== null) window.cancelAnimationFrame(rafHandle);
+      ro?.disconnect();
       if (redrawRef && redrawRef.current === scheduleDraw) {
         redrawRef.current = null;
       }
@@ -1238,7 +1258,6 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       ref={canvasRef}
       aria-hidden="true"
       className="pointer-events-none absolute top-0 left-0 z-10"
-      style={{ willChange: 'contents', transform: 'translateZ(0)' }}
     />
   );
 };

@@ -974,27 +974,81 @@ class GeminiTickerError extends Error {
   }
 }
 
-async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
+function classifyGeminiError(err: unknown): {
+  status: number;
+  code: string;
+  error: string;
+  retryable: boolean;
+} {
+  const msg = err instanceof Error ? err.message : String(err);
+  const errName = err instanceof Error ? err.name : '';
+  const rawStatus = (err as { status?: number })?.status;
+
+  if (rawStatus === 400 || msg.includes('API_KEY_INVALID') || msg.includes('API key not valid')) {
+    return {
+      status: 400,
+      code: 'API_KEY_INVALID',
+      error: 'Gemini API key is invalid. Please check GEMINI_API_KEY in Settings > Secrets.',
+      retryable: false,
+    };
+  }
+  if (rawStatus === 401 || rawStatus === 403 || msg.includes('PERMISSION_DENIED')) {
+    return {
+      status: 403,
+      code: 'PERMISSION_DENIED',
+      error: 'Gemini API permission denied. Please verify GEMINI_API_KEY in Settings > Secrets.',
+      retryable: false,
+    };
+  }
+  if (rawStatus === 404 || msg.includes('NOT_FOUND')) {
+    return {
+      status: 404,
+      code: 'MODEL_NOT_FOUND',
+      error: 'Requested Gemini model is unavailable or unsupported.',
+      retryable: false,
+    };
+  }
+  if (rawStatus === 429 || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+    return {
+      status: 429,
+      code: 'RATE_LIMITED',
+      error: 'AI Analysis quota or rate limit reached. Retrying shortly.',
+      retryable: true,
+    };
+  }
+  if (
+    errName === 'AbortError' ||
+    errName === 'TimeoutError' ||
+    msg.includes('timed out') ||
+    msg.includes('aborted')
+  ) {
+    return {
+      status: 504,
+      code: 'UPSTREAM_TIMEOUT',
+      error: 'AI Analysis request timed out. Retrying connection.',
+      retryable: true,
+    };
+  }
+
+  return {
+    status: 502,
+    code: 'UPSTREAM_ERROR',
+    error: 'Unable to connect to AI Analysis service right now. Please retry.',
+    retryable: true,
+  };
+}
+
+async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
   let lastErr: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
       return await fn();
     } catch (err) {
       lastErr = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      const errName = err instanceof Error ? err.name : '';
-      const isNonRetryable =
-        errName === 'AbortError' ||
-        msg.includes('400') ||
-        msg.includes('403') ||
-        msg.includes('404') ||
-        msg.includes('timed out') ||
-        msg.includes('aborted') ||
-        msg.includes('API_KEY_INVALID') ||
-        msg.includes('PERMISSION_DENIED') ||
-        msg.includes('NOT_FOUND');
-      if (isNonRetryable || attempt === maxRetries) break;
-      await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt)));
+      const classified = classifyGeminiError(err);
+      if (!classified.retryable || attempt === maxRetries) break;
+      const backoffMs = 450 * Math.pow(2, attempt) + Math.floor(Math.random() * 180);
+      await new Promise((r) => setTimeout(r, backoffMs));
     }
   }
   throw lastErr;
@@ -1271,10 +1325,26 @@ async function startServer() {
   const app = express();
 
   app.use(express.json({ limit: '4mb' }));
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
   app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '7d' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, app: 'TREDAURA', timestamp: new Date().toISOString() });
+    res.json({
+      ok: true,
+      app: 'TREDAURA',
+      aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      timestamp: new Date().toISOString(),
+    });
   });
 
   app.get('/api/markets/live', async (_req, res) => {
@@ -2424,26 +2494,30 @@ async function startServer() {
           typeof body.rsi1m === 'number' ? body.rsi1m.toFixed(1) : 'N/A'
         })`;
 
-      const result = await ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
-        contents: prompt,
-        config: {
-          abortSignal: AbortSignal.timeout(20000),
-          systemInstruction:
-            'You are a quantitative chart analyst. Return concise, non-advisory technical observations in JSON: headline (max 10 words), summary (1 short sentence max 24 words), invalidation (max 12 words).',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              headline: { type: Type.STRING },
-              summary: { type: Type.STRING },
-              invalidation: { type: Type.STRING },
+      const result = await callGeminiWithRetry(
+        () =>
+          ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
+            contents: prompt,
+            config: {
+              abortSignal: AbortSignal.timeout(15000),
+              systemInstruction:
+                'You are a quantitative chart analyst. Return concise, non-advisory technical observations in JSON: headline (max 10 words), summary (1 short sentence max 24 words), invalidation (max 12 words).',
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  headline: { type: Type.STRING },
+                  summary: { type: Type.STRING },
+                  invalidation: { type: Type.STRING },
+                },
+                required: ['headline', 'summary', 'invalidation'],
+              },
             },
-            required: ['headline', 'summary', 'invalidation'],
-          },
-        },
-      });
+          }),
+        2
+      );
 
       const parsed = JSON.parse((result.text ?? '{}').trim()) as {
         headline?: string;
@@ -2457,15 +2531,24 @@ async function startServer() {
           'Monitor confirmed candle closes beyond Support/Resistance before acting on breakout momentum.',
         invalidation: parsed.invalidation ?? 'Invalidated on structural swing close.',
       });
-    } catch {
-      res.status(502).json({ error: 'Unable to run AI pattern scan right now.' });
+    } catch (err) {
+      const classified = classifyGeminiError(err);
+      res.status(classified.status).json({
+        error: classified.error,
+        code: classified.code,
+        retryable: classified.retryable,
+      });
     }
   });
 
   app.post('/api/academy-coach', async (req, res) => {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
-      res.status(503).json({ error: 'Gemini API key is not configured for AI Coach.' });
+      res.status(503).json({
+        error: 'Gemini API key is not configured for AI Coach. Check GEMINI_API_KEY in Settings > Secrets.',
+        code: 'MISSING_API_KEY',
+        retryable: false,
+      });
       return;
     }
 
@@ -2499,26 +2582,30 @@ async function startServer() {
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
 
-      const result = await ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
-        contents: prompt,
-        config: {
-          abortSignal: AbortSignal.timeout(20000),
-          systemInstruction:
-            'You are TREDAURA Academy Coach, a disciplined institutional Smart Money Concepts & Risk Management mentor. Always respond in the exact requested Language (English, Hinglish, or Hindi Devanagari). Be educational only (no financial advice). Return concise JSON: diagnosis (max 28 words), correction (max 32 words), riskTip (max 22 words).',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              diagnosis: { type: Type.STRING },
-              correction: { type: Type.STRING },
-              riskTip: { type: Type.STRING },
+      const result = await callGeminiWithRetry(
+        () =>
+          ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
+            contents: prompt,
+            config: {
+              abortSignal: AbortSignal.timeout(15000),
+              systemInstruction:
+                'You are TREDAURA Academy Coach, a disciplined institutional Smart Money Concepts & Risk Management mentor. Always respond in the exact requested Language (English, Hinglish, or Hindi Devanagari). Be educational only (no financial advice). Return concise JSON: diagnosis (max 28 words), correction (max 32 words), riskTip (max 22 words).',
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  diagnosis: { type: Type.STRING },
+                  correction: { type: Type.STRING },
+                  riskTip: { type: Type.STRING },
+                },
+                required: ['diagnosis', 'correction', 'riskTip'],
+              },
             },
-            required: ['diagnosis', 'correction', 'riskTip'],
-          },
-        },
-      });
+          }),
+        2
+      );
 
       const parsed = JSON.parse((result.text ?? '{}').trim()) as {
         diagnosis?: string;
@@ -2531,40 +2618,136 @@ async function startServer() {
         riskTip: parsed.riskTip ?? 'Keep risk under 1% and target at least 1:2 R:R.',
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AI Coach is temporarily unavailable.';
-      res.status(502).json({ error: msg.includes('API') ? 'Check GEMINI_API_KEY in Settings > Secrets.' : 'AI Coach is temporarily unavailable. Please try again.' });
+      const classified = classifyGeminiError(err);
+      res.status(classified.status).json({
+        error: classified.error,
+        code: classified.code,
+        retryable: classified.retryable,
+      });
     }
   });
 
-  // Deep AI Analysis endpoint for AI Suite
-  app.post('/api/ai-deep-analysis', async (req, res) => {
-    const apiKey = process.env.GEMINI_API_KEY;
+  // Deep AI Analysis handler for AI Analysis tab
+  const handleDeepAiAnalysis = async (req: express.Request, res: express.Response) => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
-      res.status(500).json({ error: 'GEMINI_API_KEY is not configured on server.' });
+      res.status(503).json({
+        error: 'Gemini API key is not configured. Please check GEMINI_API_KEY in Settings > Secrets.',
+        code: 'MISSING_API_KEY',
+        retryable: false,
+      });
       return;
     }
 
     const body = (req.body ?? {}) as {
-      symbol?: string;
-      timeframe?: string;
-      price?: number;
-      trend?: number;
-      score?: number;
-      direction?: string;
-      question?: string;
-      lang?: 'en' | 'hi';
+      symbol?: unknown;
+      timeframe?: unknown;
+      price?: unknown;
+      precision?: unknown;
+      trend?: unknown;
+      score?: unknown;
+      direction?: unknown;
+      support?: unknown;
+      resistance?: unknown;
+      pattern?: unknown;
+      rsi14?: unknown;
+      ema20?: unknown;
+      ema50?: unknown;
+      htfBias?: unknown;
+      candles?: unknown;
+      question?: unknown;
+      lang?: unknown;
     };
 
+    const symbolRaw = typeof body.symbol === 'string' ? body.symbol.trim().slice(0, 24) : 'XAU/USD';
+    const symbol = symbolRaw || 'XAU/USD';
+    const rawTf = typeof body.timeframe === 'string' ? body.timeframe.trim().toLowerCase() : '15m';
+    const timeframe = ALLOWED_KLINE_INTERVALS.has(rawTf) ? rawTf : '15m';
+    const precision =
+      typeof body.precision === 'number' && Number.isInteger(body.precision) && body.precision >= 0 && body.precision <= 6
+        ? body.precision
+        : symbol.includes('EUR')
+          ? 4
+          : 2;
+
+    const candleSlice = Array.isArray(body.candles)
+      ? body.candles
+          .slice(-24)
+          .filter(
+            (c): c is { open: number; high: number; low: number; close: number } =>
+              Boolean(c) &&
+              typeof c === 'object' &&
+              typeof (c as { open?: unknown }).open === 'number' &&
+              typeof (c as { high?: unknown }).high === 'number' &&
+              typeof (c as { low?: unknown }).low === 'number' &&
+              typeof (c as { close?: unknown }).close === 'number' &&
+              Number.isFinite((c as { close: number }).close) &&
+              (c as { close: number }).close > 0
+          )
+      : [];
+
+    const fallbackCandlePrice = candleSlice.length > 0 ? candleSlice[candleSlice.length - 1].close : NaN;
+    const rawPrice =
+      typeof body.price === 'number' && Number.isFinite(body.price) && body.price > 0
+        ? body.price
+        : fallbackCandlePrice;
+
+    if (!Number.isFinite(rawPrice) || rawPrice <= 0) {
+      res.status(400).json({
+        error: 'Valid positive market price is required for AI analysis.',
+        code: 'INVALID_INPUT',
+        retryable: false,
+      });
+      return;
+    }
+
+    const directionHint = body.direction === 'SELL' ? 'SELL' : 'BUY';
+    const scoreHint =
+      typeof body.score === 'number' && Number.isFinite(body.score)
+        ? Math.max(40, Math.min(98, Math.round(body.score)))
+        : 80;
+    const support =
+      typeof body.support === 'number' && Number.isFinite(body.support) && body.support > 0
+        ? body.support.toFixed(precision)
+        : 'N/A';
+    const resistance =
+      typeof body.resistance === 'number' && Number.isFinite(body.resistance) && body.resistance > 0
+        ? body.resistance.toFixed(precision)
+        : 'N/A';
+    const rsi14 =
+      typeof body.rsi14 === 'number' && Number.isFinite(body.rsi14) ? body.rsi14.toFixed(1) : 'N/A';
+    const ema20 =
+      typeof body.ema20 === 'number' && Number.isFinite(body.ema20) ? body.ema20.toFixed(precision) : 'N/A';
+    const ema50 =
+      typeof body.ema50 === 'number' && Number.isFinite(body.ema50) ? body.ema50.toFixed(precision) : 'N/A';
+    const pattern = typeof body.pattern === 'string' && body.pattern.trim() ? body.pattern.trim().slice(0, 64) : 'Consolidation / Liquidity Sweep';
+    const htfBias = typeof body.htfBias === 'string' && body.htfBias.trim() ? body.htfBias.trim().slice(0, 24) : 'MIXED';
+
+    const recentBarsSummary =
+      candleSlice.length > 0
+        ? candleSlice
+            .slice(-10)
+            .map(
+              (b, idx) =>
+                `B${idx + 1}: O=${b.open.toFixed(precision)} H=${b.high.toFixed(precision)} L=${b.low.toFixed(precision)} C=${b.close.toFixed(precision)}`
+            )
+            .join(' | ')
+        : 'Not provided';
+
     const langLabel = body.lang === 'hi' ? 'Hindi (simple Roman or Devanagari)' : 'English';
+    const questionStr =
+      typeof body.question === 'string' && body.question.trim() ? body.question.trim().slice(0, 260) : '';
+
     const prompt =
       `Response Language: ${langLabel}\n` +
-      `Market Symbol: ${String(body.symbol ?? 'XAU/USD')}\n` +
-      `Timeframe: ${String(body.timeframe ?? '15m')}\n` +
-      `Current Price: ${body.price ?? 3500}\n` +
-      `Technical Bias: ${body.direction ?? 'BUY'} (Confluence Score: ${body.score ?? 80}%)\n` +
-      (body.question
-        ? `User Question on Chart: ${String(body.question).slice(0, 260)}\nAnswer this chart question directly inside institutionalThesis while providing clean Entry, Tight SL, TP1, TP2, and Risk Note.`
-        : `Perform an institutional Smart Price Action & Order Block analysis. Provide Entry, Tight Stop Loss, TP1 (1.5R), TP2 (2.5R), Institutional Thesis, and Risk Note.`);
+      `Market Symbol: ${symbol}\n` +
+      `Timeframe: ${timeframe}\n` +
+      `Current Live Price: ${rawPrice.toFixed(precision)}\n` +
+      `SMC Telemetry -> Bias Hint: ${directionHint} (${scoreHint}%), HTF Bias: ${htfBias}, Pattern: ${pattern}, S1: ${support}, R1: ${resistance}, RSI(14): ${rsi14}, EMA20: ${ema20}, EMA50: ${ema50}\n` +
+      `Recent OHLC Bars: ${recentBarsSummary}\n` +
+      (questionStr
+        ? `User Question on Chart: ${questionStr}\nAnswer this chart question concisely inside institutionalThesis while providing calibrated Entry, Tight SL, TP1, TP2, and Risk Note.`
+        : `Perform an institutional Smart Money Concepts & Liquidity Sweep analysis anchored strictly around the live price ${rawPrice.toFixed(precision)}. Provide direction (BUY or SELL), confidencePct (65-95), entry, tight sl, tp1 (~1.8R), tp2 (~3.0R), concise institutionalThesis (1-2 sentences), and concise riskNote (1 sentence).`);
 
     try {
       const ai = new GoogleGenAI({
@@ -2572,34 +2755,60 @@ async function startServer() {
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
 
-      const result = await ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
-        contents: prompt,
-        config: {
-          abortSignal: AbortSignal.timeout(20000),
-          systemInstruction:
-            'You are TREDAURA Institutional AI Analyst, a rigorous Smart Money Concepts and liquidity mentor. Output precise JSON for institutional trading analysis.',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              verdict: { type: Type.STRING },
-              confidencePct: { type: Type.NUMBER },
-              entry: { type: Type.NUMBER },
-              sl: { type: Type.NUMBER },
-              tp1: { type: Type.NUMBER },
-              tp2: { type: Type.NUMBER },
-              institutionalThesis: { type: Type.STRING },
-              riskNote: { type: Type.STRING },
+      const result = await callGeminiWithRetry(
+        () =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: prompt,
+            config: {
+              abortSignal: AbortSignal.timeout(16000),
+              systemInstruction:
+                'You are TREDAURA Institutional AI Analyst specializing in Smart Money Concepts, liquidity sweeps, order blocks, and risk management. Output clean, realistic JSON anchored tightly to the supplied Current Live Price and OHLC range. Do not fabricate prices far from Current Live Price.',
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  verdict: { type: Type.STRING },
+                  direction: { type: Type.STRING },
+                  confidencePct: { type: Type.NUMBER },
+                  entry: { type: Type.NUMBER },
+                  sl: { type: Type.NUMBER },
+                  tp1: { type: Type.NUMBER },
+                  tp2: { type: Type.NUMBER },
+                  institutionalThesis: { type: Type.STRING },
+                  riskNote: { type: Type.STRING },
+                },
+                required: [
+                  'verdict',
+                  'direction',
+                  'confidencePct',
+                  'entry',
+                  'sl',
+                  'tp1',
+                  'tp2',
+                  'institutionalThesis',
+                  'riskNote',
+                ],
+              },
             },
-            required: ['verdict', 'confidencePct', 'entry', 'sl', 'tp1', 'tp2', 'institutionalThesis', 'riskNote'],
-          },
-        },
-      });
+          }),
+        2
+      );
 
-      const parsed = JSON.parse((result.text ?? '{}').trim()) as {
+      const rawText = (result.text ?? '').trim();
+      if (!rawText) {
+        res.status(502).json({
+          error: 'Gemini returned an empty analysis response. Retrying.',
+          code: 'EMPTY_RESPONSE',
+          retryable: true,
+        });
+        return;
+      }
+
+      let parsed: {
         verdict?: string;
+        direction?: string;
         confidencePct?: number;
         entry?: number;
         sl?: number;
@@ -2608,25 +2817,127 @@ async function startServer() {
         institutionalThesis?: string;
         riskNote?: string;
       };
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        res.status(502).json({
+          error: 'Received malformed AI response format. Please retry.',
+          code: 'INVALID_JSON',
+          retryable: true,
+        });
+        return;
+      }
 
-      const px = Number(body.price ?? 3500);
-      const isBuy = (body.direction ?? 'BUY') === 'BUY';
+      const dirToken = `${parsed.direction ?? ''} ${parsed.verdict ?? ''}`.toUpperCase();
+      const resolvedDir: 'BUY' | 'SELL' = dirToken.includes('SELL') || dirToken.includes('BEAR')
+        ? 'SELL'
+        : dirToken.includes('BUY') || dirToken.includes('BULL')
+          ? 'BUY'
+          : directionHint;
+      const isBuy = resolvedDir === 'BUY';
+
+      // Anchor entry/levels tightly within 3% of live price so chart scale never distorts
+      const entryRaw =
+        typeof parsed.entry === 'number' &&
+        Number.isFinite(parsed.entry) &&
+        Math.abs(parsed.entry - rawPrice) <= rawPrice * 0.03
+          ? parsed.entry
+          : rawPrice;
+      const entry = Number(entryRaw.toFixed(precision));
+
+      const recentRange =
+        candleSlice.length >= 4
+          ? candleSlice.reduce((sum, b) => sum + Math.max(b.high - b.low, rawPrice * 0.0005), 0) /
+            candleSlice.length
+          : rawPrice * 0.002;
+      const defaultRisk = Math.max(rawPrice * 0.0009, Math.min(rawPrice * 0.012, recentRange * 1.35));
+
+      const slValid =
+        typeof parsed.sl === 'number' &&
+        Number.isFinite(parsed.sl) &&
+        parsed.sl > 0 &&
+        Math.abs(parsed.sl - entry) <= rawPrice * 0.035 &&
+        (isBuy ? parsed.sl < entry : parsed.sl > entry);
+      const sl = Number(
+        (slValid ? (parsed.sl as number) : isBuy ? Math.max(1e-4, entry - defaultRisk) : entry + defaultRisk).toFixed(
+          precision
+        )
+      );
+
+      const riskDist = Math.max(1e-5, Math.abs(entry - sl));
+
+      const tp1Valid =
+        typeof parsed.tp1 === 'number' &&
+        Number.isFinite(parsed.tp1) &&
+        parsed.tp1 > 0 &&
+        Math.abs(parsed.tp1 - entry) <= rawPrice * 0.06 &&
+        (isBuy ? parsed.tp1 > entry : parsed.tp1 < entry);
+      const tp1 = Number(
+        (tp1Valid
+          ? (parsed.tp1 as number)
+          : isBuy
+            ? entry + riskDist * 1.8
+            : Math.max(1e-4, entry - riskDist * 1.8)
+        ).toFixed(precision)
+      );
+
+      const tp2Valid =
+        typeof parsed.tp2 === 'number' &&
+        Number.isFinite(parsed.tp2) &&
+        parsed.tp2 > 0 &&
+        Math.abs(parsed.tp2 - entry) <= rawPrice * 0.1 &&
+        (isBuy ? parsed.tp2 > tp1 : parsed.tp2 < tp1);
+      const tp2 = Number(
+        (tp2Valid
+          ? (parsed.tp2 as number)
+          : isBuy
+            ? entry + riskDist * 3.2
+            : Math.max(1e-4, entry - riskDist * 3.2)
+        ).toFixed(precision)
+      );
+
+      const confidencePct =
+        typeof parsed.confidencePct === 'number' && Number.isFinite(parsed.confidencePct)
+          ? Math.max(58, Math.min(96, Math.round(parsed.confidencePct)))
+          : scoreHint;
+
       res.json({
-        verdict: parsed.verdict ?? (isBuy ? '⚡ CONFIRMED BUY NOW' : '⚡ CONFIRMED SELL NOW'),
-        confidencePct: typeof parsed.confidencePct === 'number' ? parsed.confidencePct : (body.score ?? 82),
-        entry: typeof parsed.entry === 'number' ? parsed.entry : px,
-        sl: typeof parsed.sl === 'number' ? parsed.sl : (isBuy ? px * 0.993 : px * 1.007),
-        tp1: typeof parsed.tp1 === 'number' ? parsed.tp1 : (isBuy ? px * 1.012 : px * 0.988),
-        tp2: typeof parsed.tp2 === 'number' ? parsed.tp2 : (isBuy ? px * 1.025 : px * 0.975),
-        institutionalThesis: parsed.institutionalThesis ?? 'Order Block mitigated with liquidity sweep confirmation on 15m/1H.',
-        riskNote: parsed.riskNote ?? 'Maintain disciplined risk control under 1% per setup.',
+        verdict:
+          typeof parsed.verdict === 'string' && parsed.verdict.trim()
+            ? parsed.verdict.trim().slice(0, 48)
+            : isBuy
+              ? 'STRONG BUY'
+              : 'STRONG SELL',
+        direction: resolvedDir,
+        confidencePct,
+        entry,
+        sl,
+        tp1,
+        tp2,
+        institutionalThesis:
+          typeof parsed.institutionalThesis === 'string' && parsed.institutionalThesis.trim()
+            ? parsed.institutionalThesis.trim().slice(0, 420)
+            : `Order Block & liquidity structure analyzed for ${symbol} (${timeframe}).`,
+        riskNote:
+          typeof parsed.riskNote === 'string' && parsed.riskNote.trim()
+            ? parsed.riskNote.trim().slice(0, 260)
+            : 'Maintain disciplined risk control under 1% per setup.',
+        model: 'gemini-4-hydrogen',
         source: 'gemini',
+        analyzedAt: new Date().toISOString(),
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Deep AI Analysis unavailable.';
-      res.status(502).json({ error: msg });
+      const classified = classifyGeminiError(err);
+      res.status(classified.status).json({
+        error: classified.error,
+        code: classified.code,
+        retryable: classified.retryable,
+      });
     }
-  });
+  };
+
+  app.post('/api/ai-deep-analysis', handleDeepAiAnalysis);
+  app.post('/api/ai-analysis', handleDeepAiAnalysis);
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

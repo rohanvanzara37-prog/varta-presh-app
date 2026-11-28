@@ -929,7 +929,7 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
   );
 
   return (
-    <div className="h-[calc(100dvh-110px)] md:h-[calc(100dvh-64px)] overflow-y-auto overflow-x-hidden no-scrollbar overscroll-contain mx-auto max-w-7xl space-y-2 pb-3 pr-0.5 text-[var(--vp-text)]">
+    <div className="h-full flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden no-scrollbar overscroll-contain mx-auto max-w-7xl space-y-2 pb-3 pr-0.5 text-[var(--vp-text)]">
       {/* 1. Top Live Price Strip + News Sentiment + Weekend Gap Badge */}
       <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2.5 py-1.5 space-y-1.5">
         <div className="flex items-center justify-between gap-2 flex-wrap">

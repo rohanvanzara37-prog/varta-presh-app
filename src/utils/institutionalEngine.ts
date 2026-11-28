@@ -802,10 +802,24 @@ export function exportTredauraCardPng(params: {
   ctx.font = '600 18px "JetBrains Mono", monospace';
   ctx.fillText(`${params.symbolLabel} · ${params.timeframe.toUpperCase()} · ${new Date().toLocaleDateString()}`, 48, 112);
 
+  const drawRoundRect = (rx: number, ry: number, rw: number, rh: number, rr: number) => {
+    const r = Math.min(rr, rw / 2, rh / 2);
+    ctx.beginPath();
+    ctx.moveTo(rx + r, ry);
+    ctx.lineTo(rx + rw - r, ry);
+    ctx.quadraticCurveTo(rx + rw, ry, rx + rw, ry + r);
+    ctx.lineTo(rx + rw, ry + rh - r);
+    ctx.quadraticCurveTo(rx + rw, ry + rh, rx + rw - r, ry + rh);
+    ctx.lineTo(rx + r, ry + rh);
+    ctx.quadraticCurveTo(rx, ry + rh, rx, ry + rh - r);
+    ctx.lineTo(rx, ry + r);
+    ctx.quadraticCurveTo(rx, ry, rx + r, ry);
+    ctx.closePath();
+  };
+
   // Direction + Score pill
   ctx.fillStyle = accent;
-  ctx.beginPath();
-  ctx.roundRect(48, 138, 300, 52, 12);
+  drawRoundRect(48, 138, 300, 52, 12);
   ctx.fill();
   ctx.fillStyle = '#FFFFFF';
   ctx.font = 'bold 24px "JetBrains Mono", monospace';
@@ -823,8 +837,7 @@ export function exportTredauraCardPng(params: {
     ctx.fillStyle = '#131722';
     ctx.strokeStyle = '#1E2433';
     ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(x, 224, 204, 108, 14);
+    drawRoundRect(x, 224, 204, 108, 14);
     ctx.fill();
     ctx.stroke();
 

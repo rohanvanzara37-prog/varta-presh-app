@@ -405,46 +405,66 @@ async function fetchCandles(
   const tfSec = TIMEFRAME_SECONDS[tf] ?? 900;
 
   for (const endpoint of endpointsToTry) {
-    try {
-      const res = await fetch(endpoint, { signal, cache: 'no-store' });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          candles?: Array<{
-            time: number;
-            open: number;
-            high: number;
-            low: number;
-            close: number;
-            volume?: number;
-          }>;
-          hasMore?: boolean;
-          inceptionDate?: string;
-        };
-        if (Array.isArray(json.candles)) {
-          const cleaned = sanitizeCandles(
-            json.candles
-              .filter((c) => !opts?.before || c.time < opts.before)
-              .map((c) => ({
-                time: c.time as UTCTimestamp,
-                open: c.open,
-                high: c.high,
-                low: c.low,
-                close: c.close,
-                volume: c.volume,
-              })),
-            tfSec
-          );
-          if (opts?.before || cleaned.length >= 10) {
-            return {
-              candles: cleaned,
-              hasMore: Boolean(json.hasMore),
-              inceptionDate: json.inceptionDate,
-            };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      try {
+        const res = await fetch(endpoint, { signal, cache: 'no-store' });
+        if (res.ok) {
+          const json = (await res.json()) as {
+            candles?: Array<{
+              time: number;
+              open: number;
+              high: number;
+              low: number;
+              close: number;
+              volume?: number;
+            }>;
+            hasMore?: boolean;
+            inceptionDate?: string;
+          };
+          if (Array.isArray(json.candles)) {
+            const cleaned = sanitizeCandles(
+              json.candles
+                .filter((c) => !opts?.before || c.time < opts.before)
+                .map((c) => ({
+                  time: c.time as UTCTimestamp,
+                  open: c.open,
+                  high: c.high,
+                  low: c.low,
+                  close: c.close,
+                  volume: c.volume,
+                })),
+              tfSec
+            );
+            if (opts?.before || cleaned.length >= 10) {
+              return {
+                candles: cleaned,
+                hasMore: Boolean(json.hasMore),
+                inceptionDate: json.inceptionDate,
+              };
+            }
           }
+          break;
         }
+        if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+          break;
+        }
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') throw err;
       }
-    } catch (err) {
-      if ((err as Error)?.name === 'AbortError') throw err;
+      if (attempt < 2) {
+        await new Promise<void>((resolve) => {
+          const id = window.setTimeout(resolve, 350 * Math.pow(2, attempt));
+          signal.addEventListener(
+            'abort',
+            () => {
+              window.clearTimeout(id);
+              resolve();
+            },
+            { once: true }
+          );
+        });
+      }
     }
   }
 
@@ -851,8 +871,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (!el) return;
 
     const initialChartTheme = getChartThemeOptions(themeMode, showGrid);
+    const initW = Math.max(260, Math.floor(el.clientWidth || window.innerWidth - 16));
+    const initH = Math.max(220, Math.floor(el.clientHeight || 300));
 
     const chart = createChart(el, {
+      width: initW,
+      height: initH,
       autoSize: true,
       layout: {
         ...initialChartTheme.layout,
@@ -1105,28 +1129,67 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       });
     });
 
+    let lastSyncedW = 0;
+    let lastSyncedH = 0;
     const syncRetinaSize = () => {
-      const w = el.clientWidth;
-      const h = el.clientHeight;
-      if (w > 0 && h > 0) {
-        chart.resize(Math.floor(w), Math.floor(h));
+      const w = Math.floor(el.clientWidth);
+      const h = Math.floor(el.clientHeight);
+      if (w > 20 && h > 20) {
+        const prevZero = lastSyncedW === 0 || lastSyncedH === 0;
+        const changed = Math.abs(w - lastSyncedW) > 1 || Math.abs(h - lastSyncedH) > 1;
+        if (changed) {
+          lastSyncedW = w;
+          lastSyncedH = h;
+          chart.resize(w, h);
+          if (prevZero && latestCandlesRef.current.length > 0) {
+            const plotW = Math.max(200, w - 64);
+            const targetBars = Math.max(38, Math.min(latestCandlesRef.current.length, 110, Math.round(plotW / 8)));
+            chart.timeScale().setVisibleLogicalRange({
+              from: Math.max(0, latestCandlesRef.current.length - targetBars),
+              to: latestCandlesRef.current.length - 1 + 5.5,
+            });
+          }
+        }
         scheduleOverlayTick();
       }
     };
 
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
-      if (rect && rect.width > 0 && rect.height > 0) {
-        chart.resize(Math.floor(rect.width), Math.floor(rect.height));
+      const w = Math.floor(rect?.width || el.clientWidth);
+      const h = Math.floor(rect?.height || el.clientHeight);
+      if (w > 20 && h > 20) {
+        const prevZero = lastSyncedW === 0 || lastSyncedH === 0;
+        if (Math.abs(w - lastSyncedW) > 1 || Math.abs(h - lastSyncedH) > 1) {
+          lastSyncedW = w;
+          lastSyncedH = h;
+          chart.resize(w, h);
+          if (prevZero && latestCandlesRef.current.length > 0) {
+            const plotW = Math.max(200, w - 64);
+            const targetBars = Math.max(38, Math.min(latestCandlesRef.current.length, 110, Math.round(plotW / 8)));
+            chart.timeScale().setVisibleLogicalRange({
+              from: Math.max(0, latestCandlesRef.current.length - targetBars),
+              to: latestCandlesRef.current.length - 1 + 5.5,
+            });
+          }
+        }
         scheduleOverlayTick();
       }
     });
     ro.observe(el);
     window.addEventListener('resize', syncRetinaSize);
+    window.addEventListener('orientationchange', syncRetinaSize);
     window.visualViewport?.addEventListener('resize', syncRetinaSize);
+    syncRetinaSize();
+    const settleRaf = window.requestAnimationFrame(syncRetinaSize);
+    const settleT1 = window.setTimeout(syncRetinaSize, 100);
+    const settleT2 = window.setTimeout(syncRetinaSize, 320);
 
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.cancelAnimationFrame(settleRaf);
+      window.clearTimeout(settleT1);
+      window.clearTimeout(settleT2);
       scheduleOverlayRafRef.current = null;
       el.removeEventListener('touchstart', handleTouchStart);
       el.removeEventListener('touchmove', handleTouchMove);
@@ -1135,6 +1198,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       el.removeEventListener('pointermove', handlePointerMove);
       el.removeEventListener('wheel', handleWheel);
       window.removeEventListener('resize', syncRetinaSize);
+      window.removeEventListener('orientationchange', syncRetinaSize);
       window.visualViewport?.removeEventListener('resize', syncRetinaSize);
       ro.disconnect();
       chart.remove();
@@ -1199,6 +1263,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (!el) return;
     const themeOpts = getChartThemeOptions(themeMode, showGrid);
     const sc = createChart(el, {
+      width: Math.max(240, Math.floor(el.clientWidth || window.innerWidth - 16)),
+      height: Math.max(140, Math.floor(el.clientHeight || 160)),
       autoSize: true,
       layout: { ...themeOpts.layout, fontSize: 9.5, attributionLogo: false },
       grid: themeOpts.grid,
@@ -1212,6 +1278,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     });
     splitChartApiRef.current = sc;
     splitSeriesRef.current = sSeries;
+
+    const splitRo = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      const w = Math.floor(rect?.width || el.clientWidth);
+      const h = Math.floor(rect?.height || el.clientHeight);
+      if (w > 20 && h > 20) sc.resize(w, h);
+    });
+    splitRo.observe(el);
 
     const controller = new AbortController();
     const syncSplit = async () => {
@@ -1230,6 +1304,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     return () => {
       controller.abort();
       window.clearInterval(timer);
+      splitRo.disconnect();
       sc.remove();
       splitChartApiRef.current = null;
       splitSeriesRef.current = null;
@@ -1363,11 +1438,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       });
       series?.applyOptions(getCandleStyleOptions(themeMode));
 
+      const vpW = Math.floor(window.visualViewport?.width || window.innerWidth);
+      const vpH = Math.floor(window.visualViewport?.height || window.innerHeight);
       const targetW = isFullScreen
-        ? Math.max(240, Math.floor(window.innerWidth))
+        ? Math.max(240, vpW)
         : Math.floor(el?.clientWidth || 0);
       const targetH = isFullScreen
-        ? Math.max(240, Math.floor(window.innerHeight - 48))
+        ? Math.max(240, vpH - 48)
         : Math.floor(el?.clientHeight || 0);
 
       if (targetW > 0 && targetH > 0) {
@@ -2910,7 +2987,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               position: 'fixed',
               inset: 0,
               width: '100vw',
-              height: '100dvh',
+              height: 'var(--app-height, 100vh)',
               zIndex: 9999,
               backgroundColor: 'var(--vp-canvas)',
             }
@@ -3208,9 +3285,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           <div
             style={{ backgroundColor: 'var(--vp-canvas)' }}
             onDoubleClick={(e) => handleChartDoubleClick(e.clientY)}
-            className="relative flex-1 min-w-0 min-h-0 overflow-hidden bg-[var(--vp-canvas)]"
+            className="relative flex-1 min-w-0 min-h-[220px] sm:min-h-[280px] overflow-hidden bg-[var(--vp-canvas)]"
           >
-            <div ref={chartWrapRef} className="smc-chart-host absolute inset-0 z-[1] bg-[var(--vp-canvas)] touch-none" />
+            <div ref={chartWrapRef} className="smc-chart-host absolute inset-0 w-full h-full z-[1] bg-[var(--vp-canvas)] touch-none" />
 
             {/* Interactive Drawing Suite Tap Layer */}
             {activeDrawTool !== 'none' && (

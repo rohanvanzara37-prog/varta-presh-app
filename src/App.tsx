@@ -568,6 +568,29 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  // Sync exact --app-height for Android WebView / mobile system bars & orientation changes
+  useEffect(() => {
+    const syncAppHeight = () => {
+      const h = Math.round(
+        window.visualViewport?.height || window.innerHeight || document.documentElement.clientHeight || 0
+      );
+      if (h > 100) {
+        document.documentElement.style.setProperty('--app-height', `${h}px`);
+      }
+    };
+    syncAppHeight();
+    window.addEventListener('resize', syncAppHeight);
+    window.addEventListener('orientationchange', syncAppHeight);
+    window.addEventListener('pageshow', syncAppHeight);
+    window.visualViewport?.addEventListener('resize', syncAppHeight);
+    return () => {
+      window.removeEventListener('resize', syncAppHeight);
+      window.removeEventListener('orientationchange', syncAppHeight);
+      window.removeEventListener('pageshow', syncAppHeight);
+      window.visualViewport?.removeEventListener('resize', syncAppHeight);
+    };
+  }, []);
+
   // Persist Demo Account & compute merged live mark prices
   useEffect(() => {
     saveDemoAccount(demoAccount);
@@ -1296,7 +1319,10 @@ export default function App() {
 
   if (activeTab === 'academy') {
     return (
-      <div className="vp-tab-stage min-h-screen bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-x-hidden">
+      <div
+        style={{ height: 'var(--app-height, 100vh)' }}
+        className="vp-tab-stage flex flex-col overflow-hidden bg-[var(--vp-canvas)] text-[var(--vp-text)]"
+      >
         <AcademyView
           onOpenPairInTerminal={handleOpenPairInTerminal}
           onNavigateTab={handleSelectTab}
@@ -1339,8 +1365,20 @@ export default function App() {
     );
   }
 
+  const isFixedViewportTab =
+    (activeTab === 'terminal' && !activeMarketAsset) ||
+    activeTab === 'ai' ||
+    activeTab === 'news';
+
   return (
-    <div className="min-h-screen bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors overflow-x-hidden">
+    <div
+      style={isFixedViewportTab ? { height: 'var(--app-height, 100vh)' } : undefined}
+      className={
+        isFixedViewportTab
+          ? 'flex flex-col overflow-hidden bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors'
+          : 'min-h-screen bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors overflow-x-hidden'
+      }
+    >
       <HeaderNav
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
@@ -1405,9 +1443,9 @@ export default function App() {
         key={activeTab}
         className={
           (activeTab === 'terminal' && !activeMarketAsset) || activeTab === 'ai'
-            ? 'vp-tab-stage h-[calc(100dvh-110px)] md:h-[calc(100dvh-56px)] mx-auto max-w-7xl px-1.5 sm:px-4 py-1 overflow-hidden flex flex-col'
+            ? 'vp-tab-stage flex-1 min-h-0 w-full mx-auto max-w-7xl px-1.5 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-hidden flex flex-col'
             : activeTab === 'news'
-              ? 'vp-tab-stage h-[calc(100dvh-110px)] md:h-[calc(100dvh-56px)] mx-auto max-w-7xl px-2 sm:px-4 py-1 overflow-hidden'
+              ? 'vp-tab-stage flex-1 min-h-0 w-full mx-auto max-w-7xl px-2 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-hidden flex flex-col'
               : 'vp-tab-stage mx-auto max-w-7xl px-2 sm:px-5 pt-2.5 pb-20 md:pb-6 overflow-x-hidden'
         }
       >

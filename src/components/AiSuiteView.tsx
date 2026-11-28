@@ -10,7 +10,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
-import { Layers, Sparkles, Volume2, Zap } from 'lucide-react';
+import { Layers, RefreshCw, Sparkles, Volume2, Zap } from 'lucide-react';
 import type { AppTab, ThemeMode } from '../types/news';
 import type { ExecuteOrderOptions, SmcSymbol, SmcTimeframe } from './ProSmcTerminal';
 import { DEMO_SYMBOL_SPECS, type DemoAccountMetrics, type DemoPosition } from '../utils/demoAccount';
@@ -125,6 +125,41 @@ function formatMmSs(totalSec: number): string {
   return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
 }
 
+interface DeepAiAnalysisResult {
+  key: string;
+  direction: 'BUY' | 'SELL';
+  verdict: string;
+  confidencePct: number;
+  entry: number;
+  sl: number;
+  tp1: number;
+  tp2: number;
+  institutionalThesis: string;
+  riskNote: string;
+  model: string;
+  analyzedAt: string;
+}
+
+type AiConnectionStatus = 'idle' | 'analyzing' | 'retrying' | 'connected' | 'error';
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   onNavigateTab,
   themeMode = 'dark',
@@ -137,6 +172,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const [structureOverlay, setStructureOverlay] = useState<ChartStructureOverlayData | null>(null);
   const [htfSummary, setHtfSummary] = useState<HtfTrendSummary | null>(null);
   const [aiAnalysis, setAiAnalysis] = useState<AiScalpAnalysisState | null>(null);
+  const [geminiAnalysis, setGeminiAnalysis] = useState<DeepAiAnalysisResult | null>(null);
+  const [aiStatus, setAiStatus] = useState<AiConnectionStatus>('idle');
+  const [aiRetryAttempt, setAiRetryAttempt] = useState<number>(0);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [showThesis, setShowThesis] = useState<boolean>(false);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [execNotice, setExecNotice] = useState<string | null>(null);
   const [countdownSec, setCountdownSec] = useState<number>(() => getCandleRemainingSec('15m'));
@@ -153,6 +193,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const priceLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>>([]);
   const isInteractingRef = useRef<boolean>(false);
   const lastLoadedKeyRef = useRef<string>('');
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
   const candlesRef = useRef<TerminalCandle[]>(candles);
   candlesRef.current = candles;
   const lastPriceLineSigRef = useRef<string>('');
@@ -173,7 +215,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     const el = chartContainerRef.current;
     if (!el) return;
 
+    const initW = Math.max(260, Math.floor(el.clientWidth || window.innerWidth - 16));
+    const initH = Math.max(200, Math.floor(el.clientHeight || 260));
+
     const chart = createChart(el, {
+      width: initW,
+      height: initH,
       autoSize: true,
       layout: {
         background: { type: ColorType.Solid, color: isDark ? '#060911' : '#FFFFFF' },
@@ -283,13 +330,57 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleOverlay);
     chart.subscribeCrosshairMove(scheduleOverlay);
 
-    const ro = new ResizeObserver(() => {
-      scheduleOverlay();
+    let lastW = 0;
+    let lastH = 0;
+    const syncChartSize = (refit = false) => {
+      const w = Math.floor(el.clientWidth);
+      const h = Math.floor(el.clientHeight);
+      if (w > 20 && h > 20) {
+        const sizeChanged = Math.abs(w - lastW) > 1 || Math.abs(h - lastH) > 1;
+        if (sizeChanged) {
+          const firstValid = lastW === 0;
+          lastW = w;
+          lastH = h;
+          chart.resize(w, h);
+          if (firstValid || refit) {
+            chart.timeScale().fitContent();
+          }
+        }
+        scheduleOverlay();
+      }
+    };
+
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      const w = Math.floor(rect?.width || el.clientWidth);
+      const h = Math.floor(rect?.height || el.clientHeight);
+      if (w > 20 && h > 20) {
+        const firstValid = lastW === 0;
+        if (Math.abs(w - lastW) > 1 || Math.abs(h - lastH) > 1) {
+          lastW = w;
+          lastH = h;
+          chart.resize(w, h);
+          if (firstValid) chart.timeScale().fitContent();
+        }
+        scheduleOverlay();
+      }
     });
     ro.observe(el);
 
+    const onViewportResize = () => syncChartSize(true);
+    window.addEventListener('resize', onViewportResize);
+    window.addEventListener('orientationchange', onViewportResize);
+    window.visualViewport?.addEventListener('resize', onViewportResize);
+    syncChartSize(true);
+    const settleRaf = window.requestAnimationFrame(() => syncChartSize(true));
+    const settleT1 = window.setTimeout(() => syncChartSize(true), 100);
+    const settleT2 = window.setTimeout(() => syncChartSize(true), 320);
+
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.cancelAnimationFrame(settleRaf);
+      window.clearTimeout(settleT1);
+      window.clearTimeout(settleT2);
       el.removeEventListener('touchstart', onStartInteract);
       el.removeEventListener('touchmove', onMoveInteract);
       el.removeEventListener('touchend', onEndInteract);
@@ -298,6 +389,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       el.removeEventListener('pointerup', onEndInteract);
       el.removeEventListener('pointercancel', onEndInteract);
       el.removeEventListener('wheel', onMoveInteract);
+      window.removeEventListener('resize', onViewportResize);
+      window.removeEventListener('orientationchange', onViewportResize);
+      window.visualViewport?.removeEventListener('resize', onViewportResize);
       ro.disconnect();
       chart.remove();
       chartApiRef.current = null;
@@ -323,45 +417,81 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   }, [isDark]);
 
   const fetchSymbolCandles = useCallback(
-    async (sym: SmcSymbol, tf: SmcTimeframe, signal?: AbortSignal): Promise<TerminalCandle[]> => {
+    async (
+      sym: SmcSymbol,
+      tf: SmcTimeframe,
+      signal?: AbortSignal
+    ): Promise<{ candles: TerminalCandle[]; isLive: boolean }> => {
       const tfSec = TF_SEC[tf] ?? 900;
       let raw: TerminalCandle[] = [];
-      try {
-        const res = await fetch(`/api/klines?symbol=${sym}&interval=${tf}&limit=200`, {
-          signal,
-          cache: 'no-store',
-        });
-        if (res.ok) {
-          const json = (await res.json()) as { candles?: TerminalCandle[] };
-          if (Array.isArray(json.candles) && json.candles.length > 0) {
-            raw = json.candles;
-          }
-        }
-      } catch {
-        // fallback below
-      }
+      let isLive = false;
 
-      if (raw.length === 0 && (sym === 'BTCUSDT' || sym === 'ETHUSDT')) {
+      // Auto-retry /api/klines up to 3 times on transient network or 5xx errors
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (signal?.aborted) break;
+        const attemptController = new AbortController();
+        const timeoutId = window.setTimeout(() => attemptController.abort(), 8000);
+        const onParentAbort = () => attemptController.abort();
+        signal?.addEventListener('abort', onParentAbort, { once: true });
+
         try {
-          const binRes = await fetch(
-            `https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${tf}&limit=200`,
-            { signal }
-          );
-          if (binRes.ok) {
-            const binJson = (await binRes.json()) as [number, string, string, string, string, string][];
-            if (Array.isArray(binJson)) {
-              raw = binJson.map((d) => ({
-                time: Math.floor(d[0] / 1000) as UTCTimestamp,
-                open: Number(d[1]),
-                high: Number(d[2]),
-                low: Number(d[3]),
-                close: Number(d[4]),
-                volume: Number(d[5]),
-              }));
+          const res = await fetch(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=200`, {
+            signal: attemptController.signal,
+            cache: 'no-store',
+          });
+          if (res.ok) {
+            const json = (await res.json()) as { candles?: TerminalCandle[] };
+            if (Array.isArray(json.candles) && json.candles.length > 0) {
+              raw = json.candles;
+              isLive = true;
+              break;
             }
+          } else if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+            break;
           }
         } catch {
-          // fallback below
+          // retry on transient network/timeout error unless parent aborted
+        } finally {
+          window.clearTimeout(timeoutId);
+          signal?.removeEventListener('abort', onParentAbort);
+        }
+
+        if (attempt < 2 && !signal?.aborted) {
+          try {
+            await sleepWithAbort(400 * Math.pow(2, attempt), signal);
+          } catch {
+            break;
+          }
+        }
+      }
+
+      if (raw.length === 0 && (sym === 'BTCUSDT' || sym === 'ETHUSDT') && !signal?.aborted) {
+        const binanceUrls = [
+          `https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${tf}&limit=200`,
+          `https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${tf}&limit=200`,
+        ];
+        for (const url of binanceUrls) {
+          if (signal?.aborted) break;
+          try {
+            const binRes = await fetch(url, { signal });
+            if (binRes.ok) {
+              const binJson = (await binRes.json()) as [number, string, string, string, string, string][];
+              if (Array.isArray(binJson) && binJson.length > 0) {
+                raw = binJson.map((d) => ({
+                  time: Math.floor(d[0] / 1000) as UTCTimestamp,
+                  open: Number(d[1]),
+                  high: Number(d[2]),
+                  low: Number(d[3]),
+                  close: Number(d[4]),
+                  volume: Number(d[5]),
+                }));
+                isLive = true;
+                break;
+              }
+            }
+          } catch {
+            // try next mirror
+          }
         }
       }
 
@@ -369,36 +499,229 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         raw = buildDeterministicCandles(sym, tf);
       }
 
-      return sanitizeCandles(raw, tfSec);
+      return { candles: sanitizeCandles(raw, tfSec), isLive };
     },
     []
   );
 
-  // Instant seed + live fetch/analyze without any blocking spinner
+  const runDeepAiAnalysis = useCallback(
+    async (params: {
+      sym: SmcSymbol;
+      symLabel: string;
+      tf: SmcTimeframe;
+      precision: number;
+      bars: TerminalCandle[];
+      struct: ChartStructureOverlayData | null;
+      localAi: AiScalpAnalysisState | null;
+      mtfBias: HtfTrendSummary | null;
+    }) => {
+      aiAbortRef.current?.abort();
+      const controller = new AbortController();
+      aiAbortRef.current = controller;
+
+      const reqKey = `${params.sym}:${params.tf}`;
+      const latestBar = params.bars[params.bars.length - 1];
+      if (!latestBar || !Number.isFinite(latestBar.close) || latestBar.close <= 0) {
+        setAiStatus('error');
+        setAiError('Market price unavailable for AI Analysis.');
+        setIsAnalyzing(false);
+        return;
+      }
+
+      setAiStatus('analyzing');
+      setAiRetryAttempt(0);
+      setAiError(null);
+      setIsAnalyzing(true);
+
+      const maxAttempts = 3;
+      const payload = {
+        symbol: params.symLabel,
+        timeframe: params.tf,
+        price: latestBar.close,
+        precision: params.precision,
+        direction: params.localAi?.direction ?? (params.mtfBias?.bias === 'BEARISH' ? 'SELL' : 'BUY'),
+        score: params.localAi?.score ?? 80,
+        support: params.struct?.smc.supportPrice ?? null,
+        resistance: params.struct?.smc.resistancePrice ?? null,
+        pattern: params.struct?.smc.pattern?.name ?? 'Liquidity Structure',
+        rsi14: params.localAi?.rsi14 ?? null,
+        ema20: params.localAi?.ema20 ?? null,
+        ema50: params.localAi?.ema50 ?? null,
+        htfBias: params.mtfBias?.bias ?? params.localAi?.htfBias ?? 'MIXED',
+        candles: params.bars.slice(-24).map((b) => ({
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+        })),
+      };
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        if (controller.signal.aborted) return;
+
+        const attemptCtrl = new AbortController();
+        const timeoutId = window.setTimeout(() => attemptCtrl.abort(), 20000);
+        const onAbort = () => attemptCtrl.abort();
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+
+        try {
+          const res = await fetch('/api/ai-deep-analysis', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: attemptCtrl.signal,
+            cache: 'no-store',
+          });
+
+          let json: {
+            verdict?: string;
+            direction?: string;
+            confidencePct?: number;
+            entry?: number;
+            sl?: number;
+            tp1?: number;
+            tp2?: number;
+            institutionalThesis?: string;
+            riskNote?: string;
+            model?: string;
+            source?: string;
+            analyzedAt?: string;
+            error?: string;
+            code?: string;
+            retryable?: boolean;
+          } = {};
+
+          try {
+            json = (await res.json()) as typeof json;
+          } catch {
+            // non-JSON response handled below
+          }
+
+          if (res.ok && json.source === 'gemini' && typeof json.entry === 'number') {
+            if (controller.signal.aborted) return;
+            const resolvedDir: 'BUY' | 'SELL' =
+              json.direction === 'SELL' || String(json.verdict ?? '').toUpperCase().includes('SELL')
+                ? 'SELL'
+                : 'BUY';
+            setGeminiAnalysis({
+              key: reqKey,
+              direction: resolvedDir,
+              verdict: json.verdict ?? (resolvedDir === 'BUY' ? 'STRONG BUY' : 'STRONG SELL'),
+              confidencePct:
+                typeof json.confidencePct === 'number' && Number.isFinite(json.confidencePct)
+                  ? Math.round(json.confidencePct)
+                  : params.localAi?.score ?? 82,
+              entry: Number(json.entry.toFixed(params.precision)),
+              sl: Number((json.sl ?? latestBar.close).toFixed(params.precision)),
+              tp1: Number((json.tp1 ?? latestBar.close).toFixed(params.precision)),
+              tp2: Number((json.tp2 ?? latestBar.close).toFixed(params.precision)),
+              institutionalThesis:
+                json.institutionalThesis ?? 'Institutional Order Block & liquidity setup verified.',
+              riskNote: json.riskNote ?? 'Maintain strict 1% risk management.',
+              model: json.model ?? 'gemini-4-hydrogen',
+              analyzedAt: json.analyzedAt ?? new Date().toISOString(),
+            });
+            setAiStatus('connected');
+            setAiRetryAttempt(0);
+            setAiError(null);
+            setIsAnalyzing(false);
+            return;
+          }
+
+          const isRetryable =
+            json.retryable !== false &&
+            (res.status === 429 || res.status >= 500 || res.status === 408 || !res.status);
+          const errMessage =
+            json.error ?? `AI Analysis API returned HTTP ${res.status || 'error'}.`;
+
+          if (!isRetryable || attempt === maxAttempts) {
+            if (!controller.signal.aborted) {
+              setGeminiAnalysis((prev) => (prev?.key === reqKey ? prev : null));
+              setAiStatus('error');
+              setAiRetryAttempt(0);
+              setAiError(errMessage);
+              setIsAnalyzing(false);
+            }
+            return;
+          }
+
+          if (!controller.signal.aborted) {
+            setAiStatus('retrying');
+            setAiRetryAttempt(attempt);
+          }
+        } catch (err) {
+          if (controller.signal.aborted) return;
+          const isLastAttempt = attempt === maxAttempts;
+          if (isLastAttempt) {
+            const msg =
+              err instanceof DOMException && err.name === 'AbortError'
+                ? 'AI Analysis request timed out. Please tap Retry.'
+                : 'Network connection error reaching AI Analysis API. Please retry.';
+            setGeminiAnalysis((prev) => (prev?.key === reqKey ? prev : null));
+            setAiStatus('error');
+            setAiRetryAttempt(0);
+            setAiError(msg);
+            setIsAnalyzing(false);
+            return;
+          }
+          setAiStatus('retrying');
+          setAiRetryAttempt(attempt);
+        } finally {
+          window.clearTimeout(timeoutId);
+          controller.signal.removeEventListener('abort', onAbort);
+        }
+
+        try {
+          await sleepWithAbort(750 * Math.pow(2, attempt - 1), controller.signal);
+        } catch {
+          return;
+        }
+      }
+    },
+    []
+  );
+
+  // Instant seed + live fetch/analyze + real Gemini AI call with auto-retry
   const loadCandlesAndAnalyze = useCallback(async () => {
-    const seed = sanitizeCandles(buildDeterministicCandles(symbol, timeframe), TF_SEC[timeframe] ?? 900);
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+
+    const currentSymbol = symbol;
+    const currentTimeframe = timeframe;
+    const currentPrecision = activeAssetSpec.precision;
+    const currentLabel = activeAssetSpec.label;
+
+    const seed = sanitizeCandles(
+      buildDeterministicCandles(currentSymbol, currentTimeframe),
+      TF_SEC[currentTimeframe] ?? 900
+    );
     setCandles((prev) => (prev.length > 0 ? prev : seed));
     if (candleSeriesRef.current && seed.length > 0) {
       candleSeriesRef.current.setData(seed);
     }
 
-    const controller = new AbortController();
     try {
       const [mainRes, r15m, r1h, r4h] = await Promise.allSettled([
-        fetchSymbolCandles(symbol, timeframe, controller.signal),
-        fetchSymbolCandles(symbol, '15m', controller.signal),
-        fetchSymbolCandles(symbol, '1h', controller.signal),
-        fetchSymbolCandles(symbol, '4h', controller.signal),
+        fetchSymbolCandles(currentSymbol, currentTimeframe, controller.signal),
+        fetchSymbolCandles(currentSymbol, '15m', controller.signal),
+        fetchSymbolCandles(currentSymbol, '1h', controller.signal),
+        fetchSymbolCandles(currentSymbol, '4h', controller.signal),
       ]);
 
-      const cleaned =
-        mainRes.status === 'fulfilled' && mainRes.value.length > 0 ? mainRes.value : seed;
+      if (controller.signal.aborted) return;
+
+      const mainValue = mainRes.status === 'fulfilled' ? mainRes.value.candles : [];
+      const cleaned = mainValue.length > 0 ? mainValue : seed;
       setCandles(cleaned);
 
-      const c15m = r15m.status === 'fulfilled' && r15m.value.length > 0 ? r15m.value : cleaned;
-      const c1h = r1h.status === 'fulfilled' && r1h.value.length > 0 ? r1h.value : cleaned;
-      const c4h = r4h.status === 'fulfilled' && r4h.value.length > 0 ? r4h.value : c1h;
-      const mtfBias = computeMultiTimeframeTrend(c15m, c4h.length > 30 ? c4h : c1h, timeframe);
+      const c15m =
+        r15m.status === 'fulfilled' && r15m.value.candles.length > 0 ? r15m.value.candles : cleaned;
+      const c1h =
+        r1h.status === 'fulfilled' && r1h.value.candles.length > 0 ? r1h.value.candles : cleaned;
+      const c4h =
+        r4h.status === 'fulfilled' && r4h.value.candles.length > 0 ? r4h.value.candles : c1h;
+      const mtfBias = computeMultiTimeframeTrend(c15m, c4h.length > 30 ? c4h : c1h, currentTimeframe);
       setHtfSummary(mtfBias);
 
       if (cleaned.length > 0) {
@@ -408,7 +731,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           candleSeriesRef.current.applyOptions({
             priceLineColor: lastBar.close >= lastBar.open ? '#10B981' : '#F43F5E',
           });
-          const key = `${symbol}:${timeframe}`;
+          const key = `${currentSymbol}:${currentTimeframe}`;
           if (lastLoadedKeyRef.current !== key) {
             lastLoadedKeyRef.current = key;
             chartApiRef.current?.timeScale().fitContent();
@@ -417,27 +740,52 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
         const struct = analyzeChartStructure(cleaned);
         setStructureOverlay(struct);
-        const analysis = computeAiScalpAnalysis(
+        const localAi = computeAiScalpAnalysis(
           cleaned,
           struct,
-          timeframe,
-          activeAssetSpec.precision,
+          currentTimeframe,
+          currentPrecision,
           mtfBias
         );
-        setAiAnalysis(analysis);
+        setAiAnalysis(localAi);
         window.requestAnimationFrame(() => overlayRedrawRef.current?.());
+
+        await runDeepAiAnalysis({
+          sym: currentSymbol,
+          symLabel: currentLabel,
+          tf: currentTimeframe,
+          precision: currentPrecision,
+          bars: cleaned,
+          struct,
+          localAi,
+          mtfBias,
+        });
       }
     } catch {
+      if (controller.signal.aborted) return;
       const struct = analyzeChartStructure(seed);
       setStructureOverlay(struct);
-      setAiAnalysis(computeAiScalpAnalysis(seed, struct, timeframe, activeAssetSpec.precision));
-    } finally {
-      setIsAnalyzing(false);
+      const localAi = computeAiScalpAnalysis(seed, struct, currentTimeframe, currentPrecision);
+      setAiAnalysis(localAi);
+      await runDeepAiAnalysis({
+        sym: currentSymbol,
+        symLabel: currentLabel,
+        tf: currentTimeframe,
+        precision: currentPrecision,
+        bars: seed,
+        struct,
+        localAi,
+        mtfBias: null,
+      });
     }
-  }, [symbol, timeframe, activeAssetSpec.precision, fetchSymbolCandles]);
+  }, [symbol, timeframe, activeAssetSpec.precision, activeAssetSpec.label, fetchSymbolCandles, runDeepAiAnalysis]);
 
   useEffect(() => {
     void loadCandlesAndAnalyze();
+    return () => {
+      loadAbortRef.current?.abort();
+      aiAbortRef.current?.abort();
+    };
   }, [loadCandlesAndAnalyze]);
 
   useEffect(() => {
@@ -449,11 +797,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     return () => window.removeEventListener('tredaura-refresh-charts', onRefresh);
   }, [loadCandlesAndAnalyze]);
 
-  // Keep AI Suite chart ticks live at 60fps without disturbing active touch/drag panning
+  // Keep AI Analysis chart ticks live at 60fps via WebSocket + automatic /api/klines polling fallback
   useEffect(() => {
     let disposed = false;
     const isCrypto = symbol === 'BTCUSDT' || symbol === 'ETHUSDT';
     let ws: WebSocket | null = null;
+    let wsConnected = false;
     const tfSec = TF_SEC[timeframe] ?? 900;
     let lastReactSyncMs = 0;
 
@@ -510,25 +859,38 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     if (isCrypto) {
       try {
         ws = new WebSocket(`wss://stream.binance.com:9443/ws/${symbol.toLowerCase()}@kline_${timeframe}`);
+        ws.onopen = () => {
+          wsConnected = true;
+        };
         ws.onmessage = (ev) => {
           if (disposed) return;
           try {
             const k = (JSON.parse(ev.data as string) as { k?: { t: number; c: string } })?.k;
             if (!k) return;
+            wsConnected = true;
             pushLiveClose(Number.parseFloat(k.c), Math.floor(k.t / 1000));
           } catch {
             // ignore
           }
         };
+        ws.onerror = () => {
+          wsConnected = false;
+        };
+        ws.onclose = () => {
+          wsConnected = false;
+        };
       } catch {
-        // ignore WS error
+        wsConnected = false;
       }
     }
 
     const pollTimer = window.setInterval(async () => {
-      if (disposed || isCrypto) return;
+      if (disposed || wsConnected) return;
       try {
-        const res = await fetch(`/api/klines?symbol=${symbol}&interval=${timeframe}&limit=5`, { cache: 'no-store' });
+        const res = await fetch(
+          `/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(timeframe)}&limit=5`,
+          { cache: 'no-store' }
+        );
         if (!res.ok || disposed) return;
         const json = (await res.json()) as { candles?: TerminalCandle[] };
         const latest = json.candles?.[json.candles.length - 1];
@@ -561,10 +923,32 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   );
   const historicalTwin = useMemo(() => findHistoricalTwin(candles), [candles]);
 
-  // Live computed VIP signal levels (guaranteed populated for crisp chart lines & 4-col price row)
+  const activeGeminiSignal =
+    geminiAnalysis && geminiAnalysis.key === `${symbol}:${timeframe}` ? geminiAnalysis : null;
+
+  // Live computed VIP signal levels powered by real Gemini AI response when connected
   const vipSignal = useMemo(() => {
     const prec = activeAssetSpec.precision;
     const lastClose = candles[candles.length - 1]?.close ?? DEMO_SYMBOL_SPECS[symbol].defaultPrice;
+
+    if (activeGeminiSignal) {
+      const slDist = Math.max(1e-6, Math.abs(activeGeminiSignal.entry - activeGeminiSignal.sl));
+      const rrVal = (Math.abs(activeGeminiSignal.tp2 - activeGeminiSignal.entry) / slDist).toFixed(1);
+      return {
+        direction: activeGeminiSignal.direction,
+        isStrong: activeGeminiSignal.confidencePct >= 70,
+        entry: activeGeminiSignal.entry,
+        sl: activeGeminiSignal.sl,
+        tp1: activeGeminiSignal.tp1,
+        tp2: activeGeminiSignal.tp2,
+        rrText: `1:${rrVal}`,
+        winRatePct: activeGeminiSignal.confidencePct,
+        reason: activeGeminiSignal.institutionalThesis,
+        riskNote: activeGeminiSignal.riskNote,
+        isGeminiVerified: true,
+      };
+    }
+
     const dir: 'BUY' | 'SELL' =
       aiAnalysis?.direction === 'SELL'
         ? 'SELL'
@@ -612,8 +996,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       rrText: `1:${rrVal}`,
       winRatePct,
       reason,
+      riskNote: 'Keep risk under 1% per trade.',
+      isGeminiVerified: false,
     };
-  }, [aiAnalysis, candles, symbol, activeAssetSpec.precision, htfSummary, historicalTwin]);
+  }, [activeGeminiSignal, aiAnalysis, candles, symbol, activeAssetSpec.precision, htfSummary, historicalTwin]);
 
   // Draw crisp 2px AI Trade Lines (#FBBF24 Entry, #FF2A5F Tight SL, #00FFA3 TP1/TP2) only when prices actually change
   useEffect(() => {
@@ -721,7 +1107,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const sniperTriggered = vipSignal.isStrong;
 
   return (
-    <div className="h-full min-h-0 flex flex-col gap-1.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-hidden">
+    <div className="h-full flex-1 min-h-0 flex flex-col gap-1.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-hidden">
       {/* 1. Ultra-Compact Top Bar: Full Unclipped Pair Selector + Timeframe + Layers + Scan */}
       <div className="flex items-center justify-between gap-1.5 rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2 py-1 shrink-0 shadow-[var(--vp-card-shadow)]">
         <div className="flex items-center gap-1.5 shrink-0">
@@ -808,8 +1194,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       </div>
 
       {/* 2. Expanded AI Candlestick Chart Stage */}
-      <div className="relative flex-1 min-h-[200px] rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] overflow-hidden shadow-[var(--vp-card-shadow)]">
-        <div ref={chartContainerRef} className="smc-chart-host absolute inset-0 touch-none select-none" />
+      <div className="relative flex-1 min-h-[210px] w-full rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] overflow-hidden shadow-[var(--vp-card-shadow)]">
+        <div ref={chartContainerRef} className="smc-chart-host absolute inset-0 w-full h-full touch-none select-none" />
 
         <ChartCanvasOverlay
           redrawRef={overlayRedrawRef}
@@ -937,7 +1323,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         aria-label="AI Analysis Signal Card"
         className="shrink-0 rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2.5 py-2 sm:px-3.5 sm:py-2.5 shadow-[var(--vp-card-shadow)] space-y-2"
       >
-        {/* Top Header Row: Signal Badge, Readable Black-on-Gold Win Rate, RR */}
+        {/* Top Header Row: Signal Badge, Readable Black-on-Gold Win Rate, RR & Live AI Status */}
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
             <span
@@ -958,7 +1344,55 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               {vipSignal.rrText} RR
             </span>
           </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {aiStatus === 'retrying' && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-[#F59E0B]/60 bg-[#F59E0B]/15 px-2 py-0.5 text-[10px] font-mono-tabular font-bold text-[#F59E0B] whitespace-nowrap">
+                <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+                <span>Retry {aiRetryAttempt}/3</span>
+              </span>
+            )}
+            {aiStatus === 'analyzing' && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-[#F59E0B]/50 bg-[#F59E0B]/12 px-2 py-0.5 text-[10px] font-mono-tabular font-bold text-[#F59E0B] whitespace-nowrap">
+                <Sparkles className="h-2.5 w-2.5 animate-pulse" />
+                <span>AI Sync...</span>
+              </span>
+            )}
+            {aiStatus === 'connected' && activeGeminiSignal && (
+              <button
+                type="button"
+                onClick={() => setShowThesis((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-md border border-[#10B981]/60 bg-[#10B981]/15 px-2 py-0.5 text-[10px] font-mono-tabular font-bold text-[#10B981] cursor-pointer whitespace-nowrap transition-transform duration-100 active:scale-95"
+                title="View AI Thesis"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+                <span>{showThesis ? 'Hide AI Note' : 'AI Live'}</span>
+              </button>
+            )}
+            {aiStatus === 'error' && (
+              <button
+                type="button"
+                onClick={handleRunAnalysisNow}
+                className="inline-flex items-center gap-1 rounded-md border border-[#F43F5E]/70 bg-[#F43F5E]/15 px-2 py-0.5 text-[10px] font-mono-tabular font-bold text-[#F43F5E] cursor-pointer whitespace-nowrap transition-transform duration-100 active:scale-95"
+              >
+                <RefreshCw className="h-2.5 w-2.5" />
+                <span>AI Retry</span>
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* Optional Collapsible Gemini AI Thesis & Risk Note (only expanded on tap) */}
+        {showThesis && activeGeminiSignal && (
+          <div className="rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2.5 py-1.5 text-[10.5px] leading-snug space-y-0.5">
+            <p className="font-semibold text-[var(--vp-text)]">
+              {activeGeminiSignal.institutionalThesis}
+            </p>
+            <p className="text-[10px] font-medium text-[var(--vp-muted)]">
+              Risk: {activeGeminiSignal.riskNote}
+            </p>
+          </div>
+        )}
 
         {/* 4-Column Equal-Height Price Row (ENTRY, SL, TP 1, TP 2) */}
         <div className="grid grid-cols-4 items-stretch gap-1.5 font-mono-tabular">
@@ -1003,11 +1437,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           </div>
         </div>
 
-        {/* Clean Execute CTA Row (Zero faint watermark/placeholder text) */}
+        {/* Clean Execute CTA Row (Shows actionable error + retry only on failure; zero faint ghost text) */}
         <div className="flex items-center justify-end gap-2">
-          {execNotice && (
+          {(execNotice || aiError) && (
             <p className="text-[10.5px] font-bold text-[#F43F5E] truncate min-w-0 flex-1">
-              {execNotice}
+              {execNotice ?? aiError}
             </p>
           )}
 

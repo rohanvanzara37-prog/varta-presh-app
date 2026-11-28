@@ -266,7 +266,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
     scenario.decimals >= 4 ? `${pts.toFixed(0)} pips` : `${pts.toFixed(2)} pts`;
 
   return (
-    <div className="h-[100dvh] max-h-[100dvh] w-full overflow-hidden pb-[68px] bg-[var(--vp-canvas)] text-[var(--vp-text)] flex flex-col">
+    <div className="flex-1 min-h-0 w-full overflow-hidden pb-[calc(4.15rem+env(safe-area-inset-bottom))] bg-[var(--vp-canvas)] text-[var(--vp-text)] flex flex-col">
       {/* Top Header with Rank, XP & Floating Live PnL Pill */}
       <header className="shrink-0 h-11 border-b border-[var(--vp-border)] bg-[var(--vp-surface)] px-3 sm:px-6 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
