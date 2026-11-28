@@ -60,6 +60,10 @@ export interface KeyLevelMarkers {
 export interface FibConfluenceData {
   swingHigh: number;
   swingLow: number;
+  tStart: UTCTimestamp;
+  tEnd: UTCTimestamp;
+  anchorHighTime: UTCTimestamp;
+  anchorLowTime: UTCTimestamp;
   direction: 'UP' | 'DOWN';
   levels: Array<{ ratio: number; label: string; price: number; isEquilibrium?: boolean }>;
   timeZones: UTCTimestamp[];
@@ -176,12 +180,19 @@ export function toHeikinAshi(candles: TerminalCandle[]): TerminalCandle[] {
   return out;
 }
 
-export function detectLiquidityPools(candles: TerminalCandle[], precision: number): LiquidityPool[] {
-  if (candles.length < 30) return [];
-  const slice = candles.slice(-80);
+export function detectLiquidityPools(
+  candles: TerminalCandle[],
+  precision: number,
+  timeframe = '15m'
+): LiquidityPool[] {
+  if (candles.length < 24) return [];
+  const tf = timeframe.toLowerCase();
+  const winLen =
+    tf === '1m' ? 60 : tf === '5m' ? 75 : tf === '15m' || tf === '30m' ? 90 : tf === '1h' || tf === '4h' ? 110 : 130;
+  const slice = candles.slice(-Math.min(candles.length, winLen));
   const lastBar = slice[slice.length - 1];
   const avgRange = slice.reduce((s, c) => s + (c.high - c.low), 0) / slice.length;
-  const tol = Math.max(avgRange * 0.35, lastBar.close * 0.0005);
+  const tol = Math.max(avgRange * 0.38, lastBar.close * 0.0005);
 
   const pools: LiquidityPool[] = [];
   const highs = slice.map((c, i) => ({ val: c.high, idx: i, t: c.time }));
@@ -325,9 +336,26 @@ export function computeKeyLevels(candles: TerminalCandle[], precision: number): 
   return { pdh, pdl, weeklyOpen, asianHigh, asianLow, sessionVwap, orbHigh, orbLow };
 }
 
-export function computeFibConfluence(candles: TerminalCandle[], precision: number): FibConfluenceData | null {
-  if (candles.length < 25) return null;
-  const win = candles.slice(-60);
+export function computeFibConfluence(
+  candles: TerminalCandle[],
+  precision: number,
+  timeframe = '15m'
+): FibConfluenceData | null {
+  if (candles.length < 20) return null;
+  const tf = timeframe.toLowerCase();
+  const fibLookback =
+    tf === '1m'
+      ? 45
+      : tf === '5m'
+        ? 58
+        : tf === '15m' || tf === '30m'
+          ? 72
+          : tf === '1h'
+            ? 90
+            : tf === '4h'
+              ? 110
+              : 130;
+  const win = candles.slice(-Math.min(candles.length, fibLookback));
   let hi = -Infinity;
   let lo = Infinity;
   let hiIdx = 0;
@@ -345,7 +373,7 @@ export function computeFibConfluence(candles: TerminalCandle[], precision: numbe
   const range = hi - lo;
   if (range <= 0) return null;
   const isUp = loIdx < hiIdx;
-  const ratios = [0.382, 0.5, 0.618, 0.786];
+  const ratios = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
   const levels = ratios.map((r) => {
     const px = isUp ? hi - range * r : lo + range * r;
     return {
@@ -356,12 +384,25 @@ export function computeFibConfluence(candles: TerminalCandle[], precision: numbe
     };
   });
 
+  const anchorHighTime = win[hiIdx].time;
+  const anchorLowTime = win[loIdx].time;
+  const tStart = isUp ? anchorLowTime : anchorHighTime;
   const lastTime = win[win.length - 1].time;
   const dt = win.length >= 2 ? win[win.length - 1].time - win[win.length - 2].time : 900;
   const fibSteps = [5, 8, 13, 21];
   const timeZones = fibSteps.map((s) => (lastTime + s * dt) as UTCTimestamp);
 
-  return { swingHigh: hi, swingLow: lo, direction: isUp ? 'UP' : 'DOWN', levels, timeZones };
+  return {
+    swingHigh: hi,
+    swingLow: lo,
+    tStart,
+    tEnd: lastTime,
+    anchorHighTime,
+    anchorLowTime,
+    direction: isUp ? 'UP' : 'DOWN',
+    levels,
+    timeZones,
+  };
 }
 
 export function computeElliottWyckoff(

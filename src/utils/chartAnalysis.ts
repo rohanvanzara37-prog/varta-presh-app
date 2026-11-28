@@ -129,12 +129,24 @@ export interface FvgOverlay {
   mitigated: boolean;
 }
 
+export interface AutoChannelGeometry {
+  kind: 'ascending' | 'descending' | 'horizontal';
+  label: string;
+  bias: 'Bullish' | 'Bearish' | 'Neutral';
+  upperPoints: Array<{ time: UTCTimestamp; price: number }>;
+  lowerPoints: Array<{ time: UTCTimestamp; price: number }>;
+  midPoints: Array<{ time: UTCTimestamp; price: number }>;
+  color: string;
+}
+
 export interface ChartStructureOverlayData {
+  timeframe?: string;
   smc: SmcAnalysisState;
   swings: SwingMarkerItem[];
   breaks: StructureBreakSegment[];
   srLevels: SupportResistanceLevel[];
   diagonalTrendlines: DiagonalTrendline[];
+  channels: AutoChannelGeometry[];
   liquiditySweeps: LiquiditySweepItem[];
   candlestickPattern: CandlestickPatternInfo | null;
   pattern: PatternGeometry | null;
@@ -524,21 +536,59 @@ interface PivotPoint {
   price: number;
 }
 
+interface TimeframeProfile {
+  pivotLen: number;
+  lookback: number;
+  srWindow: number;
+  obLookback: number;
+  fvgLookback: number;
+  channelWindow: number;
+  atrTolMult: number;
+  pctTolFloor: number;
+}
+
+function getTimeframeAnalysisProfile(timeframe = '15m'): TimeframeProfile {
+  const tf = timeframe.toLowerCase();
+  if (tf === '1m') {
+    return { pivotLen: 3, lookback: 260, srWindow: 70, obLookback: 60, fvgLookback: 45, channelWindow: 48, atrTolMult: 0.55, pctTolFloor: 0.0014 };
+  }
+  if (tf === '5m') {
+    return { pivotLen: 3, lookback: 320, srWindow: 85, obLookback: 70, fvgLookback: 50, channelWindow: 56, atrTolMult: 0.6, pctTolFloor: 0.0018 };
+  }
+  if (tf === '15m' || tf === '30m') {
+    return { pivotLen: 4, lookback: 400, srWindow: 95, obLookback: 80, fvgLookback: 55, channelWindow: 64, atrTolMult: 0.65, pctTolFloor: 0.0024 };
+  }
+  if (tf === '1h' || tf === '4h') {
+    return { pivotLen: 5, lookback: 450, srWindow: 110, obLookback: 95, fvgLookback: 65, channelWindow: 72, atrTolMult: 0.72, pctTolFloor: 0.0032 };
+  }
+  return { pivotLen: 6, lookback: 500, srWindow: 130, obLookback: 110, fvgLookback: 75, channelWindow: 80, atrTolMult: 0.85, pctTolFloor: 0.0045 };
+}
+
 /**
  * Computes institutional Market Structure (HH/HL/LH/LL, BOS/CHoCH),
- * cluster-based Support/Resistance, Order Blocks, FVG, and Chart Patterns
- * purely from actual OHLC candle data.
+ * cluster-based Support/Resistance, Parallel Channels, Trendlines,
+ * Order Blocks, FVG, Liquidity Sweeps, and Chart Patterns
+ * purely from actual OHLC candle data and calibrated by timeframe.
  */
-export function analyzeChartStructure(rawCandles: TerminalCandle[]): ChartStructureOverlayData | null {
+export function analyzeChartStructure(
+  rawCandles: TerminalCandle[],
+  timeframe = '15m'
+): ChartStructureOverlayData | null {
   if (rawCandles.length < 14) return null;
 
-  // Analyze up to recent 500 bars for responsive 60fps structure + pattern recognition
-  const candles = rawCandles.length > 500 ? rawCandles.slice(-500) : rawCandles;
+  const tfProfile = getTimeframeAnalysisProfile(timeframe);
+  const candles =
+    rawCandles.length > tfProfile.lookback ? rawCandles.slice(-tfProfile.lookback) : rawCandles;
   const latestIdx = candles.length - 1;
   const latestBar = candles[latestIdx];
   const lastClose = latestBar.close;
 
-  const pivotLen = 4;
+  const atrSample = candles.slice(-Math.min(20, candles.length));
+  const atr =
+    atrSample.reduce((sum, bar) => sum + Math.max(bar.high - bar.low, lastClose * 0.00025), 0) /
+    Math.max(1, atrSample.length);
+
+  const pivotLen = candles.length < 36 ? Math.min(3, tfProfile.pivotLen) : tfProfile.pivotLen;
   const swings: SwingMarkerItem[] = [];
   const breaks: StructureBreakSegment[] = [];
   const pivotHighs: PivotPoint[] = [];
@@ -675,12 +725,12 @@ export function analyzeChartStructure(rawCandles: TerminalCandle[]): ChartStruct
     }
   }
 
-  // Support & Resistance clustering from confirmed pivots
-  const recentWindow = candles.slice(-80);
+  // Support & Resistance clustering from confirmed pivots (timeframe & ATR calibrated)
+  const recentWindow = candles.slice(-Math.min(candles.length, tfProfile.srWindow));
   const minLowBar = recentWindow.reduce((a, b) => (b.low < a.low ? b : a), recentWindow[0]);
   const maxHighBar = recentWindow.reduce((a, b) => (b.high > a.high ? b : a), recentWindow[0]);
 
-  const tol = Math.max(0.0001, lastClose * 0.0028);
+  const tol = Math.max(0.0001, lastClose * tfProfile.pctTolFloor, atr * tfProfile.atrTolMult);
   const clusterPivots = (pts: PivotPoint[]) => {
     const clusters: Array<{ price: number; startTime: UTCTimestamp; touches: number; latestIdx: number }> = [];
     for (const pt of pts) {
@@ -1080,10 +1130,10 @@ export function analyzeChartStructure(rawCandles: TerminalCandle[]): ChartStruct
     }
   }
 
-  // Order Blocks & Fair Value Gaps
+  // Order Blocks & Fair Value Gaps (Supply / Demand Zones)
   const orderBlocks: OrderBlockOverlay[] = [];
   let activeOrderBlock: ZoneRange | null = null;
-  const startObIdx = Math.max(1, candles.length - 75);
+  const startObIdx = Math.max(1, candles.length - tfProfile.obLookback);
   for (let i = candles.length - 3; i >= startObIdx; i -= 1) {
     const c = candles[i];
     const next1 = candles[i + 1];
@@ -1133,7 +1183,7 @@ export function analyzeChartStructure(rawCandles: TerminalCandle[]): ChartStruct
 
   const fvgs: FvgOverlay[] = [];
   let activeFvg: ZoneRange | null = null;
-  const startFvgIdx = Math.max(2, candles.length - 50);
+  const startFvgIdx = Math.max(2, candles.length - tfProfile.fvgLookback);
   for (let i = candles.length - 1; i >= startFvgIdx; i -= 1) {
     const prev2 = candles[i - 2];
     const curr = candles[i];
@@ -1164,41 +1214,159 @@ export function analyzeChartStructure(rawCandles: TerminalCandle[]): ChartStruct
     if (fvgs.length >= 2) break;
   }
 
-  // Diagonal Auto-Trendlines from Confirmed Swings
+  // Parallel Linear-Regression Price Channel Detection (Ascending / Descending / Range)
+  const channels: AutoChannelGeometry[] = [];
+  const chLen = Math.min(candles.length, tfProfile.channelWindow);
+  if (chLen >= 20) {
+    const chStartIdx = candles.length - chLen;
+    const chSlice = candles.slice(chStartIdx);
+    let sumX = 0;
+    let sumY = 0;
+    let sumXX = 0;
+    let sumXY = 0;
+    for (let i = 0; i < chLen; i += 1) {
+      const midY = (chSlice[i].high + chSlice[i].low + chSlice[i].close) / 3;
+      sumX += i;
+      sumY += midY;
+      sumXX += i * i;
+      sumXY += i * midY;
+    }
+    const denom = chLen * sumXX - sumX * sumX;
+    if (Math.abs(denom) > 1e-9) {
+      const slope = (chLen * sumXY - sumX * sumY) / denom;
+      const intercept = (sumY - slope * sumX) / chLen;
+
+      const upDevs: number[] = [];
+      const lowDevs: number[] = [];
+      for (let i = 0; i < chLen; i += 1) {
+        const regY = slope * i + intercept;
+        upDevs.push(chSlice[i].high - regY);
+        lowDevs.push(regY - chSlice[i].low);
+      }
+      const sortedUp = [...upDevs].sort((a, b) => a - b);
+      const sortedLow = [...lowDevs].sort((a, b) => a - b);
+      const qIdx = Math.max(0, Math.min(chLen - 1, Math.floor(chLen * 0.92)));
+      const upperOffset = Math.max(atr * 0.75, sortedUp[qIdx]);
+      const lowerOffset = Math.max(atr * 0.75, sortedLow[qIdx]);
+
+      const tStart = chSlice[0].time;
+      const tEnd = chSlice[chLen - 1].time;
+      const regStart = intercept;
+      const regEnd = slope * (chLen - 1) + intercept;
+
+      const totalSlopePct = Math.abs(regEnd - regStart) / Math.max(1e-6, lastClose);
+      const kind: AutoChannelGeometry['kind'] =
+        totalSlopePct < 0.0022
+          ? 'horizontal'
+          : slope > 0
+            ? 'ascending'
+            : 'descending';
+      const channelWidth = upperOffset + lowerOffset;
+      if (channelWidth > atr * 1.25 && channelWidth < lastClose * 0.12) {
+        channels.push({
+          kind,
+          label:
+            kind === 'ascending'
+              ? 'Ascending Channel'
+              : kind === 'descending'
+                ? 'Descending Channel'
+                : 'Range Channel',
+          bias: kind === 'ascending' ? 'Bullish' : kind === 'descending' ? 'Bearish' : 'Neutral',
+          upperPoints: [
+            { time: tStart, price: regStart + upperOffset },
+            { time: tEnd, price: regEnd + upperOffset },
+          ],
+          lowerPoints: [
+            { time: tStart, price: Math.max(0.0001, regStart - lowerOffset) },
+            { time: tEnd, price: Math.max(0.0001, regEnd - lowerOffset) },
+          ],
+          midPoints: [
+            { time: tStart, price: regStart + (upperOffset - lowerOffset) * 0.5 },
+            { time: tEnd, price: regEnd + (upperOffset - lowerOffset) * 0.5 },
+          ],
+          color: kind === 'ascending' ? '#10B981' : kind === 'descending' ? '#F43F5E' : '#0284C7',
+        });
+      }
+    }
+  }
+
+  // Diagonal Auto-Trendlines from Confirmed Swings (validated across intermediate candle closes)
   const diagonalTrendlines: DiagonalTrendline[] = [];
   if (pivotHighs.length >= 2) {
-    const h1 = pivotHighs[pivotHighs.length - 2];
-    const h2 = pivotHighs[pivotHighs.length - 1];
-    const span = Math.max(1, h2.idx - h1.idx);
-    const slope = (h2.price - h1.price) / span;
-    const proj = h2.price + slope * (latestIdx - h2.idx);
+    const recentHighs = pivotHighs.slice(-4);
+    let bestH1 = recentHighs[recentHighs.length - 2];
+    let bestH2 = recentHighs[recentHighs.length - 1];
+    let minBreaks = Infinity;
+    for (let a = 0; a < recentHighs.length - 1; a += 1) {
+      for (let b = a + 1; b < recentHighs.length; b += 1) {
+        const pA = recentHighs[a];
+        const pB = recentHighs[b];
+        const span = Math.max(1, pB.idx - pA.idx);
+        if (span < 3) continue;
+        const slp = (pB.price - pA.price) / span;
+        let breaksCount = 0;
+        for (let k = pA.idx + 1; k < candles.length; k += 1) {
+          const lineP = pA.price + slp * (k - pA.idx);
+          if (candles[k].close > lineP + tol * 0.25) breaksCount += 1;
+        }
+        if (breaksCount <= minBreaks) {
+          minBreaks = breaksCount;
+          bestH1 = pA;
+          bestH2 = pB;
+        }
+      }
+    }
+    const span = Math.max(1, bestH2.idx - bestH1.idx);
+    const slope = (bestH2.price - bestH1.price) / span;
+    const proj = bestH2.price + slope * (latestIdx - bestH2.idx);
     if (Number.isFinite(proj) && proj > 0) {
       diagonalTrendlines.push({
         kind: 'resistance',
         points: [
-          { time: h1.time, price: h1.price },
-          { time: h2.time, price: h2.price },
+          { time: bestH1.time, price: bestH1.price },
+          { time: bestH2.time, price: bestH2.price },
           { time: latestBar.time, price: proj },
         ],
-        color: 'rgba(242, 54, 69, 0.72)',
+        color: '#F43F5E',
       });
     }
   }
   if (pivotLows.length >= 2) {
-    const l1 = pivotLows[pivotLows.length - 2];
-    const l2 = pivotLows[pivotLows.length - 1];
-    const span = Math.max(1, l2.idx - l1.idx);
-    const slope = (l2.price - l1.price) / span;
-    const proj = l2.price + slope * (latestIdx - l2.idx);
+    const recentLows = pivotLows.slice(-4);
+    let bestL1 = recentLows[recentLows.length - 2];
+    let bestL2 = recentLows[recentLows.length - 1];
+    let minBreaks = Infinity;
+    for (let a = 0; a < recentLows.length - 1; a += 1) {
+      for (let b = a + 1; b < recentLows.length; b += 1) {
+        const pA = recentLows[a];
+        const pB = recentLows[b];
+        const span = Math.max(1, pB.idx - pA.idx);
+        if (span < 3) continue;
+        const slp = (pB.price - pA.price) / span;
+        let breaksCount = 0;
+        for (let k = pA.idx + 1; k < candles.length; k += 1) {
+          const lineP = pA.price + slp * (k - pA.idx);
+          if (candles[k].close < lineP - tol * 0.25) breaksCount += 1;
+        }
+        if (breaksCount <= minBreaks) {
+          minBreaks = breaksCount;
+          bestL1 = pA;
+          bestL2 = pB;
+        }
+      }
+    }
+    const span = Math.max(1, bestL2.idx - bestL1.idx);
+    const slope = (bestL2.price - bestL1.price) / span;
+    const proj = bestL2.price + slope * (latestIdx - bestL2.idx);
     if (Number.isFinite(proj) && proj > 0) {
       diagonalTrendlines.push({
         kind: 'support',
         points: [
-          { time: l1.time, price: l1.price },
-          { time: l2.time, price: l2.price },
+          { time: bestL1.time, price: bestL1.price },
+          { time: bestL2.time, price: bestL2.price },
           { time: latestBar.time, price: proj },
         ],
-        color: 'rgba(8, 153, 129, 0.72)',
+        color: '#10B981',
       });
     }
   }
@@ -1340,6 +1508,7 @@ export function analyzeChartStructure(rawCandles: TerminalCandle[]): ChartStruct
   }
 
   return {
+    timeframe,
     smc: {
       trend,
       lastEvent,
@@ -1364,6 +1533,7 @@ export function analyzeChartStructure(rawCandles: TerminalCandle[]): ChartStruct
     breaks: breaks.slice(-10),
     srLevels,
     diagonalTrendlines,
+    channels,
     liquiditySweeps: recentSweeps,
     candlestickPattern,
     pattern,

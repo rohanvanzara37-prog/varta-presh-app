@@ -89,7 +89,11 @@ import {
   type FallbackCalendarEvent,
 } from '../utils/newsCalendarFallback';
 import { apiUrl, wsUrl } from '../utils/apiConfig';
+import { AUTO_DRAW_CATEGORIES_META } from '../utils/autoDrawingsEngine';
+import { useAutoChartDrawingEditor } from '../hooks/useAutoChartDrawingEditor';
+import { AutoDrawingEditBar } from './AutoDrawingEditBar';
 import { ChartCanvasOverlay } from './ChartCanvasOverlay';
+import { ChartCrosshairTooltip } from './ChartCrosshairTooltip';
 import { ChartSettingsModal } from './ChartSettingsModal';
 
 export type { OmyeEngineState, SmcAnalysisState, ZoneRange } from '../utils/chartAnalysis';
@@ -592,13 +596,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const [splitTf, setSplitTf] = useState<SmcTimeframe>('1h');
   const [showMtfMatrix, setShowMtfMatrix] = useState(false);
 
-  const [showSupportResistance, setShowSupportResistance] = useState(true);
-  const [showPatterns, setShowPatterns] = useState(true);
   const [showSwingLabels, setShowSwingLabels] = useState(false);
-  const [showBosChoch, setShowBosChoch] = useState(true);
   const [showKeyLevels, setShowKeyLevels] = useState(false);
-  const [showLiquidityPools, setShowLiquidityPools] = useState(false);
-  const [showFibWaves, setShowFibWaves] = useState(false);
   const [showGhostCandles, setShowGhostCandles] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -623,6 +622,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const [customLotInput, setCustomLotInput] = useState<string>(() => demoDefaultLot.toFixed(2));
   const [sessionBadge, setSessionBadge] = useState(() => getMarketSessionBadge());
   const [crosshairXray, setCrosshairXray] = useState<{
+    open: string;
+    high: string;
+    low: string;
+    close: string;
     range: string;
     pips: string;
     body: string;
@@ -632,6 +635,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     sellerPct: number;
     isBull: boolean;
     spikeCatalyst?: string;
+    point: { x: number; y: number };
   } | null>(null);
   const [quickLimitTap, setQuickLimitTap] = useState<{ price: number } | null>(null);
 
@@ -814,7 +818,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         const nextHtf = computeMultiTimeframeTrend(c15m, c1h, timeframe);
         htfTrendRef.current = nextHtf;
         if (latestCandlesRef.current.length >= 25) {
-          const struct = analyzeChartStructure(latestCandlesRef.current);
+          const struct = analyzeChartStructure(latestCandlesRef.current, timeframe);
           setAiAnalysis(
             computeAiScalpAnalysis(
               latestCandlesRef.current,
@@ -1118,6 +1122,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const pips = (totalRng / Math.max(1e-6, spec.pipSize)).toFixed(1);
       const spkCat = spikeCatalystsMapRef.current.get(Number(param.time));
       setCrosshairXray({
+        open: bar.open.toFixed(prec),
+        high: bar.high.toFixed(prec),
+        low: bar.low.toFixed(prec),
+        close: bar.close.toFixed(prec),
         range: rangeVal,
         pips,
         body: bodyStr,
@@ -1127,6 +1135,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         sellerPct,
         isBull,
         spikeCatalyst: spkCat,
+        point: param.point,
       });
     });
 
@@ -1674,13 +1683,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     scheduleOverlayRafRef.current?.();
   }, [
     showVolumeProfile,
-    showSupportResistance,
-    showPatterns,
     showSwingLabels,
-    showBosChoch,
     showKeyLevels,
-    showLiquidityPools,
-    showFibWaves,
     showGhostCandles,
     focusMode,
     userDrawings,
@@ -1696,7 +1700,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       setAiAnalysis(null);
       return;
     }
-    const result = analyzeChartStructure(candles);
+    const result = analyzeChartStructure(candles, timeframeRef.current);
     if (!result) return;
     setStructureOverlay(result);
     setSmc(result.smc);
@@ -2108,7 +2112,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       } else if (tickDrawCount % 3 === 0 && arr.length >= 2) {
         syncTechnicalIndicatorsRef.current(arr, true);
         if (arr.length >= 25) {
-          const nextStruct = analyzeChartStructure(arr);
+          const nextStruct = analyzeChartStructure(arr, timeframeRef.current);
           setAiAnalysis(
             computeAiScalpAnalysis(
               arr,
@@ -2753,10 +2757,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   // Institutional Overlays + Order Flow + Key Levels + Fib/Elliott/Wyckoff + Ghost Path
   const institutional = useMemo(() => {
     const bars = latestCandlesRef.current;
-    const pools = detectLiquidityPools(bars, symbolMeta.precision);
+    const pools = detectLiquidityPools(bars, symbolMeta.precision, timeframe);
     const orderFlow = computeOrderFlowMetrics(bars);
     const keyLevels = computeKeyLevels(bars, symbolMeta.precision);
-    const fibData = computeFibConfluence(bars, symbolMeta.precision);
+    const fibData = computeFibConfluence(bars, symbolMeta.precision, timeframe);
     const elliottWyckoff = computeElliottWyckoff(bars, structureOverlay);
     const zoneMitigations = computeZoneMitigations(bars, structureOverlay);
     const ghostPath = buildGhostCandles(bars, aiAnalysis, symbolMeta.precision);
@@ -2781,6 +2785,41 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       mtfMatrix,
     };
   }, [symbol, timeframe, latestBarSnapshot, structureOverlay, aiAnalysis, symbolMeta.precision]);
+
+  const {
+    autoDrawConfig,
+    autoDrawings,
+    selectedAutoDrawingId,
+    selectedDrawing: selectedAutoDrawing,
+    setSelectedAutoDrawingId,
+    enabledCategoryCount,
+    editedCountInScope,
+    toggleMaster: toggleAutoDrawMaster,
+    toggleCategory: toggleAutoDrawCategory,
+    updateItemOverride: updateAutoDrawOverride,
+    resetItemOverride: resetAutoDrawOverride,
+    resetAllScopeOverrides: resetAllAutoDrawOverrides,
+  } = useAutoChartDrawingEditor({
+    symbol,
+    timeframe,
+    tfSeconds: TIMEFRAME_SECONDS[timeframe] ?? 900,
+    precision: symbolMeta.precision,
+    candles: latestCandlesRef.current,
+    structure: structureOverlay,
+    fibData: institutional.fibData,
+    liquidityPools: institutional.pools,
+    zoneMitigations: institutional.zoneMitigations,
+    chartApiRef,
+    candleSeriesRef,
+    containerRef: chartWrapRef,
+    candlesRef: latestCandlesRef,
+    disabled: focusMode || activeDrawTool !== 'none',
+    onRedrawOverlay: () => scheduleOverlayRafRef.current?.(),
+  });
+
+  useEffect(() => {
+    scheduleOverlayRafRef.current?.();
+  }, [autoDrawings, selectedAutoDrawingId]);
 
   const handleChartDrawingTap = useCallback(
     (clientX: number, clientY: number) => {
@@ -2952,9 +2991,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     ].join('\n');
   }, [aiAnalysis, symbolMeta.shortLabel, symbolMeta.precision, currentTfLabel, smc, livePrice]);
 
-  const autoTrendlinesOn = showPatterns || showSupportResistance;
-  const smcZonesOn = showBosChoch;
-  const activeLayerCount = (smcZonesOn ? 1 : 0) + (autoTrendlinesOn ? 1 : 0) + (showAiSignals ? 1 : 0);
+  const activeLayerCount = enabledCategoryCount + (showAiSignals ? 1 : 0);
 
   const handleCopyShareSetup = useCallback(async () => {
     try {
@@ -3347,88 +3384,102 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               </div>
             )}
 
-            {/* Slim 32px Mini Pill: Live Bid / Lot / Ask Bar Tucked in Top-Left Corner */}
-            {!isDepleted && (
-              <div className="absolute top-1.5 left-1.5 z-[30] h-[30px] inline-flex items-center gap-1 rounded-md border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 p-0.5 shadow-[var(--vp-card-shadow)] backdrop-blur-md">
-                <button
-                  type="button"
-                  onClick={() => handleQuickDemoOrder('SELL')}
-                  title={`Sell @ Bid $${bidAsk.bid.toFixed(symbolMeta.precision)}`}
-                  className="h-[24px] px-1.5 rounded bg-[#F43F5E] hover:brightness-110 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex flex-col items-center justify-center leading-none"
-                >
-                  <span className="font-mono-tabular text-[9.5px] font-extrabold leading-none">
-                    {bidAsk.bid.toFixed(symbolMeta.precision)}
-                  </span>
-                  <span className="text-[6.5px] font-extrabold uppercase tracking-wider leading-none mt-[1px] opacity-95">
-                    SELL
-                  </span>
-                </button>
-                <div className="flex items-center rounded border border-[var(--vp-border)] bg-[var(--vp-elevated)] overflow-hidden">
+            {/* Slim 26px Mini Pill: Live Bid / Lot / Ask / Live Range Bar Tucked in Top-Left Corner */}
+            {!isDepleted && (() => {
+              const latestBar = latestCandlesRef.current[latestCandlesRef.current.length - 1];
+              const liveRangeVal = latestBar ? Math.max(0, latestBar.high - latestBar.low).toFixed(symbolMeta.precision) : '0.00';
+              return (
+                <div className="absolute top-1.5 left-1.5 z-[30] h-[26px] inline-flex items-center gap-1 rounded-md border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 p-0.5 shadow-[var(--vp-card-shadow)] backdrop-blur-md">
                   <button
                     type="button"
-                    aria-label="Decrease lot size"
-                    onClick={() => handleStepCornerLot(-0.01)}
-                    className="h-[24px] w-4 flex items-center justify-center text-[10px] font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-r border-[var(--vp-border)]"
+                    onClick={() => handleQuickDemoOrder('SELL')}
+                    title={`Sell @ Bid $${bidAsk.bid.toFixed(symbolMeta.precision)}`}
+                    className="h-[20px] px-1 rounded bg-[#F43F5E] hover:brightness-110 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex flex-col items-center justify-center leading-none"
                   >
-                    −
+                    <span className="font-mono-tabular text-[9px] font-extrabold leading-none">
+                      {bidAsk.bid.toFixed(symbolMeta.precision)}
+                    </span>
+                    <span className="text-[6px] font-extrabold uppercase tracking-wider leading-none mt-[0.5px] opacity-95">
+                      SELL
+                    </span>
                   </button>
-                  <select
-                    aria-label="Lot Size"
-                    value={Number(demoDefaultLot.toFixed(2))}
-                    onChange={(e) => {
-                      const val = Number.parseFloat(e.target.value);
-                      if (Number.isFinite(val) && val >= 0.01) {
-                        const rounded = Math.min(10, Number(val.toFixed(2)));
-                        onChangeDemoDefaultLot?.(rounded);
-                        setCustomLotInput(rounded.toFixed(2));
-                      }
-                    }}
-                    className="h-[24px] bg-[var(--vp-elevated)] px-1 text-[9.5px] font-mono-tabular font-bold text-[var(--vp-text)] outline-none cursor-pointer"
-                  >
-                    {[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0].map((lot) => (
-                      <option key={lot} value={lot}>
-                        {lot.toFixed(2)}
-                      </option>
-                    ))}
-                    {![0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0].includes(Number(demoDefaultLot.toFixed(2))) && (
-                      <option value={Number(demoDefaultLot.toFixed(2))}>{demoDefaultLot.toFixed(2)}</option>
-                    )}
-                  </select>
+                  <div className="flex items-center rounded border border-[var(--vp-border)] bg-[var(--vp-elevated)] overflow-hidden">
+                    <button
+                      type="button"
+                      aria-label="Decrease lot size"
+                      onClick={() => handleStepCornerLot(-0.01)}
+                      className="h-[20px] w-3.5 flex items-center justify-center text-[9.5px] font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-r border-[var(--vp-border)]"
+                    >
+                      −
+                    </button>
+                    <select
+                      aria-label="Lot Size"
+                      value={Number(demoDefaultLot.toFixed(2))}
+                      onChange={(e) => {
+                        const val = Number.parseFloat(e.target.value);
+                        if (Number.isFinite(val) && val >= 0.01) {
+                          const rounded = Math.min(10, Number(val.toFixed(2)));
+                          onChangeDemoDefaultLot?.(rounded);
+                          setCustomLotInput(rounded.toFixed(2));
+                        }
+                      }}
+                      className="h-[20px] bg-[var(--vp-elevated)] px-1 text-[9px] font-mono-tabular font-bold text-[var(--vp-text)] outline-none cursor-pointer"
+                    >
+                      {[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0].map((lot) => (
+                        <option key={lot} value={lot}>
+                          {lot.toFixed(2)}
+                        </option>
+                      ))}
+                      {![0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0].includes(Number(demoDefaultLot.toFixed(2))) && (
+                        <option value={Number(demoDefaultLot.toFixed(2))}>{demoDefaultLot.toFixed(2)}</option>
+                      )}
+                    </select>
+                    <button
+                      type="button"
+                      aria-label="Increase lot size"
+                      onClick={() => handleStepCornerLot(0.01)}
+                      className="h-[20px] w-3.5 flex items-center justify-center text-[9.5px] font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-l border-[var(--vp-border)]"
+                    >
+                      +
+                    </button>
+                  </div>
                   <button
                     type="button"
-                    aria-label="Increase lot size"
-                    onClick={() => handleStepCornerLot(0.01)}
-                    className="h-[24px] w-4 flex items-center justify-center text-[10px] font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-l border-[var(--vp-border)]"
+                    onClick={() => handleQuickDemoOrder('BUY')}
+                    title={`Buy @ Ask $${bidAsk.ask.toFixed(symbolMeta.precision)}`}
+                    className="h-[20px] px-1 rounded bg-[#10B981] hover:brightness-110 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex flex-col items-center justify-center leading-none"
                   >
-                    +
+                    <span className="font-mono-tabular text-[9px] font-extrabold leading-none">
+                      {bidAsk.ask.toFixed(symbolMeta.precision)}
+                    </span>
+                    <span className="text-[6px] font-extrabold uppercase tracking-wider leading-none mt-[0.5px] opacity-95">
+                      BUY
+                    </span>
                   </button>
+                  <span
+                    className="hidden sm:inline-block px-1 text-[8px] font-mono-tabular font-bold text-[var(--vp-accent-text)] whitespace-nowrap"
+                  >
+                    LIVE RANGE: {liveRangeVal} pts
+                  </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleQuickDemoOrder('BUY')}
-                  title={`Buy @ Ask $${bidAsk.ask.toFixed(symbolMeta.precision)}`}
-                  className="h-[24px] px-1.5 rounded bg-[#10B981] hover:brightness-110 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex flex-col items-center justify-center leading-none"
-                >
-                  <span className="font-mono-tabular text-[9.5px] font-extrabold leading-none">
-                    {bidAsk.ask.toFixed(symbolMeta.precision)}
-                  </span>
-                  <span className="text-[6.5px] font-extrabold uppercase tracking-wider leading-none mt-[1px] opacity-95">
-                    BUY
-                  </span>
-                </button>
-                <span
-                  title={`Simulated Spread (${simMode === 'zero' ? 'Zero' : 'Real Broker'}): ${bidAsk.spread}`}
-                  className="hidden md:inline-block px-1 text-[8.5px] font-mono-tabular font-bold text-[var(--vp-text)]"
-                >
-                  Sp {bidAsk.spread}
-                </span>
-              </div>
-            )}
+              );
+            })()}
 
             {quickOrderNote && (
               <div className="pointer-events-none absolute top-10 right-2 z-[29] rounded border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9px] font-mono-tabular font-bold text-[var(--vp-text)] shadow-sm">
                 {quickOrderNote}
               </div>
+            )}
+
+            {/* TradingView-style Floating Edit Toolbar when an AI Auto-Drawing is Selected */}
+            {selectedAutoDrawing && !focusMode && activeDrawTool === 'none' && !quickLimitTap && (
+              <AutoDrawingEditBar
+                drawing={selectedAutoDrawing}
+                onUpdate={updateAutoDrawOverride}
+                onReset={resetAutoDrawOverride}
+                onDone={() => setSelectedAutoDrawingId(null)}
+                className="top-10 left-1/2 -translate-x-1/2"
+              />
             )}
 
             {/* Unified Tools, Indicators, Drawing Tools & Layers Popover (Top-Right inside Chart) */}
@@ -3437,28 +3488,22 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 ref={layersMenuRef}
                 role="menu"
                 aria-label="Chart Tools, Indicators and Layers"
-                className="absolute top-1.5 right-2 z-[45] w-64 max-h-[72vh] overflow-y-auto no-scrollbar rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2.5 shadow-2xl space-y-2.5"
+                className="absolute top-1.5 right-2 z-[45] w-68 max-h-[72vh] overflow-y-auto no-scrollbar rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2.5 shadow-2xl space-y-2.5"
               >
                 <div className="flex items-center justify-between px-0.5 pb-1.5 border-b border-[var(--vp-border)]">
-                  <span className="text-[11px] font-extrabold text-[var(--vp-text)]">Tools &amp; Layers</span>
+                  <span className="text-[11px] font-extrabold text-[var(--vp-text)]">Tools &amp; Auto-Draw</span>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
                         if (activeLayerCount > 0) {
-                          setShowBosChoch(false);
+                          toggleAutoDrawMaster(false);
                           setShowSwingLabels(false);
-                          setShowPatterns(false);
-                          setShowSupportResistance(false);
                           setShowAiSignals(false);
                           setShowKeyLevels(false);
-                          setShowLiquidityPools(false);
-                          setShowFibWaves(false);
                           setShowGhostCandles(false);
                         } else {
-                          setShowBosChoch(true);
-                          setShowPatterns(true);
-                          setShowSupportResistance(true);
+                          toggleAutoDrawMaster(true);
                           setShowAiSignals(true);
                           setShowGhostCandles(true);
                         }
@@ -3530,15 +3575,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     </button>
                     <button
                       type="button"
-                      aria-pressed={showFibWaves}
-                      onClick={() => setShowFibWaves((v) => !v)}
+                      aria-pressed={autoDrawConfig.enabled && autoDrawConfig.categories.fib}
+                      onClick={() => toggleAutoDrawCategory('fib')}
                       className={`rounded-md border px-1.5 py-1 text-[10px] font-bold cursor-pointer ${
-                        showFibWaves
-                          ? 'border-[#C084FC] bg-[#C084FC]/25 text-[#FFFFFF]'
+                        autoDrawConfig.enabled && autoDrawConfig.categories.fib
+                          ? 'border-[#C084FC] bg-[#C084FC]/25 text-[var(--vp-text)]'
                           : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)]'
                       }`}
                     >
-                      Fib Levels
+                      Fib Auto
                     </button>
                     <button
                       type="button"
@@ -3550,7 +3595,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`col-span-2 rounded-md border px-1.5 py-1 text-[10px] font-bold cursor-pointer ${
                         showAiSignals
-                          ? 'border-[#10B981] bg-[#10B981]/25 text-[#FFFFFF]'
+                          ? 'border-[#10B981] bg-[#10B981]/25 text-[var(--vp-text)]'
                           : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)]'
                       }`}
                     >
@@ -3563,7 +3608,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
                     <span className="text-[9.5px] font-bold uppercase tracking-wider text-[var(--vp-muted)]">
-                      Drawing Tools
+                      Manual Drawing Tools
                     </span>
                     {userDrawings.some((d) => d.symbol === symbol) && (
                       <div className="flex items-center gap-1">
@@ -3643,76 +3688,96 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   </div>
                 </div>
 
-                {/* SMC & Market Structure Layers */}
-                <div className="space-y-1">
-                  <span className="block text-[9.5px] font-bold uppercase tracking-wider text-[var(--vp-muted)]">
-                    Chart Layers &amp; Views
-                  </span>
-                  {[
-                    {
-                      id: 'smc',
-                      label: 'SMC Zones',
-                      sub: 'OB, FVG & BOS/CHoCH',
-                      enabled: smcZonesOn,
-                      onToggle: () => {
-                        const next = !smcZonesOn;
-                        setShowBosChoch(next);
-                        if (!next) setShowSwingLabels(false);
-                      },
-                    },
-                    {
-                      id: 'trendlines',
-                      label: 'Auto S/R & Patterns',
-                      sub: 'Support, Resistance & Touches',
-                      enabled: autoTrendlinesOn,
-                      onToggle: () => {
-                        const next = !autoTrendlinesOn;
-                        setShowPatterns(next);
-                        setShowSupportResistance(next);
-                      },
-                    },
-                    {
-                      id: 'keylevels',
-                      label: 'Key Levels',
-                      sub: 'PDH/PDL, VWAP, Asia H/L',
-                      enabled: showKeyLevels,
-                      onToggle: () => setShowKeyLevels((v) => !v),
-                    },
-                    {
-                      id: 'liquidity',
-                      label: 'Liquidity Heatmap',
-                      sub: 'BSL/SSL Pools & Sweeps',
-                      enabled: showLiquidityPools,
-                      onToggle: () => setShowLiquidityPools((v) => !v),
-                    },
-                  ].map((layer) => (
-                    <button
-                      key={layer.id}
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={layer.enabled}
-                      onClick={layer.onToggle}
-                      className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#F59E0B] px-2 py-1 text-left cursor-pointer transition-colors"
-                    >
-                      <div className="min-w-0">
-                        <span className="block text-[10.5px] font-bold text-[var(--vp-text)] leading-tight">
-                          {layer.label}
-                        </span>
-                        <span className="block text-[9px] text-[var(--vp-muted)] truncate">
-                          {layer.sub}
-                        </span>
-                      </div>
-                      <span
-                        className="rounded px-1.5 py-0.5 text-[9px] font-mono-tabular font-bold shrink-0"
+                {/* TradingView-style AI Auto-Drawing Engine (8 Editable Layers) */}
+                <div className="space-y-1.5 pt-1 border-t border-[var(--vp-border)]">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[var(--vp-text)]">
+                      AI Auto-Draw Engine
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {editedCountInScope > 0 && (
+                        <button
+                          type="button"
+                          onClick={resetAllAutoDrawOverrides}
+                          className="rounded border border-[#0284C7]/45 bg-[#0284C7]/12 px-1.5 py-0.5 text-[8.5px] font-bold text-[#0284C7] cursor-pointer"
+                        >
+                          Reset ({editedCountInScope})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => toggleAutoDrawMaster()}
+                        className="rounded px-1.5 py-0.5 text-[9px] font-mono-tabular font-extrabold cursor-pointer"
                         style={{
-                          backgroundColor: layer.enabled ? '#10B981' : 'rgba(255,255,255,0.08)',
-                          color: '#FFFFFF',
+                          backgroundColor: autoDrawConfig.enabled ? '#10B981' : 'var(--vp-control)',
+                          color: autoDrawConfig.enabled ? '#FFFFFF' : 'var(--vp-text)',
                         }}
                       >
-                        {layer.enabled ? 'ON' : 'OFF'}
+                        {autoDrawConfig.enabled ? `ON ${enabledCategoryCount}/8` : 'OFF'}
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[9px] text-[var(--vp-muted)] leading-tight">
+                    Tap any AI line, zone, channel or Fib on chart to drag &amp; edit.
+                  </p>
+                  <div className="grid grid-cols-2 gap-1">
+                    {AUTO_DRAW_CATEGORIES_META.map((cat) => {
+                      const active = autoDrawConfig.enabled && autoDrawConfig.categories[cat.id];
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={active}
+                          onClick={() => toggleAutoDrawCategory(cat.id)}
+                          className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1 text-left cursor-pointer transition-colors ${
+                            active
+                              ? 'border-[#F59E0B]/60 bg-[var(--vp-elevated)]'
+                              : 'border-[var(--vp-border)] bg-[var(--vp-canvas)] opacity-70'
+                          }`}
+                        >
+                          <span className="truncate text-[9.5px] font-bold text-[var(--vp-text)]">
+                            {cat.label}
+                          </span>
+                          <span
+                            className="h-2 w-2 rounded-full shrink-0"
+                            style={{
+                              backgroundColor: active ? cat.accent : 'var(--vp-muted)',
+                            }}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Extra Chart Views */}
+                <div className="space-y-1 pt-1 border-t border-[var(--vp-border)]">
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={showKeyLevels}
+                    onClick={() => setShowKeyLevels((v) => !v)}
+                    className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#F59E0B] px-2 py-1 text-left cursor-pointer transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <span className="block text-[10.5px] font-bold text-[var(--vp-text)] leading-tight">
+                        Session Key Levels
                       </span>
-                    </button>
-                  ))}
+                      <span className="block text-[9px] text-[var(--vp-muted)] truncate">
+                        PDH/PDL, VWAP, Asia H/L
+                      </span>
+                    </div>
+                    <span
+                      className="rounded px-1.5 py-0.5 text-[9px] font-mono-tabular font-bold shrink-0"
+                      style={{
+                        backgroundColor: showKeyLevels ? '#10B981' : 'var(--vp-control)',
+                        color: showKeyLevels ? '#FFFFFF' : 'var(--vp-text)',
+                      }}
+                    >
+                      {showKeyLevels ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
 
                   {!isFullScreen && (
                     <div className="grid grid-cols-2 gap-1 pt-0.5">
@@ -3762,26 +3827,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               </div>
             )}
 
-            {/* Candle Anatomy X-Ray + Spike Catalyst Tooltip */}
-            {crosshairXray && (
-              <div className="pointer-events-none absolute top-1.5 right-16 z-[28] max-w-[260px] rounded-lg border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 px-2 py-1 font-mono-tabular text-[8.5px] font-bold text-[var(--vp-text)] shadow-sm">
-                <div className="whitespace-nowrap">
-                  R: {crosshairXray.range} ({crosshairXray.pips}p) ·{' '}
-                  <span style={{ color: crosshairXray.isBull ? '#089981' : '#F23645' }}>
-                    Body {crosshairXray.bodyPct}%
-                  </span>{' '}
-                  · Wick {crosshairXray.wickPct}%
-                </div>
-                <div className="text-[8px] text-[var(--vp-muted)]">
-                  Buy {crosshairXray.buyerPct}% / Sell {crosshairXray.sellerPct}%
-                </div>
-                {crosshairXray.spikeCatalyst && (
-                  <div className="text-[8px] text-[#F59E0B] truncate mt-0.5">
-                    ⚡ {crosshairXray.spikeCatalyst}
-                  </div>
-                )}
-              </div>
-            )}
+            {/* High-Contrast Floating Data Grid Tooltip for Hovered Candle OHLC & Range */}
+            <ChartCrosshairTooltip
+              chart={chartApiRef.current}
+              candleSeries={candleSeriesRef.current}
+              candles={latestCandlesRef.current}
+              precision={symbolMeta.precision}
+              containerRef={chartWrapRef}
+            />
 
             {/* High-DPI Canvas SMC + Institutional + Drawing Suite Overlay */}
             <ChartCanvasOverlay
@@ -3792,17 +3845,19 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               symbol={symbol}
               timeframe={timeframe}
               structure={structureOverlay}
+              autoDrawings={autoDrawings}
+              selectedAutoDrawingId={selectedAutoDrawingId}
               bbUpper={bbUpperPointsRef.current}
               bbLower={bbLowerPointsRef.current}
               showBollinger={showBollinger}
               showVolumeProfile={showVolumeProfile}
-              showSupportResistance={showSupportResistance}
-              showPatterns={showPatterns}
+              showSupportResistance={autoDrawConfig.enabled && autoDrawConfig.categories.sr}
+              showPatterns={autoDrawConfig.enabled && autoDrawConfig.categories.patterns}
               showSwingLabels={showSwingLabels}
-              showBosChoch={showBosChoch}
+              showBosChoch={autoDrawConfig.enabled && autoDrawConfig.categories.structure}
               showKeyLevels={showKeyLevels}
-              showLiquidityPools={showLiquidityPools}
-              showFibWaves={showFibWaves}
+              showLiquidityPools={autoDrawConfig.enabled && autoDrawConfig.categories.liquidity}
+              showFibWaves={autoDrawConfig.enabled && autoDrawConfig.categories.fib}
               showGhostCandles={showGhostCandles && showAiSignals}
               focusMode={focusMode}
               keyLevels={institutional.keyLevels}
@@ -4381,14 +4436,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         themeMode={themeMode}
         onChangeThemeMode={(mode) => onChangeThemeMode?.(mode)}
         overlays={{
-          showSupportResistance,
-          onToggleSupportResistance: () => setShowSupportResistance((v) => !v),
-          showPatterns,
-          onTogglePatterns: () => setShowPatterns((v) => !v),
+          showSupportResistance: autoDrawConfig.enabled && autoDrawConfig.categories.sr,
+          onToggleSupportResistance: () => toggleAutoDrawCategory('sr'),
+          showPatterns: autoDrawConfig.enabled && autoDrawConfig.categories.patterns,
+          onTogglePatterns: () => toggleAutoDrawCategory('patterns'),
           showSwingLabels,
           onToggleSwingLabels: () => setShowSwingLabels((v) => !v),
-          showBosChoch,
-          onToggleBosChoch: () => setShowBosChoch((v) => !v),
+          showBosChoch: autoDrawConfig.enabled && (autoDrawConfig.categories.structure || autoDrawConfig.categories.zones),
+          onToggleBosChoch: () => {
+            const next = !(autoDrawConfig.categories.structure || autoDrawConfig.categories.zones);
+            toggleAutoDrawCategory('structure', next);
+            toggleAutoDrawCategory('zones', next);
+          },
           showEma20,
           onToggleEma20: () => setShowEma20((v) => !v),
           showEma50,
@@ -4403,10 +4462,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           onToggleVolumeProfile: () => setShowVolumeProfile((v) => !v),
           showKeyLevels,
           onToggleKeyLevels: () => setShowKeyLevels((v) => !v),
-          showLiquidityPools,
-          onToggleLiquidityPools: () => setShowLiquidityPools((v) => !v),
-          showFibWaves,
-          onToggleFibWaves: () => setShowFibWaves((v) => !v),
+          showLiquidityPools: autoDrawConfig.enabled && autoDrawConfig.categories.liquidity,
+          onToggleLiquidityPools: () => toggleAutoDrawCategory('liquidity'),
+          showFibWaves: autoDrawConfig.enabled && autoDrawConfig.categories.fib,
+          onToggleFibWaves: () => toggleAutoDrawCategory('fib'),
           showGhostCandles,
           onToggleGhostCandles: () => setShowGhostCandles((v) => !v),
           showGrid,

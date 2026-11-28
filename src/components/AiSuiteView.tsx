@@ -28,11 +28,16 @@ import {
   buildGhostCandles,
   computeFibConfluence,
   computeZoneMitigations,
+  detectLiquidityPools,
   findHistoricalTwin,
   speakBriefingText,
 } from '../utils/institutionalEngine';
 import { apiUrl, wsUrl } from '../utils/apiConfig';
+import { AUTO_DRAW_CATEGORIES_META } from '../utils/autoDrawingsEngine';
+import { useAutoChartDrawingEditor } from '../hooks/useAutoChartDrawingEditor';
+import { AutoDrawingEditBar } from './AutoDrawingEditBar';
 import { ChartCanvasOverlay } from './ChartCanvasOverlay';
+import { ChartCrosshairTooltip } from './ChartCrosshairTooltip';
 
 interface AiSuiteViewProps {
   onNavigateTab: (tab: AppTab) => void;
@@ -182,9 +187,15 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const [execNotice, setExecNotice] = useState<string | null>(null);
   const [isLiveFeed, setIsLiveFeed] = useState<boolean>(false);
   const [countdownSec, setCountdownSec] = useState<number>(() => getCandleRemainingSec('15m'));
-  const [showAiFib, setShowAiFib] = useState<boolean>(false);
-  const [showAiSr, setShowAiSr] = useState<boolean>(true);
-  const [showAiSmc, setShowAiSmc] = useState<boolean>(true);
+  const [crosshairXray, setCrosshairXray] = useState<{
+    open: string;
+    high: string;
+    low: string;
+    close: string;
+    range: string;
+    pips: string;
+    point: { x: number; y: number };
+  } | null>(null);
   const [showAiGhost, setShowAiGhost] = useState<boolean>(true);
   const [layersOpen, setLayersOpen] = useState<boolean>(false);
 
@@ -363,7 +374,35 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     el.addEventListener('wheel', onMoveInteract, { passive: true });
 
     chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleOverlay);
-    chart.subscribeCrosshairMove(scheduleOverlay);
+    chart.subscribeCrosshairMove((param) => {
+      scheduleOverlay();
+      if (!param || !param.point || !param.time) {
+        setCrosshairXray(null);
+        return;
+      }
+      const rawBar = candlesRef.current.find((c) => c.time === param.time);
+      const rawData = param.seriesData.get(candleSeries) as
+        | { open?: number; high?: number; low?: number; close?: number }
+        | undefined;
+      const bar = rawBar ?? (rawData && typeof rawData.open === 'number' ? rawData : null);
+      if (!bar || typeof bar.open !== 'number' || typeof bar.high !== 'number' || typeof bar.low !== 'number' || typeof bar.close !== 'number') {
+        setCrosshairXray(null);
+        return;
+      }
+      const prec = activeAssetSpec.precision;
+      const totalRng = Math.max(1e-6, bar.high - bar.low);
+      const spSpec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
+      const pips = (totalRng / Math.max(1e-6, spSpec.pipSize)).toFixed(1);
+      setCrosshairXray({
+        open: bar.open.toFixed(prec),
+        high: bar.high.toFixed(prec),
+        low: bar.low.toFixed(prec),
+        close: bar.close.toFixed(prec),
+        range: totalRng.toFixed(prec),
+        pips,
+        point: param.point,
+      });
+    });
 
     let lastW = 0;
     let lastH = 0;
@@ -796,7 +835,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           }
         }
 
-        const struct = analyzeChartStructure(cleaned);
+        const struct = analyzeChartStructure(cleaned, currentTimeframe);
         setStructureOverlay(struct);
         const localAi = computeAiScalpAnalysis(
           cleaned,
@@ -822,7 +861,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     } catch {
       if (controller.signal.aborted) return;
       setIsLiveFeed(false);
-      const struct = analyzeChartStructure(seed);
+      const struct = analyzeChartStructure(seed, currentTimeframe);
       setStructureOverlay(struct);
       const localAi = computeAiScalpAnalysis(seed, struct, currentTimeframe, currentPrecision);
       setAiAnalysis(localAi);
@@ -1010,19 +1049,61 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     };
   }, [symbol, timeframe, activeAssetSpec.precision]);
 
+  const liveStructure = useMemo(
+    () => (candles.length >= 14 ? analyzeChartStructure(candles, timeframe) ?? structureOverlay : structureOverlay),
+    [candles, timeframe, structureOverlay]
+  );
   const fibData = useMemo(
-    () => computeFibConfluence(candles, activeAssetSpec.precision),
-    [candles, activeAssetSpec.precision]
+    () => computeFibConfluence(candles, activeAssetSpec.precision, timeframe),
+    [candles, activeAssetSpec.precision, timeframe]
+  );
+  const liquidityPools = useMemo(
+    () => detectLiquidityPools(candles, activeAssetSpec.precision, timeframe),
+    [candles, activeAssetSpec.precision, timeframe]
   );
   const zoneMitigations = useMemo(
-    () => computeZoneMitigations(candles, structureOverlay),
-    [candles, structureOverlay]
+    () => computeZoneMitigations(candles, liveStructure),
+    [candles, liveStructure]
   );
   const ghostPath = useMemo(
     () => buildGhostCandles(candles, aiAnalysis, activeAssetSpec.precision),
     [candles, aiAnalysis, activeAssetSpec.precision]
   );
   const historicalTwin = useMemo(() => findHistoricalTwin(candles), [candles]);
+
+  const {
+    autoDrawConfig,
+    autoDrawings,
+    selectedAutoDrawingId,
+    selectedDrawing: selectedAutoDrawing,
+    setSelectedAutoDrawingId,
+    enabledCategoryCount,
+    editedCountInScope,
+    toggleMaster: toggleAutoDrawMaster,
+    toggleCategory: toggleAutoDrawCategory,
+    updateItemOverride: updateAutoDrawOverride,
+    resetItemOverride: resetAutoDrawOverride,
+    resetAllScopeOverrides: resetAllAutoDrawOverrides,
+  } = useAutoChartDrawingEditor({
+    symbol,
+    timeframe,
+    tfSeconds: TF_SEC[timeframe] ?? 900,
+    precision: activeAssetSpec.precision,
+    candles,
+    structure: liveStructure,
+    fibData,
+    liquidityPools,
+    zoneMitigations,
+    chartApiRef,
+    candleSeriesRef,
+    containerRef: chartContainerRef,
+    candlesRef,
+    onRedrawOverlay: () => overlayRedrawRef.current?.(),
+  });
+
+  useEffect(() => {
+    overlayRedrawRef.current?.();
+  }, [autoDrawings, selectedAutoDrawingId]);
 
   const activeGeminiSignal =
     geminiAnalysis && geminiAnalysis.key === `${symbol}:${timeframe}` ? geminiAnalysis : null;
@@ -1256,6 +1337,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 {isLiveFeed ? 'Live' : 'Sim'} • {spreadPips}p
               </span>
             </span>
+
+            <span
+              className="hidden sm:inline-block px-1 text-[8px] font-mono-tabular font-bold text-[var(--vp-accent-text)] whitespace-nowrap"
+            >
+              LIVE RANGE: {lastCandle ? Math.max(0, lastCandle.high - lastCandle.low).toFixed(activeAssetSpec.precision) : '0.00'} pts
+            </span>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
@@ -1265,7 +1352,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               onClick={() => setLayersOpen((o) => !o)}
               title="Chart Layers & Fibonacci"
               className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
-                layersOpen || showAiFib
+                layersOpen || (autoDrawConfig.enabled && autoDrawConfig.categories.fib)
                   ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
                   : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
               }`}
@@ -1330,17 +1417,21 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           candles={candles}
           symbol={symbol}
           timeframe={timeframe}
-          structure={structureOverlay}
+          structure={liveStructure}
+          autoDrawings={autoDrawings}
+          selectedAutoDrawingId={selectedAutoDrawingId}
           bbUpper={[]}
           bbLower={[]}
           showBollinger={false}
           showVolumeProfile={false}
-          showSupportResistance={showAiSr}
-          showPatterns={showAiSr}
+          showSupportResistance={autoDrawConfig.enabled && autoDrawConfig.categories.sr}
+          showPatterns={autoDrawConfig.enabled && autoDrawConfig.categories.patterns}
           showSwingLabels={false}
-          showBosChoch={showAiSmc}
-          showFibWaves={showAiFib}
+          showBosChoch={autoDrawConfig.enabled && autoDrawConfig.categories.structure}
+          showLiquidityPools={autoDrawConfig.enabled && autoDrawConfig.categories.liquidity}
+          showFibWaves={autoDrawConfig.enabled && autoDrawConfig.categories.fib}
           showGhostCandles={showAiGhost}
+          liquidityPools={liquidityPools}
           fibData={fibData}
           zoneMitigations={zoneMitigations}
           ghostPath={ghostPath}
@@ -1358,86 +1449,133 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           </div>
         )}
 
+        {/* High-Contrast Floating Data Grid Tooltip for Hovered Candle OHLC & Range */}
+        <ChartCrosshairTooltip
+          chart={chartApiRef.current}
+          candleSeries={candleSeriesRef.current}
+          candles={candles}
+          precision={activeAssetSpec.precision}
+          containerRef={chartContainerRef}
+        />
+
+        {/* TradingView-style Floating Edit Toolbar when an Auto-Drawing is Selected */}
+        {selectedAutoDrawing && (
+          <AutoDrawingEditBar
+            drawing={selectedAutoDrawing}
+            onUpdate={updateAutoDrawOverride}
+            onReset={resetAutoDrawOverride}
+            onDone={() => setSelectedAutoDrawingId(null)}
+            className="top-9 left-1/2 -translate-x-1/2"
+          />
+        )}
+
         {/* Bottom-Left Candle Close Countdown Pill Positioned Clearly Above Time Axis */}
         <div className="pointer-events-none absolute bottom-8 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-bold text-[var(--vp-text)] shadow-sm">
           <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B] animate-pulse" />
           <span>Close {formatMmSs(countdownSec)}</span>
         </div>
 
-        {/* Clean Layers Popover (Fibonacci unselected / OFF by default) */}
+        {/* AI Auto-Draw Engine & Chart Layers Popover */}
         {layersOpen && (
           <div
             role="menu"
             aria-label="AI Analysis Chart Layers"
-            className="absolute top-2 right-2 z-30 w-52 rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2 shadow-xl space-y-1.5"
+            className="absolute top-2 right-2 z-30 w-64 max-h-[70vh] overflow-y-auto no-scrollbar rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2.5 shadow-xl space-y-2"
           >
-            <div className="flex items-center justify-between px-1 pb-1 border-b border-[var(--vp-border)]">
-              <span className="text-[10.5px] font-bold text-[var(--vp-text)]">AI Chart Layers</span>
+            <div className="flex items-center justify-between px-0.5 pb-1 border-b border-[var(--vp-border)]">
+              <span className="text-[10.5px] font-extrabold text-[var(--vp-text)]">AI Auto-Draw Layers</span>
+              <div className="flex items-center gap-1.5">
+                {editedCountInScope > 0 && (
+                  <button
+                    type="button"
+                    onClick={resetAllAutoDrawOverrides}
+                    className="rounded border border-[#0284C7]/45 bg-[#0284C7]/12 px-1.5 py-0.5 text-[8.5px] font-bold text-[#0284C7] cursor-pointer"
+                  >
+                    Reset ({editedCountInScope})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLayersOpen(false)}
+                  className="text-[10px] font-bold text-[#F59E0B] cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <span className="text-[9px] text-[var(--vp-muted)]">
+                Tap any drawing on chart to drag &amp; edit
+              </span>
               <button
                 type="button"
-                onClick={() => setLayersOpen(false)}
-                className="text-[10px] font-bold text-[#F59E0B] cursor-pointer"
+                onClick={() => toggleAutoDrawMaster()}
+                className="rounded px-1.5 py-0.5 text-[9px] font-mono-tabular font-extrabold shrink-0 cursor-pointer"
+                style={{
+                  backgroundColor: autoDrawConfig.enabled ? '#10B981' : 'var(--vp-control)',
+                  color: autoDrawConfig.enabled ? '#FFFFFF' : 'var(--vp-text)',
+                }}
               >
-                Done
+                {autoDrawConfig.enabled ? `ON ${enabledCategoryCount}/8` : 'OFF'}
               </button>
             </div>
-            {[
-              {
-                id: 'fib',
-                label: 'Fibonacci Levels',
-                sub: '38.2%, 50%, 61.8%, 78.6%',
-                enabled: showAiFib,
-                onToggle: () => setShowAiFib((v) => !v),
-              },
-              {
-                id: 'sr',
-                label: 'S/R & Patterns',
-                sub: 'Support & Resistance Lines',
-                enabled: showAiSr,
-                onToggle: () => setShowAiSr((v) => !v),
-              },
-              {
-                id: 'smc',
-                label: 'SMC Zones',
-                sub: 'OB, FVG & BOS/CHoCH',
-                enabled: showAiSmc,
-                onToggle: () => setShowAiSmc((v) => !v),
-              },
-              {
-                id: 'ghost',
-                label: 'AI Ghost Path',
-                sub: 'Projected Target Vector',
-                enabled: showAiGhost,
-                onToggle: () => setShowAiGhost((v) => !v),
-              },
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={item.enabled}
-                onClick={item.onToggle}
-                className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-2 py-1 text-left cursor-pointer hover:border-[#F59E0B]"
-              >
-                <div className="min-w-0">
-                  <span className="block text-[10.5px] font-bold text-[var(--vp-text)] leading-tight">
-                    {item.label}
-                  </span>
-                  <span className="block text-[9px] text-[var(--vp-muted)] truncate">
-                    {item.sub}
-                  </span>
-                </div>
-                <span
-                  className="rounded px-1.5 py-0.5 text-[9px] font-mono-tabular font-bold shrink-0"
-                  style={{
-                    backgroundColor: item.enabled ? '#10B981' : 'var(--vp-control)',
-                    color: item.enabled ? '#FFFFFF' : 'var(--vp-text)',
-                  }}
-                >
-                  {item.enabled ? 'ON' : 'OFF'}
+
+            <div className="grid grid-cols-2 gap-1">
+              {AUTO_DRAW_CATEGORIES_META.map((cat) => {
+                const active = autoDrawConfig.enabled && autoDrawConfig.categories[cat.id];
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={active}
+                    onClick={() => toggleAutoDrawCategory(cat.id)}
+                    className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1 text-left cursor-pointer transition-colors ${
+                      active
+                        ? 'border-[#F59E0B]/60 bg-[var(--vp-elevated)]'
+                        : 'border-[var(--vp-border)] bg-[var(--vp-canvas)] opacity-70'
+                    }`}
+                  >
+                    <span className="truncate text-[9.5px] font-bold text-[var(--vp-text)]">
+                      {cat.label}
+                    </span>
+                    <span
+                      className="h-2 w-2 rounded-full shrink-0"
+                      style={{
+                        backgroundColor: active ? cat.accent : 'var(--vp-muted)',
+                      }}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={showAiGhost}
+              onClick={() => setShowAiGhost((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-2 py-1 text-left cursor-pointer hover:border-[#F59E0B]"
+            >
+              <div className="min-w-0">
+                <span className="block text-[10px] font-bold text-[var(--vp-text)] leading-tight">
+                  AI Ghost Path
                 </span>
-              </button>
-            ))}
+                <span className="block text-[8.5px] text-[var(--vp-muted)] truncate">
+                  Projected Target Vector
+                </span>
+              </div>
+              <span
+                className="rounded px-1.5 py-0.5 text-[9px] font-mono-tabular font-bold shrink-0"
+                style={{
+                  backgroundColor: showAiGhost ? '#10B981' : 'var(--vp-control)',
+                  color: showAiGhost ? '#FFFFFF' : 'var(--vp-text)',
+                }}
+              >
+                {showAiGhost ? 'ON' : 'OFF'}
+              </span>
+            </button>
           </div>
         )}
       </div>
