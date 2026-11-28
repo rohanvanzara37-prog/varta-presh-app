@@ -126,7 +126,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             aria-label={`Open Demo Account Panel (${formatUsd(demoEquity)})`}
             className="inline-flex min-h-[30px] sm:min-h-[32px] items-center gap-1 rounded-full border border-[var(--vp-border)] bg-[var(--vp-surface)] hover:border-[#F59E0B] px-2 sm:px-3 text-[10.5px] sm:text-xs font-bold shadow-sm cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
-            <span className="hidden xs:inline rounded bg-[#F59E0B]/15 border border-[#F59E0B]/55 px-1 py-0.5 text-[9px] font-extrabold tracking-wide text-[#F59E0B]">
+            <span className="hidden sm:inline rounded bg-[#F59E0B]/15 border border-[#F59E0B]/55 px-1 py-0.5 text-[9px] font-extrabold tracking-wide text-[#F59E0B]">
               DEMO
             </span>
             <span className="font-mono-tabular font-bold" style={{ color: pnlColor }}>

@@ -157,7 +157,8 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
 
     const width = Math.floor(rawW);
     const height = Math.floor(rawH);
-    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+    const isCompactMobile = width < 460;
     const targetW = Math.floor(width * dpr);
     const targetH = Math.floor(height * dpr);
 
@@ -257,7 +258,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
 
       if (options?.checkCollision !== false) {
         for (let i = 0; i < placedBoxes.length; i += 1) {
-          if (boxesOverlap(candidate, placedBoxes[i], 4)) return false;
+          if (boxesOverlap(candidate, placedBoxes[i], 6)) return false;
         }
       }
       placedBoxes.push(candidate);
@@ -287,8 +288,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       return true;
     };
 
-    // Reserve compact bottom-left zoom bar area
-    placedBoxes.push({ x1: 0, y1: Math.max(0, height - 34), x2: Math.min(width - 40, 145), y2: height });
+    // Reserve top-left (AI Signal / Bid-Ask pill) and bottom-left (Close countdown / zoom bar) safe zones
+    placedBoxes.push({ x1: 0, y1: 0, x2: Math.min(width - 40, 152), y2: 44 });
+    placedBoxes.push({ x1: 0, y1: Math.max(0, height - 58), x2: Math.min(width - 40, 165), y2: height });
 
     if (!focusMode) {
       // 1. Bollinger Bands Translucent Ribbon Fill
@@ -699,35 +701,39 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           }
         }
 
-        // 4. Support (#00E5FF) & Resistance (#FF4D6D) Horizontal 2px Solid Levels + Left-Side Badges (x = 15px)
+        // 4. Support (#00E5FF) & Resistance (#FF4D6D) Horizontal Levels + Non-Overlapping Left-Side Badges
         if (showSupportResistance) {
           for (let i = 0; i < structure.srLevels.length; i += 1) {
             const sr = structure.srLevels[i];
             const y = toY(sr.price);
-            if (y === null || y < 4 || y > height - 4) continue;
+            if (y === null || y < 8 || y > height - 8) continue;
             const lineColor = sr.kind === 'support' ? '#00E5FF' : '#FF4D6D';
 
             ctx.save();
+            ctx.globalAlpha = 0.85;
             ctx.strokeStyle = lineColor;
-            ctx.lineWidth = 2;
+            ctx.lineWidth = 1.5;
             ctx.beginPath();
-            ctx.moveTo(10, y);
+            ctx.moveTo(8, y);
             ctx.lineTo(plotRight, y);
             ctx.stroke();
             ctx.restore();
 
             drawPillLabel(
-              `${sr.label} • ${sr.price.toFixed(precision)}`,
-              15,
+              isCompactMobile
+                ? `${sr.label} ${sr.price.toFixed(precision)}`
+                : `${sr.label} • ${sr.price.toFixed(precision)}`,
+              8,
               y,
-              isLight ? 'rgba(255,255,255,0.96)' : '#0F1626',
+              isLight ? 'rgba(255,255,255,0.92)' : 'rgba(15,22,38,0.92)',
               lineColor,
               isLight ? '#0F172A' : '#FFFFFF',
-              { align: 'left', fontSize: 9 }
+              { align: 'left', fontSize: isCompactMobile ? 8.5 : 9 }
             );
           }
 
-          if (Array.isArray(structure.diagonalTrendlines)) {
+          const hasPatternLines = Boolean(showPatterns && structure.pattern && structure.pattern.lines.length > 0);
+          if (!hasPatternLines && Array.isArray(structure.diagonalTrendlines)) {
             for (let i = 0; i < structure.diagonalTrendlines.length; i += 1) {
               const dt = structure.diagonalTrendlines[i];
               const pts: Array<{ x: number; y: number }> = [];
@@ -739,10 +745,10 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
               }
               if (pts.length < 2) continue;
               ctx.save();
+              ctx.globalAlpha = 0.48;
               ctx.strokeStyle = dt.color;
-              ctx.lineWidth = 2.2;
-              ctx.shadowColor = dt.color;
-              ctx.shadowBlur = 4;
+              ctx.lineWidth = 1.25;
+              ctx.setLineDash([5, 4]);
               ctx.beginPath();
               ctx.moveTo(pts[0].x, pts[0].y);
               for (let j = 1; j < pts.length; j += 1) ctx.lineTo(pts[j].x, pts[j].y);
@@ -818,7 +824,10 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           }
 
           if (Array.isArray(structure.liquiditySweeps)) {
-            for (let i = 0; i < structure.liquiditySweeps.length; i += 1) {
+            const sweepStart = isCompactMobile
+              ? Math.max(0, structure.liquiditySweeps.length - 2)
+              : 0;
+            for (let i = sweepStart; i < structure.liquiditySweeps.length; i += 1) {
               const lq = structure.liquiditySweeps[i];
               const lx = toX(lq.time);
               const ly = toY(lq.wickPrice);
@@ -835,13 +844,13 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
               ctx.restore();
 
               drawPillLabel(
-                lq.label,
+                isCompactMobile ? lq.label.replace('LIQUIDITY ', 'LIQ ') : lq.label,
                 lx,
                 isBear ? ly - 22 : ly + 22,
                 isLight ? 'rgba(255,255,255,0.95)' : 'rgba(13,17,23,0.92)',
                 lq.color,
                 lq.color,
-                { fontSize: 8.5 }
+                { fontSize: 8 }
               );
             }
           }
@@ -849,7 +858,8 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
 
         // 6. BOS / CHoCH Break Segments & Labels
         if (showBosChoch) {
-          for (let i = 0; i < structure.breaks.length; i += 1) {
+          const breakStart = isCompactMobile ? Math.max(0, structure.breaks.length - 2) : 0;
+          for (let i = breakStart; i < structure.breaks.length; i += 1) {
             const seg = structure.breaks[i];
             const x1 = toX(seg.t1);
             const x2 = toX(seg.t2);
@@ -862,7 +872,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
 
             ctx.save();
             ctx.strokeStyle = seg.color;
-            ctx.lineWidth = seg.kind === 'CHoCH' ? 1.75 : 1.2;
+            ctx.lineWidth = seg.kind === 'CHoCH' ? 1.6 : 1.1;
             if (seg.kind !== 'CHoCH') ctx.setLineDash([4, 3]);
             ctx.beginPath();
             ctx.moveTo(clampedX1, y);
@@ -877,7 +887,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
               isLight ? 'rgba(255,255,255,0.92)' : 'rgba(13,17,23,0.9)',
               seg.color,
               seg.color,
-              { fontSize: 8.5 }
+              { fontSize: 8 }
             );
           }
         }

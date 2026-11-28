@@ -31,6 +31,7 @@ import {
   findHistoricalTwin,
   speakBriefingText,
 } from '../utils/institutionalEngine';
+import { apiUrl, wsUrl } from '../utils/apiConfig';
 import { ChartCanvasOverlay } from './ChartCanvasOverlay';
 
 interface AiSuiteViewProps {
@@ -179,6 +180,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const [showThesis, setShowThesis] = useState<boolean>(false);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [execNotice, setExecNotice] = useState<string | null>(null);
+  const [isLiveFeed, setIsLiveFeed] = useState<boolean>(false);
   const [countdownSec, setCountdownSec] = useState<number>(() => getCandleRemainingSec('15m'));
   const [showAiFib, setShowAiFib] = useState<boolean>(false);
   const [showAiSr, setShowAiSr] = useState<boolean>(true);
@@ -202,6 +204,32 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const activeAssetSpec = AI_SUITE_ASSETS.find((a) => a.symbol === symbol) ?? AI_SUITE_ASSETS[0];
   const isDark = themeMode === 'dark';
 
+  const fitRecentCandles = useCallback((barsCount?: number) => {
+    const chart = chartApiRef.current;
+    const container = chartContainerRef.current;
+    const total = barsCount ?? candlesRef.current.length;
+    if (!chart || total <= 0) return;
+
+    const width = container?.clientWidth || chart.paneSize(0).width || 340;
+    const plotW = Math.max(180, width - 64);
+    const targetBars = Math.max(36, Math.min(total, 85, Math.round(plotW / 7.5)));
+
+    chart.priceScale('right').applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.14, bottom: 0.16 },
+    });
+
+    if (total > targetBars) {
+      chart.timeScale().setVisibleLogicalRange({
+        from: Math.max(0, total - targetBars),
+        to: total - 1 + 4.5,
+      });
+    } else {
+      chart.timeScale().fitContent();
+    }
+    window.requestAnimationFrame(() => overlayRedrawRef.current?.());
+  }, []);
+
   useEffect(() => {
     setCountdownSec(getCandleRemainingSec(timeframe));
     const timer = window.setInterval(() => {
@@ -210,7 +238,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     return () => window.clearInterval(timer);
   }, [timeframe]);
 
-  // Initialize Lightweight Chart instance with 60fps touch drag, kinetic momentum, pinch-zoom & RAF overlay
+  // Initialize Lightweight Chart instance with explicit Android WebView resize handling
   useEffect(() => {
     const el = chartContainerRef.current;
     if (!el) return;
@@ -221,7 +249,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     const chart = createChart(el, {
       width: initW,
       height: initH,
-      autoSize: true,
+      autoSize: false,
       layout: {
         background: { type: ColorType.Solid, color: isDark ? '#060911' : '#FFFFFF' },
         textColor: isDark ? '#FFFFFF' : '#0F172A',
@@ -270,17 +298,21 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 8,
+        rightOffset: 6,
         barSpacing: 7.5,
-        minBarSpacing: 1.5,
-        maxBarSpacing: 22,
+        minBarSpacing: 2,
+        maxBarSpacing: 20,
         lockVisibleTimeRangeOnResize: true,
-        shiftVisibleRangeOnNewBar: false,
+        shiftVisibleRangeOnNewBar: true,
       },
       rightPriceScale: {
         borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
         autoScale: true,
-        scaleMargins: { top: 0.14, bottom: 0.14 },
+        ticksVisible: true,
+        entireTextOnly: true,
+        alignLabels: true,
+        minimumWidth: 64,
+        scaleMargins: { top: 0.14, bottom: 0.16 },
       },
     });
 
@@ -291,7 +323,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       wickUpColor: '#34D399',
       wickDownColor: '#FB7185',
       priceLineVisible: true,
+      priceLineWidth: 1,
+      priceLineStyle: LineStyle.Dashed,
       priceLineColor: '#10B981',
+      lastValueVisible: true,
     });
 
     chartApiRef.current = chart;
@@ -343,7 +378,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           lastH = h;
           chart.resize(w, h);
           if (firstValid || refit) {
-            chart.timeScale().fitContent();
+            fitRecentCandles();
           }
         }
         scheduleOverlay();
@@ -360,7 +395,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           lastW = w;
           lastH = h;
           chart.resize(w, h);
-          if (firstValid) chart.timeScale().fitContent();
+          if (firstValid) fitRecentCandles();
         }
         scheduleOverlay();
       }
@@ -426,41 +461,54 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       let raw: TerminalCandle[] = [];
       let isLive = false;
 
-      // Auto-retry /api/klines up to 3 times on transient network or 5xx errors
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        if (signal?.aborted) break;
-        const attemptController = new AbortController();
-        const timeoutId = window.setTimeout(() => attemptController.abort(), 8000);
-        const onParentAbort = () => attemptController.abort();
-        signal?.addEventListener('abort', onParentAbort, { once: true });
+      const endpoints =
+        sym === 'XAUUSD'
+          ? [
+              apiUrl(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=200`),
+              apiUrl(`/api/gold?interval=${encodeURIComponent(tf === '1h' ? '60m' : tf)}&range=${tf === '1d' ? 'max' : '1mo'}&limit=200`),
+            ]
+          : [
+              apiUrl(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=200`),
+            ];
 
-        try {
-          const res = await fetch(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=200`, {
-            signal: attemptController.signal,
-            cache: 'no-store',
-          });
-          if (res.ok) {
-            const json = (await res.json()) as { candles?: TerminalCandle[] };
-            if (Array.isArray(json.candles) && json.candles.length > 0) {
-              raw = json.candles;
-              isLive = true;
+      // Auto-retry endpoints up to 3 times on transient network or 5xx errors
+      for (const endpoint of endpoints) {
+        if (raw.length > 0 || signal?.aborted) break;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          if (signal?.aborted) break;
+          const attemptController = new AbortController();
+          const timeoutId = window.setTimeout(() => attemptController.abort(), 8000);
+          const onParentAbort = () => attemptController.abort();
+          signal?.addEventListener('abort', onParentAbort, { once: true });
+
+          try {
+            const res = await fetch(endpoint, {
+              signal: attemptController.signal,
+              cache: 'no-store',
+            });
+            if (res.ok) {
+              const json = (await res.json()) as { candles?: TerminalCandle[] };
+              if (Array.isArray(json.candles) && json.candles.length > 0) {
+                raw = json.candles;
+                isLive = true;
+                break;
+              }
+            } else if (res.status >= 400 && res.status < 500 && res.status !== 429) {
               break;
             }
-          } else if (res.status >= 400 && res.status < 500 && res.status !== 429) {
-            break;
-          }
-        } catch {
-          // retry on transient network/timeout error unless parent aborted
-        } finally {
-          window.clearTimeout(timeoutId);
-          signal?.removeEventListener('abort', onParentAbort);
-        }
-
-        if (attempt < 2 && !signal?.aborted) {
-          try {
-            await sleepWithAbort(400 * Math.pow(2, attempt), signal);
           } catch {
-            break;
+            // retry on transient network/timeout error unless parent aborted
+          } finally {
+            window.clearTimeout(timeoutId);
+            signal?.removeEventListener('abort', onParentAbort);
+          }
+
+          if (attempt < 2 && !signal?.aborted) {
+            try {
+              await sleepWithAbort(400 * Math.pow(2, attempt), signal);
+            } catch {
+              break;
+            }
           }
         }
       }
@@ -565,7 +613,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         controller.signal.addEventListener('abort', onAbort, { once: true });
 
         try {
-          const res = await fetch('/api/ai-deep-analysis', {
+          const res = await fetch(apiUrl('/api/ai-deep-analysis'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -696,9 +744,18 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       buildDeterministicCandles(currentSymbol, currentTimeframe),
       TF_SEC[currentTimeframe] ?? 900
     );
-    setCandles((prev) => (prev.length > 0 ? prev : seed));
-    if (candleSeriesRef.current && seed.length > 0) {
-      candleSeriesRef.current.setData(seed);
+    const minMove = Number((1 / Math.pow(10, currentPrecision)).toFixed(currentPrecision));
+    candleSeriesRef.current?.applyOptions({
+      priceFormat: { type: 'price', precision: currentPrecision, minMove },
+    });
+
+    const key = `${currentSymbol}:${currentTimeframe}`;
+    if (lastLoadedKeyRef.current !== key) {
+      setCandles(seed);
+      if (candleSeriesRef.current && seed.length > 0) {
+        candleSeriesRef.current.setData(seed);
+        fitRecentCandles(seed.length);
+      }
     }
 
     try {
@@ -711,8 +768,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
       if (controller.signal.aborted) return;
 
+      const liveOk = mainRes.status === 'fulfilled' && mainRes.value.isLive;
       const mainValue = mainRes.status === 'fulfilled' ? mainRes.value.candles : [];
       const cleaned = mainValue.length > 0 ? mainValue : seed;
+      setIsLiveFeed(liveOk);
       setCandles(cleaned);
 
       const c15m =
@@ -731,10 +790,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           candleSeriesRef.current.applyOptions({
             priceLineColor: lastBar.close >= lastBar.open ? '#10B981' : '#F43F5E',
           });
-          const key = `${currentSymbol}:${currentTimeframe}`;
           if (lastLoadedKeyRef.current !== key) {
             lastLoadedKeyRef.current = key;
-            chartApiRef.current?.timeScale().fitContent();
+            fitRecentCandles(cleaned.length);
           }
         }
 
@@ -763,6 +821,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       }
     } catch {
       if (controller.signal.aborted) return;
+      setIsLiveFeed(false);
       const struct = analyzeChartStructure(seed);
       setStructureOverlay(struct);
       const localAi = computeAiScalpAnalysis(seed, struct, currentTimeframe, currentPrecision);
@@ -778,7 +837,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         mtfBias: null,
       });
     }
-  }, [symbol, timeframe, activeAssetSpec.precision, activeAssetSpec.label, fetchSymbolCandles, runDeepAiAnalysis]);
+  }, [symbol, timeframe, activeAssetSpec.precision, activeAssetSpec.label, fetchSymbolCandles, fitRecentCandles, runDeepAiAnalysis]);
 
   useEffect(() => {
     void loadCandlesAndAnalyze();
@@ -850,19 +909,57 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       });
 
       const nowMs = performance.now();
-      if (!isInteractingRef.current && (isNewBar || nowMs - lastReactSyncMs > 1800)) {
+      if (!isInteractingRef.current && (isNewBar || nowMs - lastReactSyncMs > 1200)) {
         lastReactSyncMs = nowMs;
         setCandles(nextArr);
+      }
+      setIsLiveFeed(true);
+    };
+
+    const connectBackendWs = () => {
+      if (disposed) return;
+      try {
+        const backendSocket = new WebSocket(
+          wsUrl(`/ws/market?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(timeframe)}`)
+        );
+        ws = backendSocket;
+        backendSocket.onopen = () => {
+          wsConnected = true;
+        };
+        backendSocket.onmessage = (ev) => {
+          if (disposed) return;
+          try {
+            const parsed = JSON.parse(ev.data as string) as {
+              type?: string;
+              candle?: { time: number; close: number };
+            };
+            if (parsed.type === 'kline' && parsed.candle && Number.isFinite(parsed.candle.close)) {
+              wsConnected = true;
+              pushLiveClose(parsed.candle.close, parsed.candle.time);
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        };
+        backendSocket.onerror = () => {
+          wsConnected = false;
+        };
+        backendSocket.onclose = () => {
+          wsConnected = false;
+        };
+      } catch {
+        wsConnected = false;
       }
     };
 
     if (isCrypto) {
       try {
-        ws = new WebSocket(`wss://stream.binance.com:9443/ws/${symbol.toLowerCase()}@kline_${timeframe}`);
-        ws.onopen = () => {
+        const binWs = new WebSocket(`wss://stream.binance.com:9443/ws/${symbol.toLowerCase()}@kline_${timeframe}`);
+        ws = binWs;
+        binWs.onopen = () => {
           wsConnected = true;
         };
-        ws.onmessage = (ev) => {
+        binWs.onmessage = (ev) => {
           if (disposed) return;
           try {
             const k = (JSON.parse(ev.data as string) as { k?: { t: number; c: string } })?.k;
@@ -873,22 +970,26 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             // ignore
           }
         };
-        ws.onerror = () => {
+        binWs.onerror = () => {
           wsConnected = false;
         };
-        ws.onclose = () => {
+        binWs.onclose = () => {
           wsConnected = false;
+          if (!disposed) connectBackendWs();
         };
       } catch {
         wsConnected = false;
+        connectBackendWs();
       }
+    } else {
+      connectBackendWs();
     }
 
     const pollTimer = window.setInterval(async () => {
       if (disposed || wsConnected) return;
       try {
         const res = await fetch(
-          `/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(timeframe)}&limit=5`,
+          apiUrl(`/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(timeframe)}&limit=5`),
           { cache: 'no-store' }
         );
         if (!res.ok || disposed) return;
@@ -1104,97 +1205,122 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   };
 
   const latestClose = candles[candles.length - 1]?.close ?? null;
+  const lastCandle = candles[candles.length - 1];
+  const isBullBar = lastCandle ? lastCandle.close >= lastCandle.open : true;
   const sniperTriggered = vipSignal.isStrong;
+  const spreadPips = (() => {
+    const spSpec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
+    return (spSpec.pipSize > 0 ? spSpec.spread / spSpec.pipSize : 0).toFixed(1);
+  })();
 
   return (
     <div className="h-full flex-1 min-h-0 flex flex-col gap-1.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-hidden">
-      {/* 1. Ultra-Compact Top Bar: Full Unclipped Pair Selector + Timeframe + Layers + Scan */}
-      <div className="flex items-center justify-between gap-1.5 rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2 py-1 shrink-0 shadow-[var(--vp-card-shadow)]">
-        <div className="flex items-center gap-1.5 shrink-0">
-          <select
-            aria-label="AI Analysis trading pair"
-            value={symbol}
-            onChange={(e) => setSymbol(e.target.value as SmcSymbol)}
-            className="shrink-0 w-auto rounded-lg border border-[#F59E0B] bg-[#F59E0B] px-2.5 py-1 text-[11px] font-extrabold text-[#060911] outline-none cursor-pointer whitespace-nowrap"
-          >
-            {AI_SUITE_ASSETS.map((ast) => (
-              <option key={ast.symbol} value={ast.symbol} className="bg-[#0F1626] text-[#FFFFFF]">
-                {ast.label}
-              </option>
-            ))}
-          </select>
+      {/* 1. Clean 2-Row Responsive Toolbar: Full Pair + Live Price + Actions, and Full Unclipped 1M–1D Timeframes */}
+      <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2 py-1.5 shrink-0 shadow-[var(--vp-card-shadow)] space-y-1.5">
+        <div className="flex items-center justify-between gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <select
+              aria-label="AI Analysis trading pair"
+              value={symbol}
+              onChange={(e) => setSymbol(e.target.value as SmcSymbol)}
+              className="shrink-0 w-auto rounded-lg border border-[#F59E0B] bg-[#F59E0B] px-2 py-1 text-[11px] font-extrabold text-[#060911] outline-none cursor-pointer whitespace-nowrap"
+            >
+              {AI_SUITE_ASSETS.map((ast) => (
+                <option key={ast.symbol} value={ast.symbol} className="bg-[#0F1626] text-[#FFFFFF]">
+                  {ast.label}
+                </option>
+              ))}
+            </select>
 
-          <span
-            aria-label="Live market feed and spread"
-            className="hidden sm:inline-flex items-center gap-1 rounded-full border border-[#10B981]/50 bg-[#10B981]/12 px-2 py-0.5 text-[9.5px] font-mono-tabular font-bold text-[#10B981] whitespace-nowrap shrink-0 shadow-[0_0_12px_rgba(16,185,129,0.28)]"
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-pulse shadow-[0_0_6px_#10B981]" />
-            <span>
-              Live • {(() => {
-                const spSpec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-                return (spSpec.pipSize > 0 ? spSpec.spread / spSpec.pipSize : 0).toFixed(1);
-              })()} pips
+            <span
+              className="font-mono-tabular text-xs font-extrabold whitespace-nowrap shrink-0"
+              style={{ color: isBullBar ? '#10B981' : '#F43F5E' }}
+            >
+              ${latestClose !== null ? latestClose.toFixed(activeAssetSpec.precision) : '--.--'}
             </span>
-          </span>
-        </div>
 
-        <div className="flex items-center gap-1 min-w-0 flex-1 justify-end">
-          <div className="flex items-center gap-0.5 bg-[var(--vp-elevated)] border border-[var(--vp-border)] rounded-lg p-0.5 overflow-x-auto no-scrollbar min-w-0">
-            {AI_TIMEFRAMES.map((tf) => (
-              <button
-                key={tf}
-                type="button"
-                onClick={() => setTimeframe(tf)}
-                className={`rounded px-2 py-1 text-[10.5px] font-mono-tabular font-bold cursor-pointer uppercase whitespace-nowrap shrink-0 transition-transform duration-100 active:scale-95 ${
-                  timeframe === tf
-                    ? 'bg-[#F59E0B] text-[#060911]'
-                    : 'text-[var(--vp-text)] hover:text-[#F59E0B]'
-                }`}
-              >
-                {tf}
-              </button>
-            ))}
+            <span
+              aria-label="Live market feed and spread"
+              className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-mono-tabular font-bold whitespace-nowrap shrink-0"
+              style={{
+                borderColor: isLiveFeed ? 'rgba(16,185,129,0.5)' : 'rgba(245,158,11,0.5)',
+                backgroundColor: isLiveFeed ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.12)',
+                color: isLiveFeed ? '#10B981' : '#F59E0B',
+              }}
+            >
+              <span
+                className="h-1.5 w-1.5 rounded-full animate-pulse"
+                style={{ backgroundColor: isLiveFeed ? '#10B981' : '#F59E0B' }}
+              />
+              <span>
+                {isLiveFeed ? 'Live' : 'Sim'} • {spreadPips}p
+              </span>
+            </span>
           </div>
 
-          <button
-            type="button"
-            aria-expanded={layersOpen}
-            onClick={() => setLayersOpen((o) => !o)}
-            title="Chart Layers & Fibonacci"
-            className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
-              layersOpen || showAiFib
-                ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
-                : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
-            }`}
-          >
-            <Layers className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Layers</span>
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              aria-expanded={layersOpen}
+              onClick={() => setLayersOpen((o) => !o)}
+              title="Chart Layers & Fibonacci"
+              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
+                layersOpen || showAiFib
+                  ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
+                  : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Layers</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={handleSpeakBriefing}
-            title="Voice AI Signal Briefing"
-            aria-label="Voice AI Signal Briefing"
-            className="hidden sm:inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[#F59E0B] cursor-pointer"
-          >
-            <Volume2 className="h-3.5 w-3.5" />
-          </button>
+            <button
+              type="button"
+              onClick={handleSpeakBriefing}
+              title="Voice AI Signal Briefing"
+              aria-label="Voice AI Signal Briefing"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[#F59E0B] cursor-pointer"
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+            </button>
 
-          <button
-            type="button"
-            disabled={isAnalyzing}
-            onClick={handleRunAnalysisNow}
-            className="inline-flex h-7 items-center gap-1 rounded-lg bg-[#10B981] hover:brightness-110 disabled:opacity-60 px-2.5 text-[10.5px] font-extrabold text-[#FFFFFF] cursor-pointer whitespace-nowrap"
-          >
-            <Sparkles className="h-3 w-3 text-[#FFFFFF]" />
-            <span className="hidden xs:inline">{isAnalyzing ? 'Scan...' : 'Scan'}</span>
-          </button>
+            <button
+              type="button"
+              disabled={isAnalyzing}
+              onClick={handleRunAnalysisNow}
+              className="inline-flex h-7 items-center gap-1 rounded-lg bg-[#10B981] hover:brightness-110 disabled:opacity-60 px-2.5 text-[10.5px] font-extrabold text-[#FFFFFF] cursor-pointer whitespace-nowrap"
+            >
+              <Sparkles className="h-3 w-3 text-[#FFFFFF]" />
+              <span>{isAnalyzing ? 'Scan...' : 'Scan'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Full-Width Timeframes Row (1M - 1D always 100% visible without clipping) */}
+        <div
+          role="group"
+          aria-label="AI Analysis timeframe selector"
+          className="grid grid-cols-6 gap-1 bg-[var(--vp-elevated)] border border-[var(--vp-border)] rounded-lg p-0.5"
+        >
+          {AI_TIMEFRAMES.map((tf) => (
+            <button
+              key={tf}
+              type="button"
+              onClick={() => setTimeframe(tf)}
+              className={`rounded-md py-1 text-[10.5px] font-mono-tabular font-bold cursor-pointer uppercase whitespace-nowrap text-center transition-transform duration-100 active:scale-95 ${
+                timeframe === tf
+                  ? 'bg-[#F59E0B] text-[#060911] shadow-xs'
+                  : 'text-[var(--vp-text)] hover:text-[#F59E0B]'
+              }`}
+            >
+              {tf}
+            </button>
+          ))}
         </div>
       </div>
 
       {/* 2. Expanded AI Candlestick Chart Stage */}
-      <div className="relative flex-1 min-h-[210px] w-full rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] overflow-hidden shadow-[var(--vp-card-shadow)]">
+      <div className="relative flex-1 min-h-[200px] w-full rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] overflow-hidden shadow-[var(--vp-card-shadow)]">
         <div ref={chartContainerRef} className="smc-chart-host absolute inset-0 w-full h-full touch-none select-none" />
 
         <ChartCanvasOverlay
@@ -1221,21 +1347,19 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           precision={activeAssetSpec.precision}
           themeMode={themeMode}
           livePrice={latestClose}
-          isBullTick={
-            candles.length > 0 ? candles[candles.length - 1].close >= candles[candles.length - 1].open : true
-          }
+          isBullTick={isBullBar}
         />
 
-        {/* Top-Left AI Signal Active Badge (separated from bottom-left Close timer) */}
+        {/* Top-Left AI Signal Active Badge */}
         {sniperTriggered && (
-          <div className="pointer-events-none absolute top-1.5 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[#10B981]/60 bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-extrabold text-[#10B981] shadow-sm">
+          <div className="pointer-events-none absolute top-2 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[#10B981]/60 bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-extrabold text-[#10B981] shadow-sm">
             <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-ping" />
             <span>AI SIGNAL ACTIVE</span>
           </div>
         )}
 
-        {/* Compact Bottom-Left Candle Close Countdown Pill */}
-        <div className="pointer-events-none absolute bottom-2 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-bold text-[var(--vp-text)] shadow-sm">
+        {/* Bottom-Left Candle Close Countdown Pill Positioned Clearly Above Time Axis */}
+        <div className="pointer-events-none absolute bottom-8 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-bold text-[var(--vp-text)] shadow-sm">
           <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B] animate-pulse" />
           <span>Close {formatMmSs(countdownSec)}</span>
         </div>
@@ -1437,8 +1561,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           </div>
         </div>
 
-        {/* Clean Execute CTA Row (Shows actionable error + retry only on failure; zero faint ghost text) */}
-        <div className="flex items-center justify-end gap-2">
+        {/* Clean Execute CTA Row (Balanced on Mobile & Desktop, Single Crisp Icon, Zero Ghost Text) */}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-end gap-1.5">
           {(execNotice || aiError) && (
             <p className="text-[10.5px] font-bold text-[#F43F5E] truncate min-w-0 flex-1">
               {execNotice ?? aiError}
@@ -1448,7 +1572,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           <button
             type="button"
             onClick={handleExecuteAiTrade}
-            className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[11px] font-extrabold text-[#FFFFFF] cursor-pointer whitespace-nowrap shrink-0 transition-transform duration-100 hover:brightness-110 active:scale-95"
+            className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-[11.5px] font-extrabold text-[#FFFFFF] cursor-pointer whitespace-nowrap shrink-0 transition-transform duration-100 hover:brightness-110 active:scale-95"
             style={{
               backgroundColor: vipSignal.direction === 'BUY' ? '#10B981' : '#F43F5E',
               boxShadow:
@@ -1458,7 +1582,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             }}
           >
             <Zap className="h-3.5 w-3.5 text-[#FFFFFF]" />
-            <span>⚡ EXECUTE AI TRADE</span>
+            <span>EXECUTE AI TRADE</span>
           </button>
         </div>
       </section>

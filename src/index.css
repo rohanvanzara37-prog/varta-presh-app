@@ -1,6 +1,10 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  --breakpoint-xs: 22.5rem;
+}
+
 :root {
   --vp-primary: #F59E0B;
   --vp-primary-fg: #0F172A;
@@ -244,20 +248,19 @@
   pointer-events: none !important;
 }
 
-/* Lock touch gestures to chart without breaking Android WebView ResizeObserver/flex dimensions */
-.smc-chart-host {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  touch-action: none !important;
-  overscroll-behavior: none;
-  background-color: var(--vp-canvas);
-  user-select: none;
-  -webkit-user-select: none;
-}
+/* Lock touch gestures to chart without overriding Tailwind utility positioning/sizing in Android WebView */
+@layer components {
+  .smc-chart-host {
+    touch-action: none !important;
+    overscroll-behavior: none;
+    background-color: var(--vp-canvas);
+    user-select: none;
+    -webkit-user-select: none;
+  }
 
-.smc-chart-host * {
-  touch-action: none !important;
+  .smc-chart-host * {
+    touch-action: none !important;
+  }
 }
 
 .tv-lightweight-charts,

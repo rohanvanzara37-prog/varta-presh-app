@@ -88,6 +88,7 @@ import {
   saveCachedCalendarEvents,
   type FallbackCalendarEvent,
 } from '../utils/newsCalendarFallback';
+import { apiUrl, wsUrl } from '../utils/apiConfig';
 import { ChartCanvasOverlay } from './ChartCanvasOverlay';
 import { ChartSettingsModal } from './ChartSettingsModal';
 
@@ -397,10 +398,10 @@ async function fetchCandles(
   const endpointsToTry =
     symbol === 'XAUUSD' && !opts?.before
       ? [
-          `/api/klines?symbol=${symbol}&interval=${tf}${limitQs}`,
-          `/api/gold?interval=${goldSpec.interval}&range=${goldSpec.range}${limitQs}`,
+          apiUrl(`/api/klines?symbol=${symbol}&interval=${tf}${limitQs}`),
+          apiUrl(`/api/gold?interval=${goldSpec.interval}&range=${goldSpec.range}${limitQs}`),
         ]
-      : [`/api/klines?symbol=${symbol}&interval=${tf}${beforeQs}${limitQs}`];
+      : [apiUrl(`/api/klines?symbol=${symbol}&interval=${tf}${beforeQs}${limitQs}`)];
 
   const tfSec = TIMEFRAME_SECONDS[tf] ?? 900;
 
@@ -584,7 +585,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 }) => {
   const [symbol, setSymbol] = useState<SmcSymbol>(() => mapTvSymbolToSmc(externalTvSymbol) ?? 'XAUUSD');
   const [timeframe, setTimeframe] = useState<SmcTimeframe>(() => loadSavedTimeframe());
-  const [chartVisualMode, setChartVisualMode] = useState<ChartVisualMode>('candles');
+  const [chartVisualMode] = useState<ChartVisualMode>('candles');
   const [focusMode, setFocusMode] = useState(false);
   const [showGrid, setShowGrid] = useState(true);
   const [splitScreen, setSplitScreen] = useState(false);
@@ -753,7 +754,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     let disposed = false;
     const syncCalendar = async () => {
       try {
-        const res = await fetch('/api/economic-calendar', { cache: 'no-store' });
+        const res = await fetch(apiUrl('/api/economic-calendar'), { cache: 'no-store' });
         if (!res.ok || disposed) return;
         const json = (await res.json()) as { events?: FallbackCalendarEvent[]; error?: string };
         if (!json.error && Array.isArray(json.events) && json.events.length > 0 && !disposed) {
@@ -877,7 +878,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const chart = createChart(el, {
       width: initW,
       height: initH,
-      autoSize: true,
+      autoSize: false,
       layout: {
         ...initialChartTheme.layout,
         fontSize: 10.5,
@@ -1265,7 +1266,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const sc = createChart(el, {
       width: Math.max(240, Math.floor(el.clientWidth || window.innerWidth - 16)),
       height: Math.max(140, Math.floor(el.clientHeight || 160)),
-      autoSize: true,
+      autoSize: false,
       layout: { ...themeOpts.layout, fontSize: 9.5, attributionLogo: false },
       grid: themeOpts.grid,
       timeScale: { ...themeOpts.timeScale, timeVisible: true, rightOffset: 4, barSpacing: 5 },
@@ -1932,6 +1933,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     let animCurrentCandle: TerminalCandle | null = null;
     let animRafId: number | null = null;
     let lastStatePushMs = 0;
+    let lastRenderedAnimKey = '';
 
     const tickAnimFrame = () => {
       if (disposed) return;
@@ -1944,7 +1946,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       ) {
         if (animCurrentCandle.time !== animTargetCandle.time) {
           animCurrentCandle = { ...animTargetCandle };
-        } else {
+        } else if (animCurrentCandle.close !== animTargetCandle.close) {
           const diff = animTargetCandle.close - animCurrentCandle.close;
           const nextClose =
             Math.abs(diff) <= symbolMeta.minMove * 0.5
@@ -1958,30 +1960,34 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           };
         }
 
-        const isBullAnim = animCurrentCandle.close >= animCurrentCandle.open;
-        if (chartVisualModeRef.current === 'line') {
-          lineModeSeriesRef.current?.update({ time: animCurrentCandle.time, value: animCurrentCandle.close });
-        } else {
-          candleSeriesRef.current.update(toPureCandle(animCurrentCandle));
-        }
-        if (lastPriceLineBullRef.current !== isBullAnim) {
-          lastPriceLineBullRef.current = isBullAnim;
-          candleSeriesRef.current.applyOptions({
-            priceLineColor: isBullAnim ? '#10B981' : '#F43F5E',
-          });
-          lineModeSeriesRef.current?.applyOptions({
-            priceLineColor: isBullAnim ? '#10B981' : '#F43F5E',
-          });
-        }
-        const nowPerf = performance.now();
-        if (nowPerf - lastStatePushMs >= 100 || animCurrentCandle.close === animTargetCandle.close) {
-          lastStatePushMs = nowPerf;
-          if (Number.isFinite(animCurrentCandle.close) && animCurrentCandle.close > 0) {
-            setLiveQuote({ symbol: activeSym, price: animCurrentCandle.close });
+        const animKey = `${animCurrentCandle.time}:${animCurrentCandle.close}:${animCurrentCandle.high}:${animCurrentCandle.low}`;
+        if (animKey !== lastRenderedAnimKey) {
+          lastRenderedAnimKey = animKey;
+          const isBullAnim = animCurrentCandle.close >= animCurrentCandle.open;
+          if (chartVisualModeRef.current === 'line') {
+            lineModeSeriesRef.current?.update({ time: animCurrentCandle.time, value: animCurrentCandle.close });
+          } else {
+            candleSeriesRef.current.update(toPureCandle(animCurrentCandle));
           }
-          setIsBullTick(isBullAnim);
+          if (lastPriceLineBullRef.current !== isBullAnim) {
+            lastPriceLineBullRef.current = isBullAnim;
+            candleSeriesRef.current.applyOptions({
+              priceLineColor: isBullAnim ? '#10B981' : '#F43F5E',
+            });
+            lineModeSeriesRef.current?.applyOptions({
+              priceLineColor: isBullAnim ? '#10B981' : '#F43F5E',
+            });
+          }
+          const nowPerf = performance.now();
+          if (nowPerf - lastStatePushMs >= 100 || animCurrentCandle.close === animTargetCandle.close) {
+            lastStatePushMs = nowPerf;
+            if (Number.isFinite(animCurrentCandle.close) && animCurrentCandle.close > 0) {
+              setLiveQuote({ symbol: activeSym, price: animCurrentCandle.close });
+            }
+            setIsBullTick(isBullAnim);
+          }
+          scheduleOverlayRafRef.current?.();
         }
-        scheduleOverlayRafRef.current?.();
       }
       animRafId = window.requestAnimationFrame(tickAnimFrame);
     };
@@ -2223,10 +2229,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const connectBackendMarketWs = () => {
       if (disposed) return;
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) return;
-      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${wsProto}//${window.location.host}/ws/market?symbol=${encodeURIComponent(
-        symbol
-      )}&interval=${encodeURIComponent(timeframe)}`;
+      const url = wsUrl(
+        `/ws/market?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(timeframe)}`
+      );
 
       try {
         const ws = new WebSocket(url);
@@ -2498,10 +2503,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     const connectBackend1mWs = () => {
       if (disposed) return;
-      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${wsProto}//${window.location.host}/ws/market?symbol=${encodeURIComponent(
-        symbol
-      )}&interval=1m`;
+      const url = wsUrl(`/ws/market?symbol=${encodeURIComponent(symbol)}&interval=1m`);
       try {
         const ws = new WebSocket(url);
         omyeWsRef.current = ws;
@@ -3114,7 +3116,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       const found = SYMBOL_OPTIONS.find((opt) => opt.value === nextSym);
                       if (found) onSelectTvSymbol?.(found.tvSymbol);
                     }}
-                    className="shrink-0 w-auto min-w-[78px] max-w-[132px] rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] px-1.5 sm:px-2 py-0.5 text-[10.5px] sm:text-[11px] font-bold outline-none cursor-pointer hover:border-[#F59E0B]"
+                    className="shrink-0 w-auto min-w-[76px] max-w-[126px] rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] px-1.5 sm:px-2 py-0.5 text-[10.5px] sm:text-[11px] font-bold outline-none cursor-pointer hover:border-[#F59E0B]"
                   >
                     {SYMBOL_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -3130,7 +3132,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   >
                     <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-pulse shadow-[0_0_6px_#10B981]" />
                     <span>
-                      Live • {(activeSpec.pipSize > 0 ? bidAsk.spread / activeSpec.pipSize : 0).toFixed(1)} pips
+                      Live • {(activeSpec.pipSize > 0 ? bidAsk.spread / activeSpec.pipSize : 0).toFixed(1)}
+                      <span className="hidden sm:inline"> pips</span>
+                      <span className="sm:hidden">p</span>
                     </span>
                   </span>
 
@@ -3187,12 +3191,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 </div>
               </div>
 
-              {/* Single Clean Row: 1m–1D Timeframes + Chart Type (Cdl/HA/Line) + Single Tools Menu Button */}
-              <div className="flex items-center justify-between gap-1.5">
+              {/* Single Clean Row: 1m–1D Timeframes + Tools Menu Button */}
+              <div className="flex items-center justify-between gap-2">
                 <div
                   role="group"
                   aria-label="Chart timeframe selector"
-                  className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0"
+                  className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1"
                 >
                   {COMPACT_TIMEFRAMES.map((tf) => {
                     const active = timeframe === tf.value;
@@ -3214,50 +3218,23 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   })}
                 </div>
 
-                <div className="flex items-center gap-1 shrink-0">
-                  {/* Chart Mode: Candles / Heikin-Ashi / Line */}
-                  <div className="inline-flex items-center rounded-md border border-[var(--vp-border)] bg-[var(--vp-elevated)] p-0.5 shrink-0">
-                    {(
-                      [
-                        { id: 'candles', label: 'Cdl' },
-                        { id: 'heikin', label: 'HA' },
-                        { id: 'line', label: 'Line' },
-                      ] as const
-                    ).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setChartVisualMode(m.id)}
-                        title={`Chart Style: ${m.id}`}
-                        className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold cursor-pointer transition-colors ${
-                          chartVisualMode === m.id
-                            ? 'bg-[#F59E0B] text-[#060911]'
-                            : 'text-[var(--vp-text)] hover:text-[#F59E0B]'
-                        }`}
-                      >
-                        {m.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Single Compact Tools & Layers Menu Button */}
-                  <button
-                    ref={!isFullScreen ? layersBtnRef : undefined}
-                    type="button"
-                    aria-expanded={layersOpen}
-                    aria-label="Toggle Tools, Indicators and Layers"
-                    onClick={() => setLayersOpen((o) => !o)}
-                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 min-h-[26px] text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                      layersOpen || activeDrawTool !== 'none'
-                        ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
-                        : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
-                    }`}
-                  >
-                    <Layers className="h-3 w-3" />
-                    <span>Tools</span>
-                    <ChevronDown className="h-3 w-3" />
-                  </button>
-                </div>
+                {/* Single Compact Tools & Layers Menu Button */}
+                <button
+                  ref={!isFullScreen ? layersBtnRef : undefined}
+                  type="button"
+                  aria-expanded={layersOpen}
+                  aria-label="Toggle Tools, Indicators and Layers"
+                  onClick={() => setLayersOpen((o) => !o)}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 min-h-[26px] text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    layersOpen || activeDrawTool !== 'none'
+                      ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
+                      : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
+                  }`}
+                >
+                  <Layers className="h-3 w-3" />
+                  <span>Tools</span>
+                  <ChevronDown className="h-3 w-3" />
+                </button>
               </div>
 
               {/* High-Impact News Shield Warning Strip */}
@@ -3770,8 +3747,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               </div>
             )}
 
-            {/* Compact AI Signal Chip on Chart (positioned below slim top-left mini pill) */}
-            {showAiSignals && aiAnalysis?.actionable && (
+            {/* Compact AI Signal Chip on Chart (hidden during quickLimitTap/drawing prompt so pills never overlap) */}
+            {showAiSignals && aiAnalysis?.actionable && !quickLimitTap && activeDrawTool === 'none' && (
               <div
                 className="pointer-events-none absolute top-10 left-1.5 z-[26] inline-flex items-center gap-1 rounded border border-[var(--vp-border)] bg-[var(--vp-surface)]/92 px-1.5 py-0.5 font-mono-tabular text-[9px] font-bold shadow-sm"
                 style={{
@@ -4031,8 +4008,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       {/* Compact Position / Limits / History / PnL Bar Below Chart */}
       {!isFullScreen && (
         <div className="shrink-0 rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] overflow-hidden">
-          <div className="flex items-center justify-between gap-1 px-1.5 py-1">
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pr-1 min-w-0">
+          <div className="flex items-center justify-between gap-1.5 px-2 py-1">
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pr-2 min-w-0">
               <button
                 type="button"
                 onClick={() => setTradesStripTab((prev) => (prev === 'open' ? null : 'open'))}
@@ -4068,7 +4045,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               </button>
             </div>
 
-            <div className="flex items-center gap-1 text-[10px] shrink-0">
+            <div className="flex items-center gap-1.5 text-[10px] shrink-0">
               <span
                 className="font-mono-tabular font-bold whitespace-nowrap"
                 style={{
