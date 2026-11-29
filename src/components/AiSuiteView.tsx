@@ -265,6 +265,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const isInteractingRef = useRef<boolean>(false);
   const isMouseDraggingRef = useRef<boolean>(false);
   const isDraggingPriceAxisRef = useRef<boolean>(false);
+  const isScrolledHistoryRef = useRef<boolean>(false);
+  const shiftOnNewBarRef = useRef<boolean>(true);
+  const lockedLogicalRangeRef = useRef<{ from: number; to: number } | null>(null);
+  const isProgrammaticRangeRef = useRef<boolean>(false);
+  const lastPriceLineBullRef = useRef<boolean | null>(null);
   const lastLoadedKeyRef = useRef<string>('');
   const loadAbortRef = useRef<AbortController | null>(null);
   const aiAbortRef = useRef<AbortController | null>(null);
@@ -287,23 +292,33 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     const rightMarginBars = Math.max(6, Math.round(totalSlotBars * 0.2));
     const candleBars = Math.max(18, Math.min(total, totalSlotBars - rightMarginBars));
 
-    chart.timeScale().applyOptions({ rightOffset: rightMarginBars });
+    isScrolledHistoryRef.current = false;
+    lockedLogicalRangeRef.current = null;
+    shiftOnNewBarRef.current = true;
+    setIsScrolledHistory(false);
+
+    chart.timeScale().applyOptions({ rightOffset: rightMarginBars, shiftVisibleRangeOnNewBar: true });
     chart.priceScale('right').applyOptions({
       autoScale: true,
       scaleMargins: { top: 0.15, bottom: 0.15 },
     });
 
-    if (total > candleBars) {
-      chart.timeScale().setVisibleLogicalRange({
-        from: Math.max(0, total - candleBars),
-        to: total - 1 + rightMarginBars,
-      });
-    } else {
-      const shortPad = Math.max(4, Math.round(total * 0.25));
-      chart.timeScale().setVisibleLogicalRange({
-        from: 0,
-        to: total - 1 + shortPad,
-      });
+    isProgrammaticRangeRef.current = true;
+    try {
+      if (total > candleBars) {
+        chart.timeScale().setVisibleLogicalRange({
+          from: Math.max(0, total - candleBars),
+          to: total - 1 + rightMarginBars,
+        });
+      } else {
+        const shortPad = Math.max(4, Math.round(total * 0.25));
+        chart.timeScale().setVisibleLogicalRange({
+          from: 0,
+          to: total - 1 + shortPad,
+        });
+      }
+    } finally {
+      isProgrammaticRangeRef.current = false;
     }
     window.requestAnimationFrame(() => {
       overlayRedrawRef.current?.();
@@ -497,6 +512,17 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       const totalBars = candlesRef.current.length;
       if (logicalRange && totalBars > 0) {
         const scrolledBack = logicalRange.to < totalBars - 2.5;
+        isScrolledHistoryRef.current = scrolledBack;
+        if (!isProgrammaticRangeRef.current) {
+          lockedLogicalRangeRef.current = scrolledBack
+            ? { from: logicalRange.from, to: logicalRange.to }
+            : null;
+          const desiredShift = !scrolledBack;
+          if (shiftOnNewBarRef.current !== desiredShift) {
+            shiftOnNewBarRef.current = desiredShift;
+            chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: desiredShift });
+          }
+        }
         setIsScrolledHistory((prev) => (prev === scrolledBack ? prev : scrolledBack));
         if (!isDraggingPriceAxisRef.current && !chart.priceScale('right').options().autoScale) {
           chart.priceScale('right').applyOptions({
@@ -549,13 +575,23 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           lastH = h;
           chart.resize(w, h);
           if (firstValid || refit) {
-            const curRange = chart.timeScale().getVisibleLogicalRange();
+            const curRange = lockedLogicalRangeRef.current ?? chart.timeScale().getVisibleLogicalRange();
             const totalBars = candlesRef.current.length;
-            if (!firstValid && totalBars > 20 && curRange && curRange.to < totalBars - 2.5) {
+            if (!firstValid && totalBars > 20 && isScrolledHistoryRef.current && curRange) {
+              if (shiftOnNewBarRef.current) {
+                shiftOnNewBarRef.current = false;
+                chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
+              }
               chart.priceScale('right').applyOptions({
                 autoScale: true,
                 scaleMargins: { top: 0.15, bottom: 0.15 },
               });
+              isProgrammaticRangeRef.current = true;
+              try {
+                chart.timeScale().setVisibleLogicalRange(curRange);
+              } finally {
+                isProgrammaticRangeRef.current = false;
+              }
             } else {
               fitRecentCandles();
             }
@@ -577,13 +613,23 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           lastH = h;
           chart.resize(w, h);
           if (majorResize) {
-            const curRange = chart.timeScale().getVisibleLogicalRange();
+            const curRange = lockedLogicalRangeRef.current ?? chart.timeScale().getVisibleLogicalRange();
             const totalBars = candlesRef.current.length;
-            if (!firstValid && totalBars > 20 && curRange && curRange.to < totalBars - 2.5) {
+            if (!firstValid && totalBars > 20 && isScrolledHistoryRef.current && curRange) {
+              if (shiftOnNewBarRef.current) {
+                shiftOnNewBarRef.current = false;
+                chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
+              }
               chart.priceScale('right').applyOptions({
                 autoScale: true,
                 scaleMargins: { top: 0.15, bottom: 0.15 },
               });
+              isProgrammaticRangeRef.current = true;
+              try {
+                chart.timeScale().setVisibleLogicalRange(curRange);
+              } finally {
+                isProgrammaticRangeRef.current = false;
+              }
             } else {
               fitRecentCandles();
             }
@@ -660,15 +706,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       let raw: TerminalCandle[] = [];
       let isLive = false;
 
-      const endpoints =
-        sym === 'XAUUSD'
-          ? [
-              apiUrl(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=500`),
-              apiUrl(`/api/gold?interval=${encodeURIComponent(tf === '1h' ? '60m' : tf)}&range=${tf === '1d' ? 'max' : '1mo'}&limit=500`),
-            ]
-          : [
-              apiUrl(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=500`),
-            ];
+      const endpoints = [
+        apiUrl(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=1000`),
+        ...(sym === 'XAUUSD'
+          ? [apiUrl(`/api/gold?interval=${encodeURIComponent(tf === '1h' ? '60m' : tf)}&range=${tf === '1d' ? 'max' : '1mo'}&limit=1000`)]
+          : []),
+      ];
 
       // Auto-retry endpoints up to 3 times on transient network or 5xx errors
       for (const endpoint of endpoints) {
@@ -950,6 +993,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
     const key = `${currentSymbol}:${currentTimeframe}`;
     if (lastLoadedKeyRef.current !== key) {
+      isScrolledHistoryRef.current = false;
+      lockedLogicalRangeRef.current = null;
+      shiftOnNewBarRef.current = true;
+      setIsScrolledHistory(false);
       setCandles(seed);
       if (candleSeriesRef.current && seed.length > 0) {
         candleSeriesRef.current.setData(seed);
@@ -984,18 +1031,38 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
       if (cleaned.length > 0) {
         const lastBar = cleaned[cleaned.length - 1];
+        const initBull = lastBar.close >= lastBar.open;
+        lastPriceLineBullRef.current = initBull;
         setLiveTickPrice(lastBar.close);
-        setLiveTickBull(lastBar.close >= lastBar.open);
+        setLiveTickBull(initBull);
         if (candleSeriesRef.current) {
-          candleSeriesRef.current.setData(cleaned);
-          candleSeriesRef.current.applyOptions({
-            priceLineColor: lastBar.close >= lastBar.open ? '#10B981' : '#F43F5E',
-          });
-          if (lastLoadedKeyRef.current !== key) {
-            lastLoadedKeyRef.current = key;
-            fitRecentCandles(cleaned.length);
+          const chart = chartApiRef.current;
+          const keyChanged = lastLoadedKeyRef.current !== key;
+          const preservedRange =
+            !keyChanged && isScrolledHistoryRef.current
+              ? lockedLogicalRangeRef.current ?? chart?.timeScale().getVisibleLogicalRange() ?? null
+              : null;
+
+          isProgrammaticRangeRef.current = true;
+          try {
+            candleSeriesRef.current.setData(cleaned);
+            candleSeriesRef.current.applyOptions({
+              priceLineColor: initBull ? '#10B981' : '#F43F5E',
+            });
+            if (keyChanged) {
+              lastLoadedKeyRef.current = key;
+              fitRecentCandles(cleaned.length);
+            } else if (preservedRange && chart) {
+              if (shiftOnNewBarRef.current) {
+                shiftOnNewBarRef.current = false;
+                chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
+              }
+              chart.timeScale().setVisibleLogicalRange(preservedRange);
+            }
+          } finally {
+            isProgrammaticRangeRef.current = false;
           }
-          window.requestAnimationFrame(() => axisSyncRef.current?.(lastBar.close, lastBar.close >= lastBar.open));
+          window.requestAnimationFrame(() => axisSyncRef.current?.(lastBar.close, initBull));
         }
 
         const struct = analyzeChartStructure(cleaned, currentTimeframe);
@@ -1096,8 +1163,18 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             close: nextClose,
           };
 
-      const nextArr = isNewBar ? [...prev.slice(-499), updatedBar] : [...prev.slice(0, -1), updatedBar];
+      const nextArr = isNewBar ? [...prev.slice(-999), updatedBar] : [...prev.slice(0, -1), updatedBar];
       candlesRef.current = nextArr;
+
+      const chart = chartApiRef.current;
+      const shouldPreserve = isScrolledHistoryRef.current && Boolean(chart);
+      const savedRange = shouldPreserve
+        ? lockedLogicalRangeRef.current ?? chart?.timeScale().getVisibleLogicalRange() ?? null
+        : null;
+      if (shouldPreserve && chart && shiftOnNewBarRef.current) {
+        shiftOnNewBarRef.current = false;
+        chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
+      }
 
       candleSeriesRef.current?.update({
         time: updatedBar.time,
@@ -1107,15 +1184,38 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         close: updatedBar.close,
       });
       const nextIsBull = updatedBar.close >= updatedBar.open;
-      candleSeriesRef.current?.applyOptions({
-        priceLineColor: nextIsBull ? '#10B981' : '#F43F5E',
-      });
+      if (lastPriceLineBullRef.current !== nextIsBull) {
+        lastPriceLineBullRef.current = nextIsBull;
+        candleSeriesRef.current?.applyOptions({
+          priceLineColor: nextIsBull ? '#10B981' : '#F43F5E',
+        });
+      }
+
+      if (shouldPreserve && chart && savedRange) {
+        const afterRange = chart.timeScale().getVisibleLogicalRange();
+        if (
+          !afterRange ||
+          Math.abs(afterRange.from - savedRange.from) > 0.05 ||
+          Math.abs(afterRange.to - savedRange.to) > 0.05
+        ) {
+          isProgrammaticRangeRef.current = true;
+          try {
+            chart.timeScale().setVisibleLogicalRange(savedRange);
+          } finally {
+            isProgrammaticRangeRef.current = false;
+          }
+        }
+      }
+
       setLiveTickPrice(updatedBar.close);
       setLiveTickBull(nextIsBull);
       axisSyncRef.current?.(updatedBar.close, nextIsBull);
 
       const nowMs = performance.now();
-      if (!isInteractingRef.current && (isNewBar || nowMs - lastReactSyncMs > 1200)) {
+      if (!isInteractingRef.current && !isScrolledHistoryRef.current && (isNewBar || nowMs - lastReactSyncMs > 1200)) {
+        lastReactSyncMs = nowMs;
+        setCandles(nextArr);
+      } else if (isNewBar && !isInteractingRef.current) {
         lastReactSyncMs = nowMs;
         setCandles(nextArr);
       }
