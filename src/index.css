@@ -248,17 +248,17 @@
   pointer-events: none !important;
 }
 
-/* Lock touch gestures to chart without overriding Tailwind utility positioning/sizing in Android WebView */
+/* Lock touch gestures strictly to chart canvases without blocking container pointer/mouse events */
 @layer components {
   .smc-chart-host {
-    touch-action: none !important;
     overscroll-behavior: none;
     background-color: var(--vp-canvas);
     user-select: none;
     -webkit-user-select: none;
   }
 
-  .smc-chart-host * {
+  .smc-chart-host canvas,
+  .tv-lightweight-charts canvas {
     touch-action: none !important;
   }
 }

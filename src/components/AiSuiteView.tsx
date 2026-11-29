@@ -254,6 +254,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const [pricingModalOpen, setPricingModalOpen] = useState<boolean>(false);
   const [liveTickPrice, setLiveTickPrice] = useState<number | null>(null);
   const [liveTickBull, setLiveTickBull] = useState<boolean>(true);
+  const [isScrolledHistory, setIsScrolledHistory] = useState<boolean>(false);
 
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartApiRef = useRef<IChartApi | null>(null);
@@ -262,6 +263,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const axisSyncRef = useRef<((overridePrice?: number, overrideBull?: boolean) => void) | null>(null);
   const priceLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>>([]);
   const isInteractingRef = useRef<boolean>(false);
+  const isMouseDraggingRef = useRef<boolean>(false);
+  const isDraggingPriceAxisRef = useRef<boolean>(false);
   const lastLoadedKeyRef = useRef<string>('');
   const loadAbortRef = useRef<AbortController | null>(null);
   const aiAbortRef = useRef<AbortController | null>(null);
@@ -412,6 +415,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     chartApiRef.current = chart;
     candleSeriesRef.current = candleSeries;
 
+    el.querySelectorAll('canvas').forEach((canvasEl) => {
+      canvasEl.style.touchAction = 'none';
+    });
+
     let rafId: number | null = null;
     const scheduleOverlay = () => {
       if (rafId !== null) return;
@@ -422,8 +429,42 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       });
     };
 
-    const onStartInteract = () => {
+    const updateAxisDragFlag = (clientX: number | undefined) => {
+      if (typeof clientX !== 'number') {
+        isDraggingPriceAxisRef.current = false;
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const paneW = chart.paneSize(0).width || Math.max(120, rect.width - 78);
+      isDraggingPriceAxisRef.current = clientX - rect.left >= paneW - 2;
+    };
+
+    const onStartTouch = (e: TouchEvent) => {
       isInteractingRef.current = true;
+      updateAxisDragFlag(e.touches[0]?.clientX);
+      scheduleOverlay();
+    };
+    const onStartPointer = (e: PointerEvent) => {
+      isInteractingRef.current = true;
+      updateAxisDragFlag(e.clientX);
+      scheduleOverlay();
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button === 0) {
+        isMouseDraggingRef.current = true;
+        isInteractingRef.current = true;
+        updateAxisDragFlag(e.clientX);
+      }
+    };
+    const onMouseMove = (e: MouseEvent) => {
+      if (isMouseDraggingRef.current || e.buttons > 0) {
+        scheduleOverlay();
+      }
+    };
+    const onMouseUp = () => {
+      isMouseDraggingRef.current = false;
+      isInteractingRef.current = false;
+      isDraggingPriceAxisRef.current = false;
       scheduleOverlay();
     };
     const onMoveInteract = () => {
@@ -431,19 +472,40 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     };
     const onEndInteract = () => {
       isInteractingRef.current = false;
+      isDraggingPriceAxisRef.current = false;
+      scheduleOverlay();
+    };
+    const onWheelInteract = () => {
+      isDraggingPriceAxisRef.current = false;
       scheduleOverlay();
     };
 
-    el.addEventListener('touchstart', onStartInteract, { passive: true });
+    el.addEventListener('touchstart', onStartTouch, { passive: true });
     el.addEventListener('touchmove', onMoveInteract, { passive: true });
     el.addEventListener('touchend', onEndInteract, { passive: true });
     el.addEventListener('touchcancel', onEndInteract, { passive: true });
-    el.addEventListener('pointerdown', onStartInteract, { passive: true });
+    el.addEventListener('mousedown', onMouseDown, { passive: true });
+    window.addEventListener('mousemove', onMouseMove, { passive: true });
+    window.addEventListener('mouseup', onMouseUp, { passive: true });
+    el.addEventListener('pointerdown', onStartPointer, { passive: true });
     el.addEventListener('pointerup', onEndInteract, { passive: true });
     el.addEventListener('pointercancel', onEndInteract, { passive: true });
-    el.addEventListener('wheel', onMoveInteract, { passive: true });
+    el.addEventListener('wheel', onWheelInteract, { passive: true });
 
-    chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleOverlay);
+    chart.timeScale().subscribeVisibleLogicalRangeChange((logicalRange) => {
+      scheduleOverlay();
+      const totalBars = candlesRef.current.length;
+      if (logicalRange && totalBars > 0) {
+        const scrolledBack = logicalRange.to < totalBars - 2.5;
+        setIsScrolledHistory((prev) => (prev === scrolledBack ? prev : scrolledBack));
+        if (!isDraggingPriceAxisRef.current && !chart.priceScale('right').options().autoScale) {
+          chart.priceScale('right').applyOptions({
+            autoScale: true,
+            scaleMargins: { top: 0.15, bottom: 0.15 },
+          });
+        }
+      }
+    });
     chart.subscribeCrosshairMove((param) => {
       scheduleOverlay();
       if (!param || !param.point || !param.time) {
@@ -487,7 +549,16 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           lastH = h;
           chart.resize(w, h);
           if (firstValid || refit) {
-            fitRecentCandles();
+            const curRange = chart.timeScale().getVisibleLogicalRange();
+            const totalBars = candlesRef.current.length;
+            if (!firstValid && totalBars > 20 && curRange && curRange.to < totalBars - 2.5) {
+              chart.priceScale('right').applyOptions({
+                autoScale: true,
+                scaleMargins: { top: 0.15, bottom: 0.15 },
+              });
+            } else {
+              fitRecentCandles();
+            }
           }
         }
         scheduleOverlay();
@@ -508,7 +579,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           if (majorResize) {
             const curRange = chart.timeScale().getVisibleLogicalRange();
             const totalBars = candlesRef.current.length;
-            if (!firstValid && totalBars > 20 && curRange && curRange.to < totalBars - 12) {
+            if (!firstValid && totalBars > 20 && curRange && curRange.to < totalBars - 2.5) {
               chart.priceScale('right').applyOptions({
                 autoScale: true,
                 scaleMargins: { top: 0.15, bottom: 0.15 },
@@ -523,7 +594,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     });
     ro.observe(el);
 
-    const onViewportResize = () => syncChartSize(true);
+    const onViewportResize = () => syncChartSize(false);
     window.addEventListener('resize', onViewportResize);
     window.addEventListener('orientationchange', onViewportResize);
     window.visualViewport?.addEventListener('resize', onViewportResize);
@@ -537,14 +608,17 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       window.cancelAnimationFrame(settleRaf);
       window.clearTimeout(settleT1);
       window.clearTimeout(settleT2);
-      el.removeEventListener('touchstart', onStartInteract);
+      el.removeEventListener('touchstart', onStartTouch);
       el.removeEventListener('touchmove', onMoveInteract);
       el.removeEventListener('touchend', onEndInteract);
       el.removeEventListener('touchcancel', onEndInteract);
-      el.removeEventListener('pointerdown', onStartInteract);
+      el.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      el.removeEventListener('pointerdown', onStartPointer);
       el.removeEventListener('pointerup', onEndInteract);
       el.removeEventListener('pointercancel', onEndInteract);
-      el.removeEventListener('wheel', onMoveInteract);
+      el.removeEventListener('wheel', onWheelInteract);
       window.removeEventListener('resize', onViewportResize);
       window.removeEventListener('orientationchange', onViewportResize);
       window.visualViewport?.removeEventListener('resize', onViewportResize);
@@ -1580,7 +1654,37 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
       {/* 2. Expanded AI Candlestick Chart Stage */}
       <div className="relative flex-1 min-h-[200px] w-full rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] overflow-hidden shadow-[var(--vp-card-shadow)]">
-        <div ref={chartContainerRef} className="smc-chart-host absolute inset-0 w-full h-full touch-none select-none" />
+        <div
+          ref={chartContainerRef}
+          onTouchStart={() => {
+            isInteractingRef.current = true;
+            overlayRedrawRef.current?.();
+          }}
+          onTouchMove={() => {
+            overlayRedrawRef.current?.();
+          }}
+          onTouchEnd={() => {
+            isInteractingRef.current = false;
+            overlayRedrawRef.current?.();
+          }}
+          onMouseDown={(e) => {
+            if (e.button === 0) {
+              isMouseDraggingRef.current = true;
+              isInteractingRef.current = true;
+            }
+          }}
+          onMouseMove={() => {
+            if (isMouseDraggingRef.current) {
+              overlayRedrawRef.current?.();
+            }
+          }}
+          onMouseUp={() => {
+            isMouseDraggingRef.current = false;
+            isInteractingRef.current = false;
+            overlayRedrawRef.current?.();
+          }}
+          className="smc-chart-host absolute inset-0 w-full h-full select-none"
+        />
 
         <ChartCanvasOverlay
           redrawRef={overlayRedrawRef}
@@ -1669,6 +1773,18 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             Live
           </button>
         </div>
+
+        {/* Floating Bottom-Right 'Reset / Live →' Pill When Scrolled Into History */}
+        {isScrolledHistory && (
+          <button
+            type="button"
+            onClick={() => fitRecentCandles()}
+            aria-label="Reset zoom and jump to live candle"
+            className="vp-pill-btn absolute bottom-8 right-[86px] z-20 inline-flex items-center gap-1 rounded-full border border-[#F59E0B]/80 bg-[var(--vp-surface)]/95 px-2.5 py-1 text-[10px] font-extrabold text-[var(--vp-text)] shadow-lg backdrop-blur-md hover:bg-[#F59E0B] hover:text-[#060911] cursor-pointer whitespace-nowrap"
+          >
+            <span>Reset / Live →</span>
+          </button>
+        )}
 
         {/* AI Auto-Draw Engine & Chart Layers Popover */}
         {layersOpen && (

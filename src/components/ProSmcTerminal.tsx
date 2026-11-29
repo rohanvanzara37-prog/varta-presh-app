@@ -672,6 +672,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const [nowShieldMs, setNowShieldMs] = useState<number>(() => Date.now());
   const [omye, setOmye] = useState<OmyeEngineState | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [isScrolledHistory, setIsScrolledHistory] = useState(false);
   const [dragPreview, setDragPreview] = useState<{ positionId: string; kind: 'tp' | 'sl'; price: number } | null>(null);
   const splitChartWrapRef = useRef<HTMLDivElement | null>(null);
   const splitChartApiRef = useRef<IChartApi | null>(null);
@@ -716,6 +717,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const countdownSyncRef = useRef<(() => void) | null>(null);
   const tradeOverlaySyncRef = useRef<(() => void) | null>(null);
   const isTouchPanningRef = useRef<boolean>(false);
+  const isMouseDraggingRef = useRef<boolean>(false);
+  const isDraggingPriceAxisRef = useRef<boolean>(false);
   const touchPanCooldownUntilRef = useRef<number>(0);
   const spikeCatalystsMapRef = useRef<Map<number, string>>(new Map());
 
@@ -943,6 +946,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       },
     });
 
+    el.querySelectorAll('canvas').forEach((canvasEl) => {
+      canvasEl.style.touchAction = 'none';
+    });
+
     // Native TradingView-synchronized candlesticks + crisp borders/wicks & real-time priceLine
     // Note: lastValueVisible is false because PriceAxisCountdownTag renders the unified solid Live Price + Timer pill synchronously without Y-axis text collision
     const candleSeries = chart.addSeries(CandlestickSeries, {
@@ -1043,9 +1050,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
     scheduleOverlayRafRef.current = scheduleOverlayTick;
 
-    // Passive native listeners keep canvas overlays & countdown locked 1:1 during vertical/price-axis touch drag without React re-renders
-    const handleTouchStart = () => {
+    const updateAxisDragFlag = (clientX: number | undefined) => {
+      if (typeof clientX !== 'number') {
+        isDraggingPriceAxisRef.current = false;
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const paneW = chart.paneSize(0).width || Math.max(120, rect.width - 74);
+      isDraggingPriceAxisRef.current = clientX - rect.left >= paneW - 2;
+    };
+
+    // Passive native listeners keep canvas overlays & countdown locked 1:1 during pan/zoom without React re-renders
+    const handleTouchStart = (e: TouchEvent) => {
       isTouchPanningRef.current = true;
+      updateAxisDragFlag(e.touches[0]?.clientX);
       scheduleOverlayTick();
     };
     const handleTouchMove = () => {
@@ -1053,7 +1071,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
     const handleTouchEnd = () => {
       isTouchPanningRef.current = false;
+      isDraggingPriceAxisRef.current = false;
       touchPanCooldownUntilRef.current = performance.now() + 90;
+      scheduleOverlayTick();
+    };
+    const handleMouseDown = (e: MouseEvent) => {
+      if (e.button === 0) {
+        isMouseDraggingRef.current = true;
+        updateAxisDragFlag(e.clientX);
+      }
+    };
+    const handleMouseMove = (e: MouseEvent) => {
+      if (isMouseDraggingRef.current || e.buttons > 0) {
+        scheduleOverlayTick();
+      }
+    };
+    const handleMouseUp = () => {
+      isMouseDraggingRef.current = false;
+      isDraggingPriceAxisRef.current = false;
       scheduleOverlayTick();
     };
     const handlePointerMove = (e: PointerEvent) => {
@@ -1062,6 +1097,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
     };
     const handleWheel = () => {
+      isDraggingPriceAxisRef.current = false;
       scheduleOverlayTick();
     };
 
@@ -1069,11 +1105,25 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     el.addEventListener('touchmove', handleTouchMove, { passive: true });
     el.addEventListener('touchend', handleTouchEnd, { passive: true });
     el.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+    el.addEventListener('mousedown', handleMouseDown, { passive: true });
+    window.addEventListener('mousemove', handleMouseMove, { passive: true });
+    window.addEventListener('mouseup', handleMouseUp, { passive: true });
     el.addEventListener('pointermove', handlePointerMove, { passive: true });
     el.addEventListener('wheel', handleWheel, { passive: true });
 
     chart.timeScale().subscribeVisibleLogicalRangeChange((logicalRange) => {
       scheduleOverlayTick();
+      const totalBars = latestCandlesRef.current.length;
+      if (logicalRange && totalBars > 0) {
+        const scrolledBack = logicalRange.to < totalBars - 2.5;
+        setIsScrolledHistory((prev) => (prev === scrolledBack ? prev : scrolledBack));
+        if (!isDraggingPriceAxisRef.current && !chart.priceScale('right').options().autoScale) {
+          chart.priceScale('right').applyOptions({
+            autoScale: true,
+            scaleMargins: { top: 0.15, bottom: 0.15 },
+          });
+        }
+      }
       if (
         logicalRange &&
         logicalRange.from < 40 &&
@@ -1169,7 +1219,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             scaleMargins: { top: 0.15, bottom: 0.15 },
           });
           const curRange = chart.timeScale().getVisibleLogicalRange();
-          if (!prevZero && curRange && curRange.to < candles.length - 12) {
+          if (!prevZero && curRange && curRange.to < candles.length - 2.5) {
             const rightIdx = Math.min(candles.length - 1, Math.max(12, curRange.to));
             chart.timeScale().setVisibleLogicalRange({
               from: Math.max(0, rightIdx - candleBars),
@@ -1234,6 +1284,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       el.removeEventListener('touchmove', handleTouchMove);
       el.removeEventListener('touchend', handleTouchEnd);
       el.removeEventListener('touchcancel', handleTouchEnd);
+      el.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
       el.removeEventListener('pointermove', handlePointerMove);
       el.removeEventListener('wheel', handleWheel);
       window.removeEventListener('resize', syncRetinaSize);
@@ -1307,8 +1360,29 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       autoSize: false,
       layout: { ...themeOpts.layout, fontSize: 9.5, attributionLogo: false },
       grid: themeOpts.grid,
-      timeScale: { ...themeOpts.timeScale, timeVisible: true, rightOffset: 4, barSpacing: 5 },
-      rightPriceScale: { ...themeOpts.rightPriceScale, minimumWidth: 68 },
+      handleScroll: {
+        horzTouchDrag: true,
+        vertTouchDrag: true,
+        mouseWheel: true,
+        pressedMouseMove: true,
+      },
+      handleScale: {
+        mouseWheel: true,
+        pinch: true,
+        axisPressedMouseMove: { time: true, price: true },
+        axisDoubleClickReset: { time: true, price: true },
+      },
+      kineticScroll: { touch: true, mouse: true },
+      timeScale: { ...themeOpts.timeScale, timeVisible: true, rightOffset: 6, barSpacing: 5 },
+      rightPriceScale: {
+        ...themeOpts.rightPriceScale,
+        autoScale: true,
+        scaleMargins: { top: 0.15, bottom: 0.15 },
+        minimumWidth: 68,
+      },
+    });
+    el.querySelectorAll('canvas').forEach((canvasEl) => {
+      canvasEl.style.touchAction = 'none';
     });
     const sSeries = sc.addSeries(CandlestickSeries, {
       ...getCandleStyleOptions(themeMode),
@@ -1560,8 +1634,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
 
     const handleViewportChange = () => {
-      window.setTimeout(() => syncChartAfterViewportChange(true), 50);
-      window.setTimeout(() => syncChartAfterViewportChange(true), 200);
+      window.setTimeout(() => syncChartAfterViewportChange(false), 50);
+      window.setTimeout(() => syncChartAfterViewportChange(false), 200);
     };
 
     window.addEventListener('keydown', handleKeyDown);
@@ -3547,7 +3621,35 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             onDoubleClick={(e) => handleChartDoubleClick(e.clientY)}
             className="relative flex-1 min-w-0 min-h-[220px] sm:min-h-[280px] overflow-hidden bg-[var(--vp-canvas)]"
           >
-            <div ref={chartWrapRef} className="smc-chart-host absolute inset-0 w-full h-full z-[1] bg-[var(--vp-canvas)] touch-none" />
+            <div
+              ref={chartWrapRef}
+              onTouchStart={() => {
+                isTouchPanningRef.current = true;
+                scheduleOverlayRafRef.current?.();
+              }}
+              onTouchMove={() => {
+                scheduleOverlayRafRef.current?.();
+              }}
+              onTouchEnd={() => {
+                isTouchPanningRef.current = false;
+                scheduleOverlayRafRef.current?.();
+              }}
+              onMouseDown={(e) => {
+                if (e.button === 0) {
+                  isMouseDraggingRef.current = true;
+                }
+              }}
+              onMouseMove={() => {
+                if (isMouseDraggingRef.current) {
+                  scheduleOverlayRafRef.current?.();
+                }
+              }}
+              onMouseUp={() => {
+                isMouseDraggingRef.current = false;
+                scheduleOverlayRafRef.current?.();
+              }}
+              className="smc-chart-host absolute inset-0 w-full h-full z-[1] bg-[var(--vp-canvas)]"
+            />
 
             {/* Interactive Drawing Suite Tap Layer */}
             {activeDrawTool !== 'none' && (
@@ -4160,6 +4262,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 Live
               </button>
             </div>
+
+            {/* Floating Bottom-Right 'Reset / Live →' Pill When Scrolled Into History */}
+            {isScrolledHistory && (
+              <button
+                type="button"
+                onClick={handleJumpLive}
+                aria-label="Reset zoom and jump to live candle"
+                className="vp-pill-btn absolute bottom-8 right-[82px] z-[27] inline-flex items-center gap-1 rounded-full border border-[#F59E0B]/80 bg-[var(--vp-surface)]/95 px-2.5 py-1 text-[10px] font-extrabold text-[var(--vp-text)] shadow-lg backdrop-blur-md hover:bg-[#F59E0B] hover:text-[#060911] cursor-pointer whitespace-nowrap"
+              >
+                <span>Reset / Live →</span>
+              </button>
+            )}
 
             {loadError && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[var(--vp-canvas)]/95 p-4 text-center text-xs text-[var(--vp-muted)] z-30">

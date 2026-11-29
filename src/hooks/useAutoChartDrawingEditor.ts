@@ -289,6 +289,7 @@ export function useAutoChartDrawingEditor({
 
     let dragSession: DragSession | null = null;
     let pendingTap: PendingTap | null = null;
+    const activePointerIds = new Set<number>();
 
     const coordToPriceRounded = (localY: number): number | null => {
       const series = candleSeriesRef.current;
@@ -366,7 +367,27 @@ export function useAutoChartDrawingEditor({
       chartApiRef.current?.applyOptions(RESTORE_SCROLL_OPTIONS);
     };
 
+    const cancelActiveDrag = () => {
+      if (dragSession?.activeDragging) {
+        unlockChartPan();
+      }
+      dragSession = null;
+      pendingTap = null;
+    };
+
+    const onTouchStartMultiGuard = (e: TouchEvent) => {
+      if (e.touches.length >= 2) {
+        cancelActiveDrag();
+      }
+    };
+
     const onPointerDown = (e: PointerEvent) => {
+      activePointerIds.add(e.pointerId);
+      if (activePointerIds.size > 1 || !e.isPrimary) {
+        cancelActiveDrag();
+        return;
+      }
+
       const st = latestRef.current;
       if (st.disabled || !st.autoDrawConfig.enabled || st.autoDrawings.length === 0) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -404,8 +425,9 @@ export function useAutoChartDrawingEditor({
       const startPrice = coordToPriceRounded(localY);
       const startTime = coordToTimeSnapped(localX);
 
-      // Selecting an unselected item's body waits for tap completion so chart swipe/pan is never hijacked
-      if (hit.handleId === 'body' && hit.item.id !== st.selectedId) {
+      // Only allow dragging explicit anchor handles (a1/a2/a3) on an already-selected drawing;
+      // body touches always allow chart horizontal panning to proceed unhindered.
+      if (hit.handleId === 'body' || hit.item.id !== st.selectedId) {
         pendingTap = {
           pointerId: e.pointerId,
           itemId: hit.item.id,
@@ -415,8 +437,6 @@ export function useAutoChartDrawingEditor({
         return;
       }
 
-      // Already-selected item OR anchor handle: select immediately and prepare drag if unlocked
-      setSelectedId(hit.item.id);
       if (hit.item.locked || startPrice === null || startTime === null) {
         return;
       }
@@ -430,16 +450,16 @@ export function useAutoChartDrawingEditor({
         startPrice,
         startTime,
         origPriceDelta: st.currentOverrides[hit.item.id]?.priceDelta ?? 0,
-        activeDragging: hit.handleId !== 'body',
+        activeDragging: false,
       };
-
-      if (dragSession.activeDragging) {
-        lockChartPan();
-        e.stopPropagation();
-      }
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (activePointerIds.size > 1) {
+        cancelActiveDrag();
+        return;
+      }
+
       if (pendingTap && e.pointerId === pendingTap.pointerId) {
         if (Math.hypot(e.clientX - pendingTap.startX, e.clientY - pendingTap.startY) > 9) {
           pendingTap = null;
@@ -450,7 +470,7 @@ export function useAutoChartDrawingEditor({
 
       const dist = Math.hypot(e.clientX - dragSession.startClientX, e.clientY - dragSession.startClientY);
       if (!dragSession.activeDragging) {
-        if (dist < 4) return;
+        if (dist < 6) return;
         dragSession.activeDragging = true;
         lockChartPan();
       }
@@ -487,7 +507,6 @@ export function useAutoChartDrawingEditor({
       } else if (handleId === 'a3') {
         st.updateItemOverride(item.id, { p3: nextPrice });
       } else {
-        // Dragging full body of selected drawing
         const dp = nextPrice - startPrice;
         const dt = Number(nextTime) - Number(startTime);
         if (item.kind === 'sr' || item.kind === 'liquidity_line') {
@@ -525,6 +544,7 @@ export function useAutoChartDrawingEditor({
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      activePointerIds.delete(e.pointerId);
       if (pendingTap && e.pointerId === pendingTap.pointerId) {
         if (Math.hypot(e.clientX - pendingTap.startX, e.clientY - pendingTap.startY) <= 9) {
           setSelectedId(pendingTap.itemId);
@@ -540,17 +560,27 @@ export function useAutoChartDrawingEditor({
       }
     };
 
+    const onWindowBlur = () => {
+      activePointerIds.clear();
+      cancelActiveDrag();
+    };
+
+    el.addEventListener('touchstart', onTouchStartMultiGuard, { passive: true });
     el.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('blur', onWindowBlur);
 
     return () => {
+      activePointerIds.clear();
       if (dragSession?.activeDragging) unlockChartPan();
+      el.removeEventListener('touchstart', onTouchStartMultiGuard);
       el.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('blur', onWindowBlur);
     };
   }, [containerRef, chartApiRef, candleSeriesRef, candlesRef]);
 
