@@ -2252,7 +2252,7 @@ async function startServer() {
                       : 72.5;
           const ivSec = INTERVAL_SECONDS[rawIv] ?? 900;
           const nowBucket = Math.floor(Math.floor(Date.now() / 1000) / ivSec) * ivSec;
-          const totalSynth = 120;
+          const totalSynth = 360;
           let prevClose = anchor * 0.996;
           for (let i = totalSynth - 1; i >= 0; i -= 1) {
             const t = nowBucket - i * ivSec;

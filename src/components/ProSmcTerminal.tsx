@@ -231,6 +231,7 @@ function getChartThemeOptions(themeMode: ThemeMode, showGrid = true) {
     rightPriceScale: {
       borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
       minimumWidth: 74,
+      scaleMargins: { top: 0.15, bottom: 0.15 },
     },
   };
 }
@@ -921,7 +922,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         ...initialChartTheme.timeScale,
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 5,
+        rightOffset: 10,
         barSpacing: 9,
         minBarSpacing: 0.35,
         maxBarSpacing: 72,
@@ -938,7 +939,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         entireTextOnly: true,
         alignLabels: true,
         minimumWidth: 74,
-        scaleMargins: { top: 0.14, bottom: 0.14 },
+        scaleMargins: { top: 0.15, bottom: 0.15 },
       },
     });
 
@@ -1156,31 +1157,34 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         const majorResize = prevZero || Math.abs(w - prevW) > 36;
         if (majorResize && latestCandlesRef.current.length > 0) {
           const candles = latestCandlesRef.current;
-          const scaleW = chart.priceScale('right').width() || 68;
+          const scaleW = chart.priceScale('right').width() || 74;
           const plotW = Math.max(180, w - scaleW);
           const idealBarPx = w >= 768 ? 10.5 : 8.5;
-          const targetBars = Math.max(22, Math.min(candles.length, 105, Math.round(plotW / idealBarPx)));
-          const rightPad = Math.min(5, Math.max(2.2, targetBars * 0.075));
+          const totalSlotBars = Math.max(25, Math.min(candles.length + 25, 110, Math.round(plotW / idealBarPx)));
+          const rightMarginBars = Math.max(6, Math.round(totalSlotBars * 0.2));
+          const candleBars = Math.max(18, Math.min(candles.length, totalSlotBars - rightMarginBars));
+          chart.timeScale().applyOptions({ rightOffset: rightMarginBars });
           chart.priceScale('right').applyOptions({
             autoScale: true,
-            scaleMargins: { top: 0.14, bottom: 0.14 },
+            scaleMargins: { top: 0.15, bottom: 0.15 },
           });
           const curRange = chart.timeScale().getVisibleLogicalRange();
           if (!prevZero && curRange && curRange.to < candles.length - 12) {
             const rightIdx = Math.min(candles.length - 1, Math.max(12, curRange.to));
             chart.timeScale().setVisibleLogicalRange({
-              from: Math.max(0, rightIdx - targetBars),
+              from: Math.max(0, rightIdx - candleBars),
               to: rightIdx,
             });
-          } else if (candles.length > targetBars) {
+          } else if (candles.length > candleBars) {
             chart.timeScale().setVisibleLogicalRange({
-              from: Math.max(0, candles.length - targetBars),
-              to: candles.length - 1 + rightPad,
+              from: Math.max(0, candles.length - candleBars),
+              to: candles.length - 1 + rightMarginBars,
             });
           } else {
+            const shortPad = Math.max(4, Math.round(candles.length * 0.25));
             chart.timeScale().setVisibleLogicalRange({
               from: 0,
-              to: candles.length - 1 + Math.min(4, Math.max(1.5, candles.length * 0.08)),
+              to: candles.length - 1 + shortPad,
             });
           }
         }
@@ -1362,15 +1366,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (!chart || candles.length === 0) return;
 
     const containerW = chartWrapRef.current?.clientWidth || chart.paneSize(0).width || 360;
-    const scaleW = chart.priceScale('right').width() || 68;
+    const scaleW = chart.priceScale('right').width() || 74;
     const plotW = Math.max(180, containerW - scaleW);
     const idealBarPx = containerW >= 768 ? 10.5 : 8.5;
-    const targetVisibleBars = Math.max(22, Math.min(candles.length, 105, Math.round(plotW / idealBarPx)));
-    const rightPadBars = Math.min(5, Math.max(2.2, targetVisibleBars * 0.075));
+    const totalSlotBars = Math.max(25, Math.min(candles.length + 25, 110, Math.round(plotW / idealBarPx)));
+    const rightMarginBars = Math.max(6, Math.round(totalSlotBars * 0.2));
+    const candleBars = Math.max(18, Math.min(candles.length, totalSlotBars - rightMarginBars));
 
+    chart.timeScale().applyOptions({ rightOffset: rightMarginBars });
     chart.priceScale('right').applyOptions({
       autoScale: true,
-      scaleMargins: { top: 0.14, bottom: 0.14 },
+      scaleMargins: { top: 0.15, bottom: 0.15 },
     });
 
     if (preserveHistoryIfScrolled) {
@@ -1378,7 +1384,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       if (currentRange && currentRange.to < candles.length - 12) {
         const rightIdx = Math.min(candles.length - 1, Math.max(12, currentRange.to));
         chart.timeScale().setVisibleLogicalRange({
-          from: Math.max(0, rightIdx - targetVisibleBars),
+          from: Math.max(0, rightIdx - candleBars),
           to: rightIdx,
         });
         scheduleOverlayRafRef.current?.();
@@ -1386,15 +1392,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
     }
 
-    if (candles.length > targetVisibleBars) {
+    if (candles.length > candleBars) {
       chart.timeScale().setVisibleLogicalRange({
-        from: Math.max(0, candles.length - targetVisibleBars),
-        to: candles.length - 1 + rightPadBars,
+        from: Math.max(0, candles.length - candleBars),
+        to: candles.length - 1 + rightMarginBars,
       });
     } else {
+      const shortPad = Math.max(4, Math.round(candles.length * 0.25));
       chart.timeScale().setVisibleLogicalRange({
         from: 0,
-        to: candles.length - 1 + Math.min(4, Math.max(1.5, candles.length * 0.08)),
+        to: candles.length - 1 + shortPad,
       });
     }
     scheduleOverlayRafRef.current?.();
@@ -1403,14 +1410,23 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const handleZoomIn = useCallback(() => {
     const chart = chartApiRef.current;
     if (!chart) return;
+    const candles = latestCandlesRef.current;
     const ts = chart.timeScale();
     const range = ts.getVisibleLogicalRange();
     if (!range) return;
     const span = range.to - range.from;
-    const nextSpan = Math.max(4, span * 0.72);
+    const nextSpan = Math.max(6, span * 0.72);
+    const nearLive = candles.length > 0 && range.to >= candles.length - 2;
+    const nextRightOffset = Math.max(4, Math.round(nextSpan * 0.2));
+    const nextTo = nearLive ? candles.length - 1 + nextRightOffset : range.to;
+    ts.applyOptions({ rightOffset: nextRightOffset });
+    chart.priceScale('right').applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.15, bottom: 0.15 },
+    });
     ts.setVisibleLogicalRange({
-      from: Math.max(0, range.to - nextSpan),
-      to: range.to,
+      from: Math.max(0, nextTo - nextSpan),
+      to: nextTo,
     });
     scheduleOverlayRafRef.current?.();
   }, []);
@@ -1423,10 +1439,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (!range) return;
     const candles = latestCandlesRef.current;
     const span = range.to - range.from;
-    const maxSpan = Math.max(candles.length + 5, 240);
+    const maxSpan = Math.max(candles.length + 20, 320);
     const nextSpan = Math.min(maxSpan, span * 1.45);
-    const nextTo = range.to;
+    const nearLive = candles.length > 0 && range.to >= candles.length - 2;
+    const nextRightOffset = Math.max(6, Math.round(nextSpan * 0.2));
+    const nextTo = nearLive ? candles.length - 1 + nextRightOffset : range.to;
     const nextFrom = Math.max(0, nextTo - nextSpan);
+    ts.applyOptions({ rightOffset: nextRightOffset });
+    chart.priceScale('right').applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.15, bottom: 0.15 },
+    });
     ts.setVisibleLogicalRange({
       from: nextFrom,
       to: nextTo,
@@ -1491,7 +1514,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         chart.resize(targetW, targetH);
         chart.priceScale('right').applyOptions({
           autoScale: true,
-          scaleMargins: { top: 0.14, bottom: 0.14 },
+          scaleMargins: { top: 0.15, bottom: 0.15 },
         });
         if (refitCandles) {
           fitCandlesToViewport(false);
@@ -3192,16 +3215,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       </button>
                     </div>
                   )}
-                  <button
-                    type="button"
-                    onClick={handleZoomReset}
-                    aria-label="Auto Fit Chart"
-                    title="Auto Fit Chart"
-                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-2 text-[10.5px] font-bold text-[var(--vp-accent-text)] hover:border-[#F59E0B] cursor-pointer shrink-0 whitespace-nowrap"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    <span className="hidden xs:inline">Fit</span>
-                  </button>
                   <button
                     ref={isFullScreen ? layersBtnRef : undefined}
                     type="button"

@@ -95,7 +95,7 @@ function buildDeterministicCandles(sym: SmcSymbol, timeframe: SmcTimeframe): Ter
   const out: TerminalCandle[] = [];
   let curr = base * 0.996;
   const seedOffset = sym.charCodeAt(0) * 0.37;
-  for (let i = 180; i >= 0; i--) {
+  for (let i = 360; i >= 0; i--) {
     const t = (nowSec - i * tfSec) as UTCTimestamp;
     const wave = Math.sin(i * 0.14 + seedOffset) * base * 0.0014 + Math.cos(i * 0.05) * base * 0.0009;
     const trendStep = base * 0.000025;
@@ -279,21 +279,28 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     if (!chart || total <= 0) return;
 
     const width = container?.clientWidth || chart.paneSize(0).width || 340;
-    const plotW = Math.max(180, width - 68);
-    const targetBars = Math.max(28, Math.min(total, Math.round(plotW / 9)));
+    const plotW = Math.max(180, width - 78);
+    const totalSlotBars = Math.max(25, Math.min(total + 25, 110, Math.round(plotW / 9)));
+    const rightMarginBars = Math.max(6, Math.round(totalSlotBars * 0.2));
+    const candleBars = Math.max(18, Math.min(total, totalSlotBars - rightMarginBars));
 
+    chart.timeScale().applyOptions({ rightOffset: rightMarginBars });
     chart.priceScale('right').applyOptions({
       autoScale: true,
-      scaleMargins: { top: 0.14, bottom: 0.14 },
+      scaleMargins: { top: 0.15, bottom: 0.15 },
     });
 
-    if (total > targetBars) {
+    if (total > candleBars) {
       chart.timeScale().setVisibleLogicalRange({
-        from: Math.max(0, total - targetBars),
-        to: total - 1 + 4,
+        from: Math.max(0, total - candleBars),
+        to: total - 1 + rightMarginBars,
       });
     } else {
-      chart.timeScale().fitContent();
+      const shortPad = Math.max(4, Math.round(total * 0.25));
+      chart.timeScale().setVisibleLogicalRange({
+        from: 0,
+        to: total - 1 + shortPad,
+      });
     }
     window.requestAnimationFrame(() => {
       overlayRedrawRef.current?.();
@@ -369,7 +376,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 5,
+        rightOffset: 10,
         barSpacing: 9,
         minBarSpacing: 0.35,
         maxBarSpacing: 72,
@@ -385,7 +392,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         entireTextOnly: true,
         alignLabels: true,
         minimumWidth: 78,
-        scaleMargins: { top: 0.14, bottom: 0.14 },
+        scaleMargins: { top: 0.15, bottom: 0.15 },
       },
     });
 
@@ -498,7 +505,18 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           lastW = w;
           lastH = h;
           chart.resize(w, h);
-          if (majorResize) fitRecentCandles();
+          if (majorResize) {
+            const curRange = chart.timeScale().getVisibleLogicalRange();
+            const totalBars = candlesRef.current.length;
+            if (!firstValid && totalBars > 20 && curRange && curRange.to < totalBars - 12) {
+              chart.priceScale('right').applyOptions({
+                autoScale: true,
+                scaleMargins: { top: 0.15, bottom: 0.15 },
+              });
+            } else {
+              fitRecentCandles();
+            }
+          }
         }
         scheduleOverlay();
       }
@@ -549,7 +567,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         horzLines: { color: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(148, 163, 184, 0.15)' },
       },
       timeScale: { borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0' },
-      rightPriceScale: { borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0' },
+      rightPriceScale: {
+        borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
+        minimumWidth: 78,
+        scaleMargins: { top: 0.15, bottom: 0.15 },
+      },
     });
     overlayRedrawRef.current?.();
   }, [isDark]);
@@ -567,11 +589,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       const endpoints =
         sym === 'XAUUSD'
           ? [
-              apiUrl(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=200`),
-              apiUrl(`/api/gold?interval=${encodeURIComponent(tf === '1h' ? '60m' : tf)}&range=${tf === '1d' ? 'max' : '1mo'}&limit=200`),
+              apiUrl(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=500`),
+              apiUrl(`/api/gold?interval=${encodeURIComponent(tf === '1h' ? '60m' : tf)}&range=${tf === '1d' ? 'max' : '1mo'}&limit=500`),
             ]
           : [
-              apiUrl(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=200`),
+              apiUrl(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=500`),
             ];
 
       // Auto-retry endpoints up to 3 times on transient network or 5xx errors
@@ -618,8 +640,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
       if (raw.length === 0 && (sym === 'BTCUSDT' || sym === 'ETHUSDT') && !signal?.aborted) {
         const binanceUrls = [
-          `https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${tf}&limit=200`,
-          `https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${tf}&limit=200`,
+          `https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${tf}&limit=500`,
+          `https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${tf}&limit=500`,
         ];
         for (const url of binanceUrls) {
           if (signal?.aborted) break;
@@ -1000,7 +1022,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             close: nextClose,
           };
 
-      const nextArr = isNewBar ? [...prev.slice(-199), updatedBar] : [...prev.slice(0, -1), updatedBar];
+      const nextArr = isNewBar ? [...prev.slice(-499), updatedBar] : [...prev.slice(0, -1), updatedBar];
       candlesRef.current = nextArr;
 
       candleSeriesRef.current?.update({
@@ -1634,10 +1656,18 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           />
         )}
 
-        {/* Bottom-Left Candle Close Countdown Pill Positioned Clearly Above Time Axis */}
-        <div className="pointer-events-none absolute bottom-8 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-bold text-[var(--vp-text)] shadow-sm">
+        {/* Bottom-Left Candle Close Countdown & Live Snap Pill Positioned Clearly Above Time Axis */}
+        <div className="absolute bottom-8 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-bold text-[var(--vp-text)] shadow-sm">
           <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B] animate-pulse" />
           <span>Close {formatMmSs(countdownSec)}</span>
+          <button
+            type="button"
+            onClick={() => fitRecentCandles()}
+            aria-label="Snap to live candle"
+            className="ml-1 rounded bg-[var(--vp-elevated)] border border-[var(--vp-border)] px-1.5 py-0.2 text-[9px] font-extrabold text-[var(--vp-accent-text)] hover:border-[#F59E0B] cursor-pointer"
+          >
+            Live
+          </button>
         </div>
 
         {/* AI Auto-Draw Engine & Chart Layers Popover */}
