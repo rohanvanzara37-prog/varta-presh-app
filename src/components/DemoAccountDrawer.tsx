@@ -1109,10 +1109,13 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
           </section>
         </div>
 
-        {/* Pro Version Footer */}
-        <footer className="shrink-0 border-t border-[var(--vp-border)] bg-[var(--vp-surface)] px-3.5 py-2 text-center">
+        {/* Pro Version & Compliance Footer */}
+        <footer className="shrink-0 border-t border-[var(--vp-border)] bg-[var(--vp-surface)] px-3.5 py-2 text-center space-y-0.5">
           <p className="text-[10px] font-semibold tracking-tight text-[var(--vp-muted)]">
             TREDAURA Pro v1.0 • AI Market Analytics &amp; Paper Trading Simulator
+          </p>
+          <p className="text-[9.5px] leading-tight text-[var(--vp-muted)]">
+            Simulated Demo Environment — For educational &amp; chart analysis purposes only. Not financial advice.
           </p>
         </footer>
       </aside>

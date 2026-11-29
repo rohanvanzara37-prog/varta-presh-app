@@ -10,7 +10,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
-import { Layers, RefreshCw, Sparkles, Volume2, Zap } from 'lucide-react';
+import { Check, Crown, Layers, Lock, RefreshCw, Sparkles, Volume2, X, Zap } from 'lucide-react';
 import type { AppTab, ThemeMode } from '../types/news';
 import type { ExecuteOrderOptions, SmcSymbol, SmcTimeframe } from './ProSmcTerminal';
 import { DEMO_SYMBOL_SPECS, type DemoAccountMetrics, type DemoPosition } from '../utils/demoAccount';
@@ -148,6 +148,58 @@ interface DeepAiAnalysisResult {
 
 type AiConnectionStatus = 'idle' | 'analyzing' | 'retrying' | 'connected' | 'error';
 
+const AI_PLAN_STORAGE_KEY = 'tredaura_ai_plan_v1';
+const FREE_DAILY_AI_SCANS = 3;
+
+interface AiPlanStorageState {
+  isPro: boolean;
+  dateKey: string;
+  scansUsedToday: number;
+  limitLocked: boolean;
+}
+
+function getTodayLocalDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function loadAiPlanState(): AiPlanStorageState {
+  const today = getTodayLocalDateKey();
+  try {
+    const raw = localStorage.getItem(AI_PLAN_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AiPlanStorageState>;
+      const isPro = Boolean(parsed.isPro);
+      if (parsed.dateKey === today) {
+        const used = typeof parsed.scansUsedToday === 'number' && Number.isFinite(parsed.scansUsedToday)
+          ? Math.max(1, Math.min(FREE_DAILY_AI_SCANS, Math.floor(parsed.scansUsedToday)))
+          : 1;
+        return {
+          isPro,
+          dateKey: today,
+          scansUsedToday: used,
+          limitLocked: !isPro && Boolean(parsed.limitLocked),
+        };
+      }
+      return { isPro, dateKey: today, scansUsedToday: 1, limitLocked: false };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { isPro: false, dateKey: today, scansUsedToday: 1, limitLocked: false };
+}
+
+function saveAiPlanState(state: AiPlanStorageState): void {
+  try {
+    localStorage.setItem(AI_PLAN_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -198,11 +250,16 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   } | null>(null);
   const [showAiGhost, setShowAiGhost] = useState<boolean>(true);
   const [layersOpen, setLayersOpen] = useState<boolean>(false);
+  const [aiPlan, setAiPlan] = useState<AiPlanStorageState>(() => loadAiPlanState());
+  const [pricingModalOpen, setPricingModalOpen] = useState<boolean>(false);
+  const [liveTickPrice, setLiveTickPrice] = useState<number | null>(null);
+  const [liveTickBull, setLiveTickBull] = useState<boolean>(true);
 
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartApiRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick', Time> | null>(null);
   const overlayRedrawRef = useRef<(() => void) | null>(null);
+  const axisSyncRef = useRef<((overridePrice?: number, overrideBull?: boolean) => void) | null>(null);
   const priceLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>>([]);
   const isInteractingRef = useRef<boolean>(false);
   const lastLoadedKeyRef = useRef<string>('');
@@ -222,23 +279,26 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     if (!chart || total <= 0) return;
 
     const width = container?.clientWidth || chart.paneSize(0).width || 340;
-    const plotW = Math.max(180, width - 64);
-    const targetBars = Math.max(36, Math.min(total, 85, Math.round(plotW / 7.5)));
+    const plotW = Math.max(180, width - 68);
+    const targetBars = Math.max(28, Math.min(total, Math.round(plotW / 9)));
 
     chart.priceScale('right').applyOptions({
       autoScale: true,
-      scaleMargins: { top: 0.14, bottom: 0.16 },
+      scaleMargins: { top: 0.14, bottom: 0.14 },
     });
 
     if (total > targetBars) {
       chart.timeScale().setVisibleLogicalRange({
         from: Math.max(0, total - targetBars),
-        to: total - 1 + 4.5,
+        to: total - 1 + 4,
       });
     } else {
       chart.timeScale().fitContent();
     }
-    window.requestAnimationFrame(() => overlayRedrawRef.current?.());
+    window.requestAnimationFrame(() => {
+      overlayRedrawRef.current?.();
+      axisSyncRef.current?.();
+    });
   }, []);
 
   useEffect(() => {
@@ -309,11 +369,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 6,
-        barSpacing: 7.5,
-        minBarSpacing: 2,
-        maxBarSpacing: 20,
-        lockVisibleTimeRangeOnResize: true,
+        rightOffset: 5,
+        barSpacing: 9,
+        minBarSpacing: 0.35,
+        maxBarSpacing: 72,
+        fixLeftEdge: true,
+        fixRightEdge: false,
+        lockVisibleTimeRangeOnResize: false,
         shiftVisibleRangeOnNewBar: true,
       },
       rightPriceScale: {
@@ -322,8 +384,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         ticksVisible: true,
         entireTextOnly: true,
         alignLabels: true,
-        minimumWidth: 64,
-        scaleMargins: { top: 0.14, bottom: 0.16 },
+        minimumWidth: 78,
+        scaleMargins: { top: 0.14, bottom: 0.14 },
       },
     });
 
@@ -337,7 +399,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       priceLineWidth: 1,
       priceLineStyle: LineStyle.Dashed,
       priceLineColor: '#10B981',
-      lastValueVisible: true,
+      lastValueVisible: false,
     });
 
     chartApiRef.current = chart;
@@ -349,6 +411,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
         overlayRedrawRef.current?.();
+        axisSyncRef.current?.();
       });
     };
 
@@ -430,11 +493,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       const h = Math.floor(rect?.height || el.clientHeight);
       if (w > 20 && h > 20) {
         const firstValid = lastW === 0;
+        const majorResize = firstValid || Math.abs(w - lastW) > 36;
         if (Math.abs(w - lastW) > 1 || Math.abs(h - lastH) > 1) {
           lastW = w;
           lastH = h;
           chart.resize(w, h);
-          if (firstValid) fitRecentCandles();
+          if (majorResize) fitRecentCandles();
         }
         scheduleOverlay();
       }
@@ -823,9 +887,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       setHtfSummary(mtfBias);
 
       if (cleaned.length > 0) {
+        const lastBar = cleaned[cleaned.length - 1];
+        setLiveTickPrice(lastBar.close);
+        setLiveTickBull(lastBar.close >= lastBar.open);
         if (candleSeriesRef.current) {
           candleSeriesRef.current.setData(cleaned);
-          const lastBar = cleaned[cleaned.length - 1];
           candleSeriesRef.current.applyOptions({
             priceLineColor: lastBar.close >= lastBar.open ? '#10B981' : '#F43F5E',
           });
@@ -833,6 +899,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             lastLoadedKeyRef.current = key;
             fitRecentCandles(cleaned.length);
           }
+          window.requestAnimationFrame(() => axisSyncRef.current?.(lastBar.close, lastBar.close >= lastBar.open));
         }
 
         const struct = analyzeChartStructure(cleaned, currentTimeframe);
@@ -943,9 +1010,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         low: updatedBar.low,
         close: updatedBar.close,
       });
+      const nextIsBull = updatedBar.close >= updatedBar.open;
       candleSeriesRef.current?.applyOptions({
-        priceLineColor: updatedBar.close >= updatedBar.open ? '#10B981' : '#F43F5E',
+        priceLineColor: nextIsBull ? '#10B981' : '#F43F5E',
       });
+      setLiveTickPrice(updatedBar.close);
+      setLiveTickBull(nextIsBull);
+      axisSyncRef.current?.(updatedBar.close, nextIsBull);
 
       const nowMs = performance.now();
       if (!isInteractingRef.current && (isNewBar || nowMs - lastReactSyncMs > 1200)) {
@@ -1183,11 +1254,23 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     };
   }, [activeGeminiSignal, aiAnalysis, candles, symbol, activeAssetSpec.precision, htfSummary, historicalTwin]);
 
-  // Draw crisp 2px AI Trade Lines (#FBBF24 Entry, #FF2A5F Tight SL, #00FFA3 TP1/TP2) only when prices actually change
+  const isSignalLocked = !aiPlan.isPro && aiPlan.limitLocked;
+  const remainingFreeScans = Math.max(0, FREE_DAILY_AI_SCANS - aiPlan.scansUsedToday);
+
+  const updateAiPlan = useCallback((updater: (prev: AiPlanStorageState) => AiPlanStorageState) => {
+    setAiPlan((prev) => {
+      const next = updater(prev);
+      saveAiPlanState(next);
+      return next;
+    });
+  }, []);
+
+  // Draw crisp 2px AI Trade Lines (#FBBF24 Entry, #FF2A5F Tight SL, #00FFA3 TP1/TP2) with axisLabelVisible: false
+  // Right-axis labels are rendered cleanly by AiAxisBadgesOverlay with guaranteed anti-overlap spacing.
   useEffect(() => {
     const series = candleSeriesRef.current;
     if (!series) return;
-    const sig = `${symbol}:${timeframe}:${vipSignal.entry}:${vipSignal.sl}:${vipSignal.tp1}:${vipSignal.tp2}`;
+    const sig = `${symbol}:${timeframe}:${vipSignal.entry}:${vipSignal.sl}:${vipSignal.tp1}:${vipSignal.tp2}:${isSignalLocked}`;
     if (lastPriceLineSigRef.current === sig && priceLinesRef.current.length > 0) return;
     lastPriceLineSigRef.current = sig;
 
@@ -1200,12 +1283,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     }
     priceLinesRef.current = [];
 
-    const specs = [
-      { price: vipSignal.entry, color: '#FBBF24', style: LineStyle.Solid, title: 'AI Entry' },
-      { price: vipSignal.sl, color: '#FF2A5F', style: LineStyle.Dashed, title: 'Tight SL' },
-      { price: vipSignal.tp1, color: '#00FFA3', style: LineStyle.Dashed, title: 'TP1' },
-      { price: vipSignal.tp2, color: '#00FFA3', style: LineStyle.Dashed, title: 'TP2' },
-    ];
+    const specs = isSignalLocked
+      ? [{ price: vipSignal.entry, color: '#FBBF24', style: LineStyle.Solid, title: 'AI Entry' }]
+      : [
+          { price: vipSignal.entry, color: '#FBBF24', style: LineStyle.Solid, title: 'AI Entry' },
+          { price: vipSignal.sl, color: '#FF2A5F', style: LineStyle.Dashed, title: 'Tight SL' },
+          { price: vipSignal.tp1, color: '#00FFA3', style: LineStyle.Dashed, title: 'TP1' },
+          { price: vipSignal.tp2, color: '#00FFA3', style: LineStyle.Dashed, title: 'TP2' },
+        ];
 
     for (const sp of specs) {
       try {
@@ -1214,7 +1299,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           color: sp.color,
           lineWidth: 2,
           lineStyle: sp.style,
-          axisLabelVisible: true,
+          axisLabelVisible: false,
           title: sp.title,
         });
         priceLinesRef.current.push(line);
@@ -1222,14 +1307,45 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         // ignore disposed series
       }
     }
-  }, [vipSignal, symbol, timeframe]);
+    window.requestAnimationFrame(() => axisSyncRef.current?.());
+  }, [vipSignal, symbol, timeframe, isSignalLocked]);
 
   const handleRunAnalysisNow = () => {
+    if (!aiPlan.isPro) {
+      if (aiPlan.scansUsedToday >= FREE_DAILY_AI_SCANS) {
+        updateAiPlan((prev) => ({ ...prev, limitLocked: true }));
+        setPricingModalOpen(true);
+        return;
+      }
+      updateAiPlan((prev) => ({
+        ...prev,
+        scansUsedToday: Math.min(FREE_DAILY_AI_SCANS, prev.scansUsedToday + 1),
+        limitLocked: false,
+      }));
+    }
     setIsAnalyzing(true);
     void loadCandlesAndAnalyze();
   };
 
+  const handleSelectSymbol = (nextSymbol: SmcSymbol) => {
+    setSymbol(nextSymbol);
+    if (!aiPlan.isPro && aiPlan.scansUsedToday >= FREE_DAILY_AI_SCANS) {
+      updateAiPlan((prev) => ({ ...prev, limitLocked: true }));
+    }
+  };
+
+  const handleSelectTimeframe = (nextTf: SmcTimeframe) => {
+    setTimeframe(nextTf);
+    if (!aiPlan.isPro && aiPlan.scansUsedToday >= FREE_DAILY_AI_SCANS) {
+      updateAiPlan((prev) => ({ ...prev, limitLocked: true }));
+    }
+  };
+
   const handleExecuteAiTrade = () => {
+    if (isSignalLocked) {
+      setPricingModalOpen(true);
+      return;
+    }
     const side: 'BUY' | 'SELL' = vipSignal.direction;
     const err = onExecuteDemoOrder(symbol, side, 0.1, {
       tp: vipSignal.tp1,
@@ -1280,14 +1396,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   };
 
   const handleSpeakBriefing = () => {
-    const px = candles[candles.length - 1]?.close?.toFixed(activeAssetSpec.precision) ?? '--';
+    const px = (liveTickPrice ?? candles[candles.length - 1]?.close)?.toFixed(activeAssetSpec.precision) ?? '--';
     const text = `TREDAURA AI Signal on ${activeAssetSpec.label} ${timeframe}. ${vipSignal.direction} at ${px}. Win rate ${vipSignal.winRatePct} percent, Risk Reward ${vipSignal.rrText}. ${vipSignal.reason}.`;
     speakBriefingText(text, 'en');
   };
 
-  const latestClose = candles[candles.length - 1]?.close ?? null;
   const lastCandle = candles[candles.length - 1];
-  const isBullBar = lastCandle ? lastCandle.close >= lastCandle.open : true;
+  const latestClose = liveTickPrice ?? lastCandle?.close ?? null;
+  const isBullBar = liveTickPrice !== null ? liveTickBull : lastCandle ? lastCandle.close >= lastCandle.open : true;
   const sniperTriggered = vipSignal.isStrong;
   const spreadPips = (() => {
     const spSpec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
@@ -1296,15 +1412,15 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
   return (
     <div className="h-full flex-1 min-h-0 flex flex-col gap-1.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-hidden">
-      {/* 1. Clean 2-Row Responsive Toolbar: Full Pair + Live Price + Actions, and Full Unclipped 1M–1D Timeframes */}
-      <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2 py-1.5 shrink-0 shadow-[var(--vp-card-shadow)] space-y-1.5">
+      {/* 1. Clean Responsive Toolbar: Pair + Compact Price + Live Dot + Unclipped Action Icons, Plan Row & Full 1M-1D Timeframes */}
+      <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2.5 py-1.5 shrink-0 shadow-[var(--vp-card-shadow)] space-y-1.5">
         <div className="flex items-center justify-between gap-1.5 min-w-0">
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1">
             <select
               aria-label="AI Analysis trading pair"
               value={symbol}
-              onChange={(e) => setSymbol(e.target.value as SmcSymbol)}
-              className="shrink-0 w-auto rounded-lg border border-[#F59E0B] bg-[#F59E0B] px-2 py-1 text-[11px] font-extrabold text-[#060911] outline-none cursor-pointer whitespace-nowrap"
+              onChange={(e) => handleSelectSymbol(e.target.value as SmcSymbol)}
+              className="shrink-0 w-auto rounded-lg border border-[#F59E0B] bg-[#F59E0B] px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10.5px] sm:text-[11px] font-extrabold text-[#060911] outline-none cursor-pointer whitespace-nowrap"
             >
               {AI_SUITE_ASSETS.map((ast) => (
                 <option key={ast.symbol} value={ast.symbol} className="bg-[#0F1626] text-[#FFFFFF]">
@@ -1314,7 +1430,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             </select>
 
             <span
-              className="font-mono-tabular text-xs font-extrabold whitespace-nowrap shrink-0"
+              className="rounded-md border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1.5 py-0.5 font-mono-tabular text-[10.5px] sm:text-xs font-extrabold whitespace-nowrap shrink-0"
               style={{ color: isBullBar ? '#10B981' : '#F43F5E' }}
             >
               ${latestClose !== null ? latestClose.toFixed(activeAssetSpec.precision) : '--.--'}
@@ -1322,7 +1438,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
             <span
               aria-label="Live market feed and spread"
-              className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-mono-tabular font-bold whitespace-nowrap shrink-0"
+              title={`${isLiveFeed ? 'Live' : 'Sim'} • ${spreadPips}p`}
+              className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[8.5px] sm:text-[9px] font-mono-tabular font-bold whitespace-nowrap shrink-0"
               style={{
                 borderColor: isLiveFeed ? 'rgba(16,185,129,0.5)' : 'rgba(245,158,11,0.5)',
                 backgroundColor: isLiveFeed ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.12)',
@@ -1330,17 +1447,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               }}
             >
               <span
-                className="h-1.5 w-1.5 rounded-full animate-pulse"
+                className="h-1.5 w-1.5 rounded-full animate-pulse shrink-0"
                 style={{ backgroundColor: isLiveFeed ? '#10B981' : '#F59E0B' }}
               />
-              <span>
-                {isLiveFeed ? 'Live' : 'Sim'} • {spreadPips}p
-              </span>
+              <span className="hidden xs:inline">{isLiveFeed ? 'Live' : 'Sim'}</span>
+              <span className="hidden sm:inline">• {spreadPips}p</span>
             </span>
 
-            <span
-              className="hidden sm:inline-block px-1 text-[8px] font-mono-tabular font-bold text-[var(--vp-accent-text)] whitespace-nowrap"
-            >
+            <span className="hidden md:inline-block px-1 text-[8.5px] font-mono-tabular font-bold text-[var(--vp-accent-text)] whitespace-nowrap">
               LIVE RANGE: {lastCandle ? Math.max(0, lastCandle.high - lastCandle.low).toFixed(activeAssetSpec.precision) : '0.00'} pts
             </span>
           </div>
@@ -1351,13 +1465,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               aria-expanded={layersOpen}
               onClick={() => setLayersOpen((o) => !o)}
               title="Chart Layers & Fibonacci"
-              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
+              aria-label="Chart Layers & Fibonacci"
+              className={`inline-flex h-6 w-6 sm:h-7 sm:w-auto items-center justify-center gap-1 rounded-lg border sm:px-2 text-[10.5px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                 layersOpen || (autoDrawConfig.enabled && autoDrawConfig.categories.fib)
                   ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
                   : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
               }`}
             >
-              <Layers className="h-3.5 w-3.5" />
+              <Layers className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden sm:inline">Layers</span>
             </button>
 
@@ -1366,7 +1481,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               onClick={handleSpeakBriefing}
               title="Voice AI Signal Briefing"
               aria-label="Voice AI Signal Briefing"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[#F59E0B] cursor-pointer"
+              className="inline-flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[#F59E0B] cursor-pointer shrink-0"
             >
               <Volume2 className="h-3.5 w-3.5" />
             </button>
@@ -1375,12 +1490,47 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               type="button"
               disabled={isAnalyzing}
               onClick={handleRunAnalysisNow}
-              className="inline-flex h-7 items-center gap-1 rounded-lg bg-[#10B981] hover:brightness-110 disabled:opacity-60 px-2.5 text-[10.5px] font-extrabold text-[#FFFFFF] cursor-pointer whitespace-nowrap"
+              className="inline-flex h-6 sm:h-7 items-center justify-center gap-1 rounded-lg bg-[#10B981] hover:brightness-110 disabled:opacity-75 px-2 sm:px-2.5 text-[10px] sm:text-[10.5px] font-extrabold text-[#FFFFFF] cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Sparkles className="h-3 w-3 text-[#FFFFFF]" />
-              <span>{isAnalyzing ? 'Scan...' : 'Scan'}</span>
+              <Sparkles className={`h-3 w-3 text-[#FFFFFF] shrink-0 ${isAnalyzing ? 'animate-spin' : ''}`} />
+              <span>Scan</span>
             </button>
           </div>
+        </div>
+
+        {/* Free Scans Quota / Pro Plan Status Strip */}
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {aiPlan.isPro ? (
+              <span className="inline-flex items-center gap-1 rounded-md border border-[#10B981]/45 bg-[#10B981]/12 px-2 py-0.5 font-mono-tabular text-[9.5px] font-extrabold text-[#089981] whitespace-nowrap">
+                <Crown className="h-3 w-3 text-[#F59E0B]" />
+                <span>PRO AI • Unlimited Scans</span>
+              </span>
+            ) : (
+              <span
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono-tabular text-[9.5px] font-extrabold whitespace-nowrap ${
+                  remainingFreeScans === 0
+                    ? 'border-[#F43F5E]/50 bg-[#F43F5E]/10 text-[#F43F5E]'
+                    : 'border-[#F59E0B]/50 bg-[#F59E0B]/12 text-[#B45309] dark:text-[#F59E0B]'
+                }`}
+              >
+                <span>Scans Left: {remainingFreeScans}/{FREE_DAILY_AI_SCANS}</span>
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setPricingModalOpen(true)}
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[9.5px] sm:text-[10px] font-extrabold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              aiPlan.isPro
+                ? 'border-[#10B981]/50 bg-[#10B981]/12 text-[#089981] hover:bg-[#10B981]/20'
+                : 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#B45309] dark:text-[#F59E0B] hover:bg-[#F59E0B] hover:text-[#060911]'
+            }`}
+          >
+            <Crown className="h-3 w-3 shrink-0" />
+            <span>{aiPlan.isPro ? 'Pro Plan ✓' : 'Pro Plan'}</span>
+          </button>
         </div>
 
         {/* Full-Width Timeframes Row (1M - 1D always 100% visible without clipping) */}
@@ -1393,7 +1543,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             <button
               key={tf}
               type="button"
-              onClick={() => setTimeframe(tf)}
+              onClick={() => handleSelectTimeframe(tf)}
               className={`rounded-md py-1 text-[10.5px] font-mono-tabular font-bold cursor-pointer uppercase whitespace-nowrap text-center transition-transform duration-100 active:scale-95 ${
                 timeframe === tf
                   ? 'bg-[#F59E0B] text-[#060911] shadow-xs'
@@ -1441,9 +1591,24 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           isBullTick={isBullBar}
         />
 
-        {/* Top-Left AI Signal Active Badge */}
+        {/* Anti-Overlap Right Y-Axis Price Labels (Live Price vs AI Entry / SL / TP) */}
+        <AiAxisBadgesOverlay
+          syncRef={axisSyncRef}
+          chart={chartApiRef.current}
+          candleSeries={candleSeriesRef.current}
+          livePrice={latestClose}
+          isBullBar={isBullBar}
+          entryPrice={vipSignal.entry}
+          slPrice={vipSignal.sl}
+          tp1Price={vipSignal.tp1}
+          tp2Price={vipSignal.tp2}
+          isLocked={isSignalLocked}
+          precision={activeAssetSpec.precision}
+        />
+
+        {/* AI Signal Active Badge positioned below pinned top-left crosshair points badge */}
         {sniperTriggered && (
-          <div className="pointer-events-none absolute top-2 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[#10B981]/60 bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-extrabold text-[#10B981] shadow-sm">
+          <div className="pointer-events-none absolute top-10 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[#10B981]/60 bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-extrabold text-[#10B981] shadow-sm">
             <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-ping" />
             <span>AI SIGNAL ACTIVE</span>
           </div>
@@ -1583,13 +1748,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       {/* 3. Clean AI Analysis Signal Card Directly Below Chart */}
       <section
         aria-label="AI Analysis Signal Card"
-        className="shrink-0 rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2.5 py-2 sm:px-3.5 sm:py-2.5 shadow-[var(--vp-card-shadow)] space-y-2"
+        className="shrink-0 rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-3 sm:px-4 py-2.5 shadow-[var(--vp-card-shadow)] space-y-2"
       >
         {/* Top Header Row: Signal Badge, Readable Black-on-Gold Win Rate, RR & Live AI Status */}
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+        <div className="flex items-center justify-between gap-2 flex-wrap overflow-visible">
+          <div className="flex items-center gap-1.5 min-w-0 flex-wrap pl-0.5">
             <span
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-extrabold text-[#FFFFFF] shadow-sm whitespace-nowrap"
+              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[10.5px] sm:text-[11px] font-extrabold text-[#FFFFFF] shadow-sm whitespace-nowrap shrink-0"
               style={{
                 backgroundColor: vipSignal.direction === 'BUY' ? '#10B981' : '#F43F5E',
               }}
@@ -1620,7 +1785,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 <span>AI Sync...</span>
               </span>
             )}
-            {aiStatus === 'connected' && activeGeminiSignal && (
+            {aiStatus === 'connected' && activeGeminiSignal && !isSignalLocked && (
               <button
                 type="button"
                 onClick={() => setShowThesis((v) => !v)}
@@ -1644,8 +1809,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           </div>
         </div>
 
-        {/* Optional Collapsible Gemini AI Thesis & Risk Note (only expanded on tap) */}
-        {showThesis && activeGeminiSignal && (
+        {/* Optional Collapsible Gemini AI Thesis & Risk Note (only expanded on tap when unlocked) */}
+        {showThesis && activeGeminiSignal && !isSignalLocked && (
           <div className="rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2.5 py-1.5 text-[10.5px] leading-snug space-y-0.5">
             <p className="font-semibold text-[var(--vp-text)]">
               {activeGeminiSignal.institutionalThesis}
@@ -1656,7 +1821,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           </div>
         )}
 
-        {/* 4-Column Equal-Height Price Row (ENTRY, SL, TP 1, TP 2) */}
+        {/* 4-Column Equal-Height Price Row (ENTRY always clear; SL, TP 1, TP 2 blurred behind sleek white glass lock overlay when Free limit reached) */}
         <div className="grid grid-cols-4 items-stretch gap-1.5 font-mono-tabular">
           <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 py-1.5 min-w-0">
             <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[var(--vp-text)] whitespace-nowrap">
@@ -1668,38 +1833,64 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             </span>
           </div>
 
-          <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 py-1.5 min-w-0">
-            <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[var(--vp-text)] whitespace-nowrap">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#F43F5E] shrink-0" />
-              SL
-            </span>
-            <span className="block text-[11.5px] sm:text-xs font-extrabold text-[var(--vp-text)] truncate">
-              {vipSignal.sl.toFixed(activeAssetSpec.precision)}
-            </span>
-          </div>
+          <div className="relative col-span-3 grid grid-cols-3 items-stretch gap-1.5">
+            <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 py-1.5 min-w-0">
+              <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[var(--vp-text)] whitespace-nowrap">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#F43F5E] shrink-0" />
+                SL
+              </span>
+              <span
+                className={`block text-[11.5px] sm:text-xs font-extrabold text-[var(--vp-text)] truncate ${
+                  isSignalLocked ? 'blur-[6px] select-none opacity-45' : ''
+                }`}
+              >
+                {vipSignal.sl.toFixed(activeAssetSpec.precision)}
+              </span>
+            </div>
 
-          <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 py-1.5 min-w-0">
-            <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[var(--vp-text)] whitespace-nowrap">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
-              TP 1
-            </span>
-            <span className="block text-[11.5px] sm:text-xs font-extrabold text-[var(--vp-text)] truncate">
-              {vipSignal.tp1.toFixed(activeAssetSpec.precision)}
-            </span>
-          </div>
+            <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 py-1.5 min-w-0">
+              <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[var(--vp-text)] whitespace-nowrap">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
+                TP 1
+              </span>
+              <span
+                className={`block text-[11.5px] sm:text-xs font-extrabold text-[var(--vp-text)] truncate ${
+                  isSignalLocked ? 'blur-[6px] select-none opacity-45' : ''
+                }`}
+              >
+                {vipSignal.tp1.toFixed(activeAssetSpec.precision)}
+              </span>
+            </div>
 
-          <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 py-1.5 min-w-0">
-            <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[var(--vp-text)] whitespace-nowrap">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
-              TP 2
-            </span>
-            <span className="block text-[11.5px] sm:text-xs font-extrabold text-[var(--vp-text)] truncate">
-              {vipSignal.tp2.toFixed(activeAssetSpec.precision)}
-            </span>
+            <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 py-1.5 min-w-0">
+              <span className="flex items-center gap-1 text-[8.5px] font-bold uppercase text-[var(--vp-text)] whitespace-nowrap">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
+                TP 2
+              </span>
+              <span
+                className={`block text-[11.5px] sm:text-xs font-extrabold text-[var(--vp-text)] truncate ${
+                  isSignalLocked ? 'blur-[6px] select-none opacity-45' : ''
+                }`}
+              >
+                {vipSignal.tp2.toFixed(activeAssetSpec.precision)}
+              </span>
+            </div>
+
+            {isSignalLocked && (
+              <div className="absolute inset-0 z-10 flex items-center justify-center rounded-lg border border-slate-200/95 bg-white/85 backdrop-blur-md px-1.5 shadow-sm">
+                <button
+                  type="button"
+                  onClick={() => setPricingModalOpen(true)}
+                  className="inline-flex max-w-full items-center justify-center gap-1 rounded-full bg-slate-900 hover:bg-slate-800 px-2 sm:px-3 py-1 sm:py-1.5 text-[8.5px] sm:text-[10.5px] font-extrabold text-white shadow-sm cursor-pointer text-center leading-tight transition-transform duration-100 active:scale-95"
+                >
+                  <span>🔒 Unlock Unlimited AI Signals — ₹199/mo</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Clean Execute CTA Row (Balanced on Mobile & Desktop, Single Crisp Icon, Zero Ghost Text) */}
+        {/* Clean Execute CTA Row */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-end gap-1.5">
           {(execNotice || aiError) && (
             <p className="text-[10.5px] font-bold text-[#F43F5E] truncate min-w-0 flex-1">
@@ -1712,18 +1903,422 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             onClick={handleExecuteAiTrade}
             className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-[11.5px] font-extrabold text-[#FFFFFF] cursor-pointer whitespace-nowrap shrink-0 transition-transform duration-100 hover:brightness-110 active:scale-95"
             style={{
-              backgroundColor: vipSignal.direction === 'BUY' ? '#10B981' : '#F43F5E',
-              boxShadow:
-                vipSignal.direction === 'BUY'
+              backgroundColor: isSignalLocked ? '#0F172A' : vipSignal.direction === 'BUY' ? '#10B981' : '#F43F5E',
+              boxShadow: isSignalLocked
+                ? '0 4px 14px rgba(15, 23, 42, 0.25)'
+                : vipSignal.direction === 'BUY'
                   ? '0 0 18px rgba(16, 185, 129, 0.55)'
                   : '0 0 18px rgba(244, 63, 94, 0.55)',
             }}
           >
-            <Zap className="h-3.5 w-3.5 text-[#FFFFFF]" />
-            <span>EXECUTE AI TRADE</span>
+            {isSignalLocked ? (
+              <>
+                <Lock className="h-3.5 w-3.5 text-[#F59E0B]" />
+                <span>UNLOCK PRO TO EXECUTE AI TRADE</span>
+              </>
+            ) : (
+              <>
+                <Zap className="h-3.5 w-3.5 text-[#FFFFFF]" />
+                <span>EXECUTE AI TRADE</span>
+              </>
+            )}
           </button>
         </div>
       </section>
+
+      {/* Clean White-Theme Free vs Pro Pricing Popup */}
+      {pricingModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="TREDAURA Pro AI Plan"
+          className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-3.5"
+          onClick={() => setPricingModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 text-slate-900 shadow-2xl space-y-3.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-800">
+                  <Crown className="h-3 w-3 text-amber-600" />
+                  <span>TREDAURA PRO AI</span>
+                </div>
+                <h2 className="mt-1.5 text-base font-extrabold tracking-tight text-slate-900">
+                  Unlock Unlimited AI Signals
+                </h2>
+                <p className="text-[11px] font-medium text-slate-600">
+                  Compare Free vs. Pro AI institutional trade levels and risk targets.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPricingModalOpen(false)}
+                aria-label="Close pricing popup"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {/* Free Plan Card */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-slate-900">Free Plan</span>
+                  <span className="font-mono-tabular text-xs font-extrabold text-slate-700">₹0/mo</span>
+                </div>
+                <ul className="space-y-1.5 text-[10.5px] font-medium text-slate-700">
+                  <li className="flex items-start gap-1.5">
+                    <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                    <span>3 AI chart scans per day</span>
+                  </li>
+                  <li className="flex items-start gap-1.5">
+                    <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                    <span>Live price feed &amp; Entry zone</span>
+                  </li>
+                  <li className="flex items-start gap-1.5 text-slate-500">
+                    <Lock className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" />
+                    <span>SL, TP 1 &amp; TP 2 locked after daily limit</span>
+                  </li>
+                </ul>
+              </div>
+
+              {/* Pro AI Plan Card */}
+              <div className="rounded-xl border-2 border-emerald-500 bg-emerald-50/40 p-3 space-y-2 relative">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-slate-900">Pro AI Plan</span>
+                  <span className="font-mono-tabular text-xs font-extrabold text-emerald-700">₹199/mo</span>
+                </div>
+                <ul className="space-y-1.5 text-[10.5px] font-semibold text-slate-800">
+                  <li className="flex items-start gap-1.5">
+                    <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                    <span>Unlimited AI scans across all pairs</span>
+                  </li>
+                  <li className="flex items-start gap-1.5">
+                    <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                    <span>Full exact SL, TP 1 &amp; TP 2 targets</span>
+                  </li>
+                  <li className="flex items-start gap-1.5">
+                    <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                    <span>1-Tap AI Trade Execution &amp; Thesis</span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              {!aiPlan.isPro ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateAiPlan((prev) => ({
+                        ...prev,
+                        isPro: true,
+                        limitLocked: false,
+                      }));
+                      setPricingModalOpen(false);
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#10B981] hover:brightness-105 px-4 py-2.5 text-xs font-extrabold text-white shadow-md cursor-pointer transition-transform duration-100 active:scale-98"
+                  >
+                    <Crown className="h-4 w-4" />
+                    <span>Activate Pro Demo</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateAiPlan((prev) => ({
+                        ...prev,
+                        isPro: false,
+                        scansUsedToday: FREE_DAILY_AI_SCANS,
+                        limitLocked: true,
+                      }));
+                      setPricingModalOpen(false);
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 hover:bg-slate-200/70 px-3 py-2 text-[11px] font-bold text-slate-700 cursor-pointer"
+                  >
+                    <Lock className="h-3.5 w-3.5 text-slate-500" />
+                    <span>Preview Free Locked View (Blur SL / TP)</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-center text-[11px] font-bold text-emerald-800">
+                    Pro Demo Active — Unlimited AI Signals &amp; Unblurred SL / TP Targets
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateAiPlan((prev) => ({
+                          ...prev,
+                          isPro: false,
+                          scansUsedToday: 1,
+                          limitLocked: false,
+                        }));
+                        setPricingModalOpen(false);
+                      }}
+                      className="rounded-xl border border-slate-200 bg-slate-100 hover:bg-slate-200/70 px-3 py-2 text-[11px] font-bold text-slate-800 cursor-pointer"
+                    >
+                      Test Free (2/3 Scans)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateAiPlan((prev) => ({
+                          ...prev,
+                          isPro: false,
+                          scansUsedToday: FREE_DAILY_AI_SCANS,
+                          limitLocked: true,
+                        }));
+                        setPricingModalOpen(false);
+                      }}
+                      className="rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 px-3 py-2 text-[11px] font-bold text-amber-900 cursor-pointer"
+                    >
+                      Test Free Locked View
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <p className="text-center text-[9.5px] font-medium text-slate-500">
+              Simulated Demo Environment — Pro Demo switch lets you test Free &amp; Pro states locally.
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface AiAxisBadgesOverlayProps {
+  syncRef: React.MutableRefObject<((overridePrice?: number, overrideBull?: boolean) => void) | null>;
+  chart: IChartApi | null;
+  candleSeries: ISeriesApi<'Candlestick', Time> | null;
+  livePrice: number | null;
+  isBullBar: boolean;
+  entryPrice: number;
+  slPrice: number;
+  tp1Price: number;
+  tp2Price: number;
+  isLocked: boolean;
+  precision: number;
+}
+
+const AiAxisBadgesOverlay: React.FC<AiAxisBadgesOverlayProps> = ({
+  syncRef,
+  chart,
+  candleSeries,
+  livePrice,
+  isBullBar,
+  entryPrice,
+  slPrice,
+  tp1Price,
+  tp2Price,
+  isLocked,
+  precision,
+}) => {
+  const [layout, setLayout] = useState<{
+    paneWidth: number;
+    scaleWidth: number;
+    badges: Array<{
+      key: string;
+      y: number;
+      bg: string;
+      textColor: string;
+      text: string;
+      zIndex: number;
+    }>;
+  }>({ paneWidth: 0, scaleWidth: 74, badges: [] });
+
+  const propsRef = useRef({
+    chart,
+    candleSeries,
+    livePrice,
+    isBullBar,
+    entryPrice,
+    slPrice,
+    tp1Price,
+    tp2Price,
+    isLocked,
+    precision,
+  });
+  propsRef.current = {
+    chart,
+    candleSeries,
+    livePrice,
+    isBullBar,
+    entryPrice,
+    slPrice,
+    tp1Price,
+    tp2Price,
+    isLocked,
+    precision,
+  };
+
+  const recompute = useCallback((overridePrice?: number, overrideBull?: boolean) => {
+    const p = propsRef.current;
+    const c = p.chart;
+    const s = p.candleSeries;
+    if (!c || !s) return;
+    const pane = c.paneSize(0);
+    const scaleWidth = c.priceScale('right').width();
+    if (!pane || pane.width <= 0 || pane.height <= 0 || scaleWidth < 24) return;
+
+    const lp = overridePrice ?? p.livePrice;
+    const bull = overrideBull ?? p.isBullBar;
+    const prec = p.precision;
+    const minTop = 9;
+    const maxTop = Math.max(24, pane.height - 11);
+    const MIN_GAP = 18;
+
+    const placed: Array<{
+      key: string;
+      rawY: number;
+      y: number;
+      bg: string;
+      textColor: string;
+      text: string;
+      zIndex: number;
+    }> = [];
+
+    const liveYRaw = lp !== null && Number.isFinite(lp) ? s.priceToCoordinate(lp) : null;
+    const liveY =
+      liveYRaw !== null && Number.isFinite(Number(liveYRaw))
+        ? Math.max(minTop, Math.min(maxTop, Number(liveYRaw)))
+        : null;
+
+    if (liveY !== null && lp !== null) {
+      placed.push({
+        key: 'live',
+        rawY: liveY,
+        y: liveY,
+        bg: bull ? '#10B981' : '#F43F5E',
+        textColor: '#FFFFFF',
+        text: lp.toFixed(prec),
+        zIndex: 28,
+      });
+    }
+
+    const candidates: Array<{
+      key: string;
+      price: number;
+      bg: string;
+      textColor: string;
+      text: string;
+      zIndex: number;
+    }> = [
+      {
+        key: 'ai-entry',
+        price: p.entryPrice,
+        bg: '#FBBF24',
+        textColor: '#060911',
+        text: `AI ${p.entryPrice.toFixed(prec)}`,
+        zIndex: 27,
+      },
+    ];
+
+    if (!p.isLocked) {
+      candidates.push(
+        {
+          key: 'ai-sl',
+          price: p.slPrice,
+          bg: '#F43F5E',
+          textColor: '#FFFFFF',
+          text: p.slPrice.toFixed(prec),
+          zIndex: 26,
+        },
+        {
+          key: 'ai-tp1',
+          price: p.tp1Price,
+          bg: '#089981',
+          textColor: '#FFFFFF',
+          text: p.tp1Price.toFixed(prec),
+          zIndex: 26,
+        },
+        {
+          key: 'ai-tp2',
+          price: p.tp2Price,
+          bg: '#089981',
+          textColor: '#FFFFFF',
+          text: p.tp2Price.toFixed(prec),
+          zIndex: 26,
+        }
+      );
+    }
+
+    const resolveY = (raw: number): number => {
+      let y = Math.max(minTop, Math.min(maxTop, raw));
+      const collides = (candidateY: number) => placed.some((b) => Math.abs(b.y - candidateY) < MIN_GAP);
+      if (!collides(y)) return y;
+
+      // Prefer clean vertical offset directly above or below the colliding badge
+      for (let step = 1; step <= 8; step += 1) {
+        const up = y - step * MIN_GAP;
+        if (up >= minTop && !collides(up)) return up;
+        const down = y + step * MIN_GAP;
+        if (down <= maxTop && !collides(down)) return down;
+      }
+      return y;
+    };
+
+    for (const item of candidates) {
+      if (!Number.isFinite(item.price)) continue;
+      const coord = s.priceToCoordinate(item.price);
+      if (coord === null || !Number.isFinite(Number(coord))) continue;
+      const rawY = Number(coord);
+      if (rawY < -14 || rawY > pane.height + 14) continue;
+      const resolvedY = resolveY(rawY);
+      placed.push({
+        key: item.key,
+        rawY,
+        y: resolvedY,
+        bg: item.bg,
+        textColor: item.textColor,
+        text: item.text,
+        zIndex: item.zIndex,
+      });
+    }
+
+    setLayout({
+      paneWidth: Math.floor(pane.width),
+      scaleWidth: Math.floor(scaleWidth),
+      badges: placed,
+    });
+  }, []);
+
+  useEffect(() => {
+    syncRef.current = recompute;
+    recompute();
+    return () => {
+      if (syncRef.current === recompute) syncRef.current = null;
+    };
+  }, [syncRef, recompute, chart, candleSeries, livePrice, isBullBar, entryPrice, slPrice, tp1Price, tp2Price, isLocked, precision]);
+
+  if (layout.paneWidth <= 0 || layout.badges.length === 0) return null;
+  const badgeW = Math.max(58, layout.scaleWidth - 4);
+
+  return (
+    <div className="pointer-events-none absolute inset-0 z-[28] overflow-hidden">
+      {layout.badges.map((b) => (
+        <div
+          key={b.key}
+          style={{
+            transform: `translate3d(${layout.paneWidth + 2}px, ${Math.round(b.y - 8)}px, 0)`,
+            width: `${badgeW}px`,
+            backgroundColor: b.bg,
+            color: b.textColor,
+            zIndex: b.zIndex,
+            boxShadow: '0 0 0 1.5px var(--vp-surface)',
+          }}
+          className="pointer-events-none absolute top-0 left-0 flex h-[16px] items-center justify-center rounded-[3px] px-0.5 font-mono-tabular text-[8px] font-extrabold leading-none whitespace-nowrap"
+        >
+          {b.text}
+        </div>
+      ))}
     </div>
   );
 };
