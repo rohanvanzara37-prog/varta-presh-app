@@ -46,14 +46,14 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
 
   return (
     <header className="sticky top-0 z-30 border-b border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] backdrop-blur-xl transition-colors duration-200">
-      <div className="mx-auto flex h-[50px] md:h-[56px] max-w-7xl items-center justify-between gap-1.5 lg:gap-6 px-2 sm:px-6 overflow-hidden">
+      <div className="mx-auto flex h-[48px] md:h-[54px] max-w-7xl items-center justify-between gap-1 sm:gap-2 lg:gap-6 px-2 sm:px-6">
         {/* Zone 1: TREDAURA Brand Logo */}
         <button
           type="button"
           onClick={() => onSelectTab('terminal')}
-          className="inline-flex items-center gap-1.5 sm:gap-2 text-sm sm:text-base md:text-lg font-extrabold tracking-tight text-[var(--vp-text)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#F59E0B] focus-visible:outline-offset-4 rounded-md transition-colors"
+          className="inline-flex items-center gap-1 sm:gap-2 text-[13px] sm:text-base md:text-lg font-extrabold tracking-tight text-[var(--vp-text)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#F59E0B] focus-visible:outline-offset-4 rounded-md transition-colors"
         >
-          <TredauraMark className="h-6 w-6 sm:h-7 sm:w-7 shrink-0" />
+          <TredauraMark className="h-5 w-5 sm:h-7 sm:w-7 shrink-0" />
           <span className="font-display font-extrabold tracking-wide text-[#F59E0B]">TREDAURA</span>
         </button>
 
@@ -88,13 +88,13 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
         </nav>
 
         {/* Zone 3: Clean Header Utility Bar — Live PnL Pill, Demo Balance Pill, Chart Refresh Icon ONLY */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
           {/* Live PnL Pill */}
           <button
             type="button"
             onClick={onOpenDemoDrawer}
             title={`Open Trades: ${openPositionsCount} · Floating PnL`}
-            className="inline-flex min-h-[28px] sm:min-h-[30px] items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] sm:text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors shadow-sm"
+            className="inline-flex min-h-[26px] sm:min-h-[30px] items-center gap-1 rounded-full border px-1.5 sm:px-2 py-0.5 text-[9.5px] sm:text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors shadow-sm"
             style={{
               borderColor:
                 demoFloatingPnl > 0.005
@@ -124,7 +124,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             type="button"
             onClick={onOpenDemoDrawer}
             aria-label={`Open Demo Account Panel (${formatUsd(demoEquity)})`}
-            className="inline-flex min-h-[30px] sm:min-h-[32px] items-center gap-1 rounded-full border border-[var(--vp-border)] bg-[var(--vp-surface)] hover:border-[#F59E0B] px-2 sm:px-3 text-[10.5px] sm:text-xs font-bold shadow-sm cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            className="inline-flex min-h-[26px] sm:min-h-[32px] items-center gap-0.5 sm:gap-1 rounded-full border border-[var(--vp-border)] bg-[var(--vp-surface)] hover:border-[#F59E0B] px-1.5 sm:px-3 text-[9.5px] sm:text-xs font-bold shadow-sm cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
             <span className="hidden sm:inline rounded bg-[#F59E0B]/15 border border-[#F59E0B]/55 px-1 py-0.5 text-[9px] font-extrabold tracking-wide text-[#F59E0B]">
               DEMO
@@ -132,7 +132,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             <span className="font-mono-tabular font-bold" style={{ color: pnlColor }}>
               {formatUsd(demoEquity)}
             </span>
-            <ChevronDown className="h-3 w-3 text-[var(--vp-text)]" />
+            <ChevronDown className="h-3 w-3 text-[var(--vp-text)] shrink-0" />
           </button>
 
           {/* Chart Data Refresh Icon ONLY (Never resets demo balance or closes trades) */}

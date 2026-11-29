@@ -220,7 +220,7 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
 
 export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   onNavigateTab,
-  themeMode = 'dark',
+  themeMode = 'light',
   onExecuteDemoOrder,
   onApplyAiSetupToTerminal,
 }) => {
@@ -455,11 +455,17 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     };
 
     const onStartTouch = (e: TouchEvent) => {
+      e.stopPropagation();
       isInteractingRef.current = true;
+      if (shiftOnNewBarRef.current) {
+        shiftOnNewBarRef.current = false;
+        chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
+      }
       updateAxisDragFlag(e.touches[0]?.clientX);
       scheduleOverlay();
     };
     const onStartPointer = (e: PointerEvent) => {
+      e.stopPropagation();
       isInteractingRef.current = true;
       updateAxisDragFlag(e.clientX);
       scheduleOverlay();
@@ -482,10 +488,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       isDraggingPriceAxisRef.current = false;
       scheduleOverlay();
     };
-    const onMoveInteract = () => {
+    const onMoveInteract = (e: Event) => {
+      e.stopPropagation();
       scheduleOverlay();
     };
-    const onEndInteract = () => {
+    const onEndInteract = (e: Event) => {
+      e.stopPropagation();
       isInteractingRef.current = false;
       isDraggingPriceAxisRef.current = false;
       scheduleOverlay();
@@ -1167,7 +1175,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       candlesRef.current = nextArr;
 
       const chart = chartApiRef.current;
-      const shouldPreserve = isScrolledHistoryRef.current && Boolean(chart);
+      const shouldPreserve =
+        (isScrolledHistoryRef.current || isInteractingRef.current || isMouseDraggingRef.current) &&
+        Boolean(chart);
       const savedRange = shouldPreserve
         ? lockedLogicalRangeRef.current ?? chart?.timeScale().getVisibleLogicalRange() ?? null
         : null;
@@ -1619,7 +1629,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               className="shrink-0 w-auto rounded-lg border border-[#F59E0B] bg-[#F59E0B] px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10.5px] sm:text-[11px] font-extrabold text-[#060911] outline-none cursor-pointer whitespace-nowrap"
             >
               {AI_SUITE_ASSETS.map((ast) => (
-                <option key={ast.symbol} value={ast.symbol} className="bg-[#0F1626] text-[#FFFFFF]">
+                <option key={ast.symbol} value={ast.symbol} className="bg-[var(--vp-surface)] text-[var(--vp-text)]">
                   {ast.label}
                 </option>
               ))}
@@ -1753,17 +1763,29 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       </div>
 
       {/* 2. Expanded AI Candlestick Chart Stage */}
-      <div className="relative flex-1 min-h-[200px] w-full rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] overflow-hidden shadow-[var(--vp-card-shadow)]">
+      <div
+        style={{ touchAction: 'none' }}
+        className="relative flex-1 min-h-[200px] w-full rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] overflow-hidden shadow-[var(--vp-card-shadow)]"
+      >
         <div
           ref={chartContainerRef}
-          onTouchStart={() => {
+          style={{ touchAction: 'none' }}
+          onTouchStart={(e) => {
+            e.stopPropagation();
             isInteractingRef.current = true;
             overlayRedrawRef.current?.();
           }}
-          onTouchMove={() => {
+          onTouchMove={(e) => {
+            e.stopPropagation();
             overlayRedrawRef.current?.();
           }}
-          onTouchEnd={() => {
+          onTouchEnd={(e) => {
+            e.stopPropagation();
+            isInteractingRef.current = false;
+            overlayRedrawRef.current?.();
+          }}
+          onTouchCancel={(e) => {
+            e.stopPropagation();
             isInteractingRef.current = false;
             overlayRedrawRef.current?.();
           }}

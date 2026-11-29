@@ -19,7 +19,7 @@ export const LIGHT_TERMINAL_PALETTE: ColorPalette = {
   primary: '#F59E0B',
   secondary: '#E2E8F0',
   accent: '#D97706',
-  canvas: '#F8FAFC',
+  canvas: '#FFFFFF',
   surface: '#FFFFFF',
   elevated: '#F1F5F9',
   text: '#0F172A',

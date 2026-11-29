@@ -13,7 +13,7 @@
   --vp-accent: #D97706;
   --vp-accent-fg: #FFFFFF;
   --vp-accent-text: #B45309;
-  --vp-canvas: #F8FAFC;
+  --vp-canvas: #FFFFFF;
   --vp-surface: #FFFFFF;
   --vp-surface-glass: rgba(255, 255, 255, 0.94);
   --vp-header: #FFFFFF;
@@ -252,11 +252,15 @@
 @layer components {
   .smc-chart-host {
     overscroll-behavior: none;
+    touch-action: none !important;
     background-color: var(--vp-canvas);
     user-select: none;
     -webkit-user-select: none;
   }
 
+  .smc-chart-host .tv-lightweight-charts,
+  .smc-chart-host table,
+  .smc-chart-host td,
   .smc-chart-host canvas,
   .tv-lightweight-charts canvas {
     touch-action: none !important;

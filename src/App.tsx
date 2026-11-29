@@ -75,7 +75,7 @@ import {
 
 const STORAGE_KEYS = {
   palette: 'vp_active_palette_v3',
-  themeMode: 'vp_theme_mode_v2',
+  themeMode: 'vp_theme_mode_v3',
   typography: 'vp_typography_v2',
   watchlist: 'vp_watchlist_symbols_v1',
   localAlerts: 'vp_local_price_alerts_v1',
@@ -193,13 +193,20 @@ export default function App() {
   const [activeMarketAsset, setActiveMarketAsset] = useState<MarketAsset | null>(null);
   const [selectedMarketSymbol, setSelectedMarketSymbol] = useState<string>('OANDA:XAUUSD');
 
-  // Theme Mode (VIP Obsidian Dark or Light/White) & Typography
+  // TREDAURA Startup Intro / Splash Screen (1.5 seconds on pure white background)
+  const [showIntroSplash, setShowIntroSplash] = useState<boolean>(true);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setShowIntroSplash(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  // Theme Mode (Clean White Theme default, with optional Dark switcher in settings) & Typography
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.themeMode);
-      return saved === 'light' ? 'light' : 'dark';
+      return saved === 'dark' ? 'dark' : 'light';
     } catch {
-      return 'dark';
+      return 'light';
     }
   });
   const activePalette: ColorPalette =
@@ -1317,12 +1324,39 @@ export default function App() {
     }
   }, [demoAccount.positions.length, demoAccount.balance, demoMetrics.equity, liveSymbolPrices, createClosedRow, marginCallActive]);
 
+  const introSplashOverlay = showIntroSplash ? (
+    <div
+      role="status"
+      aria-label="Loading TREDAURA"
+      className="fixed inset-0 z-[10000] flex flex-col items-center justify-center bg-[#FFFFFF] text-[#0F172A] px-6 select-none"
+    >
+      <div className="flex flex-col items-center gap-3.5 vp-modal-in">
+        <div className="relative flex h-20 w-20 items-center justify-center rounded-2xl border border-[#E2E8F0] bg-[#FFFFFF] shadow-[0_12px_32px_rgba(15,23,42,0.08)]">
+          <img
+            src="/logo.png"
+            alt="TREDAURA"
+            className="h-14 w-14 rounded-full object-cover"
+          />
+        </div>
+        <div className="text-center space-y-1">
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#0F172A]">
+            TRED<span className="text-[#F59E0B]">AURA</span>
+          </h1>
+          <p className="text-xs font-semibold tracking-wide text-[#475569]">
+            Institutional Multi-Market Terminal
+          </p>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   if (activeTab === 'academy') {
     return (
       <div
         style={{ height: 'var(--app-height, 100vh)' }}
         className="vp-tab-stage flex flex-col overflow-hidden bg-[var(--vp-canvas)] text-[var(--vp-text)]"
       >
+        {introSplashOverlay}
         <AcademyView
           onOpenPairInTerminal={handleOpenPairInTerminal}
           onNavigateTab={handleSelectTab}
@@ -1379,6 +1413,7 @@ export default function App() {
           : 'min-h-screen bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors overflow-x-hidden'
       }
     >
+      {introSplashOverlay}
       <HeaderNav
         activeTab={activeTab}
         onSelectTab={handleSelectTab}

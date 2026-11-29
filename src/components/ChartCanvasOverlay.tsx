@@ -1326,24 +1326,6 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         }
       }
 
-      // 7B. Spike Catalyst ⚡ Markers
-      if (spikeMarkers.length > 0) {
-        for (const spk of spikeMarkers) {
-          const sx = toX(spk.time);
-          const sy = toY(spk.price);
-          if (sx === null || sy === null || sx < 10 || sx > plotRight - 10) continue;
-          drawPillLabel(
-            `⚡${spk.multiple}x`,
-            sx,
-            Math.max(18, sy - 14),
-            'rgba(245, 158, 11, 0.16)',
-            '#F59E0B',
-            '#F59E0B',
-            { fontSize: 8.5 }
-          );
-        }
-      }
-
       // 7C. Ghost Candles What-If Projected Path (2.5px Glowing Cyan/Gold Vector + Directional Arrowhead)
       if (showGhostCandles && ghostPath && ghostPath.primary.length >= 2) {
         const pPts = ghostPath.primary
