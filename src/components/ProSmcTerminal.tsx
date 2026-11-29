@@ -3255,6 +3255,82 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   })}
                 </div>
 
+                {/* Compact Order-Entry Controls (SELL, Lot Selector, BUY, Live Range) placed ONLY here in the designated chart toolbar */}
+                {!isDepleted && (() => {
+                  const latestBar = latestCandlesRef.current[latestCandlesRef.current.length - 1];
+                  const liveRangeVal = latestBar ? Math.max(0, latestBar.high - latestBar.low).toFixed(symbolMeta.precision) : '0.00';
+                  return (
+                    <div className="inline-flex items-center gap-1 rounded-md border border-[var(--vp-border)] bg-[var(--vp-elevated)] p-0.5 shrink-0 mx-1">
+                      <button
+                        type="button"
+                        onClick={() => handleQuickDemoOrder('SELL')}
+                        title={`Sell @ Bid $${bidAsk.bid.toFixed(symbolMeta.precision)}`}
+                        className="h-[22px] px-1.5 rounded bg-[#F43F5E] hover:brightness-110 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex flex-col items-center justify-center leading-none"
+                      >
+                        <span className="font-mono-tabular text-[9.5px] font-extrabold leading-none">
+                          {bidAsk.bid.toFixed(symbolMeta.precision)}
+                        </span>
+                        <span className="text-[6px] font-extrabold uppercase tracking-wider leading-none mt-[0.5px] opacity-95">
+                          SELL
+                        </span>
+                      </button>
+                      <div className="flex items-center rounded border border-[var(--vp-border)] bg-[var(--vp-surface)] overflow-hidden">
+                        <button
+                          type="button"
+                          aria-label="Decrease lot size"
+                          onClick={() => handleStepCornerLot(-0.01)}
+                          className="h-[22px] w-3.5 flex items-center justify-center text-[9.5px] font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-r border-[var(--vp-border)]"
+                        >
+                          −
+                        </button>
+                        <select
+                          aria-label="Lot Size"
+                          value={Number(demoDefaultLot.toFixed(2))}
+                          onChange={(e) => {
+                            const val = Number.parseFloat(e.target.value);
+                            if (Number.isFinite(val) && val >= 0.01) {
+                              const rounded = Math.min(10, Number(val.toFixed(2)));
+                              onChangeDemoDefaultLot?.(rounded);
+                              setCustomLotInput(rounded.toFixed(2));
+                            }
+                          }}
+                          className="h-[22px] bg-[var(--vp-surface)] px-1 text-[9.5px] font-mono-tabular font-bold text-[var(--vp-text)] outline-none cursor-pointer"
+                        >
+                          {[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0].map((lot) => (
+                            <option key={lot} value={lot}>
+                              {lot.toFixed(2)}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          aria-label="Increase lot size"
+                          onClick={() => handleStepCornerLot(0.01)}
+                          className="h-[22px] w-3.5 flex items-center justify-center text-[9.5px] font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-l border-[var(--vp-border)]"
+                        >
+                          +
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleQuickDemoOrder('BUY')}
+                        title={`Buy @ Ask $${bidAsk.ask.toFixed(symbolMeta.precision)}`}
+                        className="h-[22px] px-1.5 rounded bg-[#10B981] hover:brightness-110 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex flex-col items-center justify-center leading-none"
+                      >
+                        <span className="font-mono-tabular text-[9.5px] font-extrabold leading-none">
+                          {bidAsk.ask.toFixed(symbolMeta.precision)}
+                        </span>
+                        <span className="text-[6px] font-extrabold uppercase tracking-wider leading-none mt-[0.5px] opacity-95">
+                          BUY
+                        </span>
+                      </button>
+                      <span className="hidden md:inline-block px-1 text-[8px] font-mono-tabular font-bold text-[var(--vp-accent-text)] whitespace-nowrap">
+                        RANGE: {liveRangeVal}
+                      </span>
+                    </div>
+                  );
+                })()}
+
                 {/* Single Compact Tools & Layers Menu Button */}
                 <button
                   ref={!isFullScreen ? layersBtnRef : undefined}
@@ -3384,86 +3460,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               </div>
             )}
 
-            {/* Slim 26px Mini Pill: Live Bid / Lot / Ask / Live Range Bar Tucked in Top-Left Corner */}
-            {!isDepleted && (() => {
-              const latestBar = latestCandlesRef.current[latestCandlesRef.current.length - 1];
-              const liveRangeVal = latestBar ? Math.max(0, latestBar.high - latestBar.low).toFixed(symbolMeta.precision) : '0.00';
-              return (
-                <div className="absolute top-1.5 left-1.5 z-[30] h-[26px] inline-flex items-center gap-1 rounded-md border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 p-0.5 shadow-[var(--vp-card-shadow)] backdrop-blur-md">
-                  <button
-                    type="button"
-                    onClick={() => handleQuickDemoOrder('SELL')}
-                    title={`Sell @ Bid $${bidAsk.bid.toFixed(symbolMeta.precision)}`}
-                    className="h-[20px] px-1 rounded bg-[#F43F5E] hover:brightness-110 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex flex-col items-center justify-center leading-none"
-                  >
-                    <span className="font-mono-tabular text-[9px] font-extrabold leading-none">
-                      {bidAsk.bid.toFixed(symbolMeta.precision)}
-                    </span>
-                    <span className="text-[6px] font-extrabold uppercase tracking-wider leading-none mt-[0.5px] opacity-95">
-                      SELL
-                    </span>
-                  </button>
-                  <div className="flex items-center rounded border border-[var(--vp-border)] bg-[var(--vp-elevated)] overflow-hidden">
-                    <button
-                      type="button"
-                      aria-label="Decrease lot size"
-                      onClick={() => handleStepCornerLot(-0.01)}
-                      className="h-[20px] w-3.5 flex items-center justify-center text-[9.5px] font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-r border-[var(--vp-border)]"
-                    >
-                      −
-                    </button>
-                    <select
-                      aria-label="Lot Size"
-                      value={Number(demoDefaultLot.toFixed(2))}
-                      onChange={(e) => {
-                        const val = Number.parseFloat(e.target.value);
-                        if (Number.isFinite(val) && val >= 0.01) {
-                          const rounded = Math.min(10, Number(val.toFixed(2)));
-                          onChangeDemoDefaultLot?.(rounded);
-                          setCustomLotInput(rounded.toFixed(2));
-                        }
-                      }}
-                      className="h-[20px] bg-[var(--vp-elevated)] px-1 text-[9px] font-mono-tabular font-bold text-[var(--vp-text)] outline-none cursor-pointer"
-                    >
-                      {[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0].map((lot) => (
-                        <option key={lot} value={lot}>
-                          {lot.toFixed(2)}
-                        </option>
-                      ))}
-                      {![0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0].includes(Number(demoDefaultLot.toFixed(2))) && (
-                        <option value={Number(demoDefaultLot.toFixed(2))}>{demoDefaultLot.toFixed(2)}</option>
-                      )}
-                    </select>
-                    <button
-                      type="button"
-                      aria-label="Increase lot size"
-                      onClick={() => handleStepCornerLot(0.01)}
-                      className="h-[20px] w-3.5 flex items-center justify-center text-[9.5px] font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-l border-[var(--vp-border)]"
-                    >
-                      +
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleQuickDemoOrder('BUY')}
-                    title={`Buy @ Ask $${bidAsk.ask.toFixed(symbolMeta.precision)}`}
-                    className="h-[20px] px-1 rounded bg-[#10B981] hover:brightness-110 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex flex-col items-center justify-center leading-none"
-                  >
-                    <span className="font-mono-tabular text-[9px] font-extrabold leading-none">
-                      {bidAsk.ask.toFixed(symbolMeta.precision)}
-                    </span>
-                    <span className="text-[6px] font-extrabold uppercase tracking-wider leading-none mt-[0.5px] opacity-95">
-                      BUY
-                    </span>
-                  </button>
-                  <span
-                    className="hidden sm:inline-block px-1 text-[8px] font-mono-tabular font-bold text-[var(--vp-accent-text)] whitespace-nowrap"
-                  >
-                    LIVE RANGE: {liveRangeVal} pts
-                  </span>
-                </div>
-              );
-            })()}
+
 
             {quickOrderNote && (
               <div className="pointer-events-none absolute top-10 right-2 z-[29] rounded border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9px] font-mono-tabular font-bold text-[var(--vp-text)] shadow-sm">
