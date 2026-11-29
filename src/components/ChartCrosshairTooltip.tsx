@@ -22,11 +22,30 @@ export const ChartCrosshairTooltip: React.FC<ChartCrosshairTooltipProps> = ({
   candlesRef.current = candles;
   const precisionRef = useRef(precision);
   precisionRef.current = precision;
+  const isTouchingRef = useRef(false);
 
   useEffect(() => {
     if (!chart || !candleSeries) return;
 
+    const handleTouchStart = () => {
+      isTouchingRef.current = true;
+      setHoverPoints(null);
+    };
+
+    const handleTouchEnd = () => {
+      isTouchingRef.current = false;
+    };
+
+    window.addEventListener('touchstart', handleTouchStart, { passive: true });
+    window.addEventListener('touchmove', handleTouchStart, { passive: true });
+    window.addEventListener('touchend', handleTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+
     const handleCrosshairMove = (param: any) => {
+      if (isTouchingRef.current) {
+        setHoverPoints(null);
+        return;
+      }
       if (!param || !param.point || !param.time) {
         setHoverPoints(null);
         return;
@@ -49,6 +68,10 @@ export const ChartCrosshairTooltip: React.FC<ChartCrosshairTooltipProps> = ({
     chart.subscribeCrosshairMove(handleCrosshairMove);
 
     return () => {
+      window.removeEventListener('touchstart', handleTouchStart);
+      window.removeEventListener('touchmove', handleTouchStart);
+      window.removeEventListener('touchend', handleTouchEnd);
+      window.removeEventListener('touchcancel', handleTouchEnd);
       try {
         chart.unsubscribeCrosshairMove(handleCrosshairMove);
       } catch {

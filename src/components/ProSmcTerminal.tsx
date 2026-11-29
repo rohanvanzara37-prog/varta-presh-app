@@ -1063,21 +1063,53 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       isDraggingPriceAxisRef.current = clientX - rect.left >= paneW - 2;
     };
 
-    // Passive native listeners keep canvas overlays & countdown locked 1:1 during pan/zoom without React re-renders
+    let touchStartX: number | null = null;
+    let touchStartRange: { from: number; to: number } | null = null;
+
     const handleTouchStart = (e: TouchEvent) => {
       e.stopPropagation();
-      isTouchPanningRef.current = true;
-      if (shiftOnNewBarRef.current) {
-        shiftOnNewBarRef.current = false;
-        chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
+      if (e.touches.length === 1) {
+        touchStartX = e.touches[0].clientX;
+        touchStartRange = chart.timeScale().getVisibleLogicalRange();
+        isTouchPanningRef.current = true;
+        if (shiftOnNewBarRef.current) {
+          shiftOnNewBarRef.current = false;
+          chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
+        }
+        updateAxisDragFlag(e.touches[0]?.clientX);
       }
-      updateAxisDragFlag(e.touches[0]?.clientX);
       scheduleOverlayTick();
     };
+
     const handleTouchMove = (e: TouchEvent) => {
       e.stopPropagation();
+      if (e.touches.length === 1 && touchStartX !== null && touchStartRange) {
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+        const deltaX = e.touches[0].clientX - touchStartX;
+        const rect = el.getBoundingClientRect();
+        const paneW = chart.paneSize(0).width || Math.max(120, rect.width - 74);
+        const span = touchStartRange.to - touchStartRange.from;
+        if (paneW > 0 && span > 0) {
+          const barPx = paneW / span;
+          const logicalDelta = -deltaX / barPx;
+          const newFrom = touchStartRange.from + logicalDelta;
+          const newTo = touchStartRange.to + logicalDelta;
+          isProgrammaticRangeRef.current = true;
+          try {
+            chart.timeScale().setVisibleLogicalRange({ from: newFrom, to: newTo });
+            isScrolledHistoryRef.current = true;
+            lockedLogicalRangeRef.current = { from: newFrom, to: newTo };
+            setIsScrolledHistory(true);
+          } finally {
+            isProgrammaticRangeRef.current = false;
+          }
+        }
+      }
       scheduleOverlayTick();
     };
+
     const flushLatestQuoteOnRelease = () => {
       const latest = latestCandlesRef.current[latestCandlesRef.current.length - 1];
       if (latest && Number.isFinite(latest.close) && latest.close > 0) {
@@ -1086,8 +1118,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         setLatestBarSnapshot({ ...latest });
       }
     };
+
     const handleTouchEnd = (e: TouchEvent) => {
       e.stopPropagation();
+      touchStartX = null;
+      touchStartRange = null;
       isTouchPanningRef.current = false;
       isDraggingPriceAxisRef.current = false;
       touchPanCooldownUntilRef.current = performance.now() + 90;
@@ -1125,7 +1160,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
 
     el.addEventListener('touchstart', handleTouchStart, { passive: true });
-    el.addEventListener('touchmove', handleTouchMove, { passive: true });
+    el.addEventListener('touchmove', handleTouchMove, { passive: false });
     el.addEventListener('touchend', handleTouchEnd, { passive: true });
     el.addEventListener('touchcancel', handleTouchEnd, { passive: true });
     el.addEventListener('mousedown', handleMouseDown, { passive: true });
@@ -2168,9 +2203,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     const preserveScrolledRangeAroundChartUpdate = (mutateSeries: () => void) => {
       const chart = chartApiRef.current;
-      const shouldPreserve =
-        (isScrolledHistoryRef.current || isTouchPanningRef.current || isMouseDraggingRef.current) &&
-        Boolean(chart);
+      if (isTouchPanningRef.current || isMouseDraggingRef.current) {
+        mutateSeries();
+        return;
+      }
+      const shouldPreserve = isScrolledHistoryRef.current && Boolean(chart);
       const savedRange = shouldPreserve
         ? lockedLogicalRangeRef.current ?? chart?.timeScale().getVisibleLogicalRange() ?? null
         : null;
@@ -2212,6 +2249,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       if (disposed) return;
       const nowPerf = performance.now();
       if (
+        !isTouchPanningRef.current &&
+        !isMouseDraggingRef.current &&
         !replayActiveRef.current &&
         historicalLoadedRef.current &&
         candleSeriesRef.current &&
@@ -3788,25 +3827,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             <div
               ref={chartWrapRef}
               style={{ touchAction: 'none' }}
-              onTouchStart={(e) => {
-                e.stopPropagation();
-                isTouchPanningRef.current = true;
-                scheduleOverlayRafRef.current?.();
-              }}
-              onTouchMove={(e) => {
-                e.stopPropagation();
-                scheduleOverlayRafRef.current?.();
-              }}
-              onTouchEnd={(e) => {
-                e.stopPropagation();
-                isTouchPanningRef.current = false;
-                scheduleOverlayRafRef.current?.();
-              }}
-              onTouchCancel={(e) => {
-                e.stopPropagation();
-                isTouchPanningRef.current = false;
-                scheduleOverlayRafRef.current?.();
-              }}
               onMouseDown={(e) => {
                 if (e.button === 0) {
                   isMouseDraggingRef.current = true;
