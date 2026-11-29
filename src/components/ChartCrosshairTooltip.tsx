@@ -8,6 +8,8 @@ interface ChartCrosshairTooltipProps {
   candles: TerminalCandle[];
   precision: number;
   containerRef: React.MutableRefObject<HTMLDivElement | null>;
+  manualPoints?: string | null;
+  onClear?: () => void;
 }
 
 export const ChartCrosshairTooltip: React.FC<ChartCrosshairTooltipProps> = ({
@@ -15,6 +17,8 @@ export const ChartCrosshairTooltip: React.FC<ChartCrosshairTooltipProps> = ({
   candleSeries,
   candles,
   precision,
+  manualPoints,
+  onClear,
 }) => {
   const [hoverPoints, setHoverPoints] = useState<string | null>(null);
 
@@ -22,30 +26,11 @@ export const ChartCrosshairTooltip: React.FC<ChartCrosshairTooltipProps> = ({
   candlesRef.current = candles;
   const precisionRef = useRef(precision);
   precisionRef.current = precision;
-  const isTouchingRef = useRef(false);
 
   useEffect(() => {
     if (!chart || !candleSeries) return;
 
-    const handleTouchStart = () => {
-      isTouchingRef.current = true;
-      setHoverPoints(null);
-    };
-
-    const handleTouchEnd = () => {
-      isTouchingRef.current = false;
-    };
-
-    window.addEventListener('touchstart', handleTouchStart, { passive: true });
-    window.addEventListener('touchmove', handleTouchStart, { passive: true });
-    window.addEventListener('touchend', handleTouchEnd, { passive: true });
-    window.addEventListener('touchcancel', handleTouchEnd, { passive: true });
-
     const handleCrosshairMove = (param: any) => {
-      if (isTouchingRef.current) {
-        setHoverPoints(null);
-        return;
-      }
       if (!param || !param.point || !param.time) {
         setHoverPoints(null);
         return;
@@ -68,10 +53,6 @@ export const ChartCrosshairTooltip: React.FC<ChartCrosshairTooltipProps> = ({
     chart.subscribeCrosshairMove(handleCrosshairMove);
 
     return () => {
-      window.removeEventListener('touchstart', handleTouchStart);
-      window.removeEventListener('touchmove', handleTouchStart);
-      window.removeEventListener('touchend', handleTouchEnd);
-      window.removeEventListener('touchcancel', handleTouchEnd);
       try {
         chart.unsubscribeCrosshairMove(handleCrosshairMove);
       } catch {
@@ -80,7 +61,9 @@ export const ChartCrosshairTooltip: React.FC<ChartCrosshairTooltipProps> = ({
     };
   }, [chart, candleSeries]);
 
-  if (!hoverPoints) return null;
+  const displayPoints = manualPoints ?? hoverPoints;
+
+  if (!displayPoints) return null;
 
   return (
     <div
@@ -89,7 +72,21 @@ export const ChartCrosshairTooltip: React.FC<ChartCrosshairTooltipProps> = ({
       className="pointer-events-none absolute top-2 left-2 z-[50] inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/90 px-2.5 py-1 font-mono-tabular text-[11px] font-extrabold text-slate-900 shadow-sm backdrop-blur-md whitespace-nowrap dark:border-white/20 dark:bg-[#0F1626]/90 dark:text-white"
     >
       <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B] shrink-0" />
-      <span>{hoverPoints} pts</span>
+      <span>{displayPoints} pts</span>
+      {onClear && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onClear();
+          }}
+          title="Unlock crosshair mark"
+          aria-label="Unlock crosshair mark"
+          className="pointer-events-auto ml-1 -mr-1 flex h-4 w-4 items-center justify-center rounded-full bg-slate-200/70 text-[10px] font-bold text-slate-600 hover:bg-slate-300 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:bg-slate-700 cursor-pointer"
+        >
+          ×
+        </button>
+      )}
     </div>
   );
 };
