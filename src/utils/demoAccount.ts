@@ -99,8 +99,12 @@ export interface DemoSymbolSpec {
 }
 
 export const DEMO_SYMBOL_SPECS: Record<SmcSymbol, DemoSymbolSpec> = {
-  XAUUSD: { symbol: 'XAUUSD', shortLabel: 'XAU/USD', contractSize: 100, precision: 2, defaultPrice: 3515.4, spread: 0.28, pipSize: 0.1 },
+  XAUUSD: { symbol: 'XAUUSD', shortLabel: 'XAU/USD', contractSize: 100, precision: 2, defaultPrice: 3650.0, spread: 0.28, pipSize: 0.1 },
   EURUSD: { symbol: 'EURUSD', shortLabel: 'EUR/USD', contractSize: 100000, precision: 4, defaultPrice: 1.085, spread: 0.00012, pipSize: 0.0001 },
+  GBPUSD: { symbol: 'GBPUSD', shortLabel: 'GBP/USD', contractSize: 100000, precision: 4, defaultPrice: 1.275, spread: 0.00015, pipSize: 0.0001 },
+  USDJPY: { symbol: 'USDJPY', shortLabel: 'USD/JPY', contractSize: 1000, precision: 2, defaultPrice: 152.5, spread: 0.015, pipSize: 0.01 },
+  AUDUSD: { symbol: 'AUDUSD', shortLabel: 'AUD/USD', contractSize: 100000, precision: 4, defaultPrice: 0.655, spread: 0.00016, pipSize: 0.0001 },
+  USDCAD: { symbol: 'USDCAD', shortLabel: 'USD/CAD', contractSize: 100000, precision: 4, defaultPrice: 1.395, spread: 0.00018, pipSize: 0.0001 },
   XAGUSD: { symbol: 'XAGUSD', shortLabel: 'XAG/USD', contractSize: 1000, precision: 2, defaultPrice: 33.2, spread: 0.03, pipSize: 0.01 },
   BTCUSDT: { symbol: 'BTCUSDT', shortLabel: 'BTC/USDT', contractSize: 1, precision: 2, defaultPrice: 91850, spread: 14.5, pipSize: 1 },
   ETHUSDT: { symbol: 'ETHUSDT', shortLabel: 'ETH/USDT', contractSize: 10, precision: 2, defaultPrice: 3145.5, spread: 1.4, pipSize: 0.1 },
@@ -109,6 +113,20 @@ export const DEMO_SYMBOL_SPECS: Record<SmcSymbol, DemoSymbolSpec> = {
   XRPUSDT: { symbol: 'XRPUSDT', shortLabel: 'XRP/USDT', contractSize: 10000, precision: 4, defaultPrice: 2.45, spread: 0.0008, pipSize: 0.0001 },
   US500: { symbol: 'US500', shortLabel: 'US500', contractSize: 10, precision: 2, defaultPrice: 6910.39, spread: 0.6, pipSize: 0.1 },
   US30: { symbol: 'US30', shortLabel: 'US30', contractSize: 1, precision: 2, defaultPrice: 44250.0, spread: 2.4, pipSize: 1 },
+  NAS100: { symbol: 'NAS100', shortLabel: 'NAS100', contractSize: 1, precision: 2, defaultPrice: 20950.0, spread: 1.5, pipSize: 0.5 },
+  NIFTY50: { symbol: 'NIFTY50', shortLabel: 'NIFTY 50', contractSize: 1, precision: 2, defaultPrice: 24250.0, spread: 4.5, pipSize: 1 },
+  BANKNIFTY: { symbol: 'BANKNIFTY', shortLabel: 'BANKNIFTY', contractSize: 1, precision: 2, defaultPrice: 52100.0, spread: 9.0, pipSize: 1 },
+  AAPL: { symbol: 'AAPL', shortLabel: 'AAPL', contractSize: 100, precision: 2, defaultPrice: 232.0, spread: 0.04, pipSize: 0.01 },
+  TSLA: { symbol: 'TSLA', shortLabel: 'TSLA', contractSize: 100, precision: 2, defaultPrice: 345.0, spread: 0.08, pipSize: 0.01 },
+  NVDA: { symbol: 'NVDA', shortLabel: 'NVDA', contractSize: 100, precision: 2, defaultPrice: 138.0, spread: 0.04, pipSize: 0.01 },
+  MSFT: { symbol: 'MSFT', shortLabel: 'MSFT', contractSize: 100, precision: 2, defaultPrice: 425.0, spread: 0.06, pipSize: 0.01 },
+  AMZN: { symbol: 'AMZN', shortLabel: 'AMZN', contractSize: 100, precision: 2, defaultPrice: 210.0, spread: 0.05, pipSize: 0.01 },
+  META: { symbol: 'META', shortLabel: 'META', contractSize: 100, precision: 2, defaultPrice: 585.0, spread: 0.09, pipSize: 0.01 },
+  RELIANCE: { symbol: 'RELIANCE', shortLabel: 'RELIANCE', contractSize: 10, precision: 2, defaultPrice: 1295.0, spread: 0.6, pipSize: 0.1 },
+  TCS: { symbol: 'TCS', shortLabel: 'TCS', contractSize: 10, precision: 2, defaultPrice: 4180.0, spread: 1.5, pipSize: 0.1 },
+  HDFCBANK: { symbol: 'HDFCBANK', shortLabel: 'HDFCBANK', contractSize: 10, precision: 2, defaultPrice: 1745.0, spread: 0.7, pipSize: 0.1 },
+  INFY: { symbol: 'INFY', shortLabel: 'INFY', contractSize: 10, precision: 2, defaultPrice: 1880.0, spread: 0.7, pipSize: 0.1 },
+  TATAMOTORS: { symbol: 'TATAMOTORS', shortLabel: 'TATAMOTORS', contractSize: 10, precision: 2, defaultPrice: 815.0, spread: 0.5, pipSize: 0.1 },
   USOIL: { symbol: 'USOIL', shortLabel: 'USOIL', contractSize: 100, precision: 2, defaultPrice: 83.41, spread: 0.03, pipSize: 0.01 },
 };
 
@@ -249,61 +267,107 @@ export function loadDemoAccount(): DemoAccountState {
     const raw = localStorage.getItem(DEMO_STORAGE_KEY);
     const parsed: Partial<DemoAccountState> = raw ? (JSON.parse(raw) as Partial<DemoAccountState>) : {};
 
-    let rawBalance = parsed.balance;
-    if (typeof rawBalance !== 'number' || !Number.isFinite(rawBalance)) {
-      const altBal = localStorage.getItem(DEMO_LOCAL_KEYS.balance);
-      const parsedAlt = altBal !== null ? Number(altBal) : NaN;
-      if (Number.isFinite(parsedAlt) && parsedAlt >= 0) rawBalance = parsedAlt;
+    // 1. Resolve balance: check parsed.balance, 'balance', 'demoBalance'
+    // CRITICAL: Must default to DEMO_INITIAL_BALANCE ($1,000.00) on first launch, NEVER $0.00!
+    let rawBalance: number | undefined = undefined;
+    if (typeof parsed.balance === 'number' && Number.isFinite(parsed.balance) && parsed.balance > 0) {
+      rawBalance = parsed.balance;
+    } else {
+      const alt1 = localStorage.getItem('balance');
+      const val1 = alt1 !== null ? Number(alt1) : NaN;
+      if (Number.isFinite(val1) && val1 > 0) {
+        rawBalance = val1;
+      } else {
+        const alt2 = localStorage.getItem(DEMO_LOCAL_KEYS.balance);
+        const val2 = alt2 !== null ? Number(alt2) : NaN;
+        if (Number.isFinite(val2) && val2 > 0) {
+          rawBalance = val2;
+        }
+      }
     }
 
-    const rawOpen = parsed.positions ?? (() => {
-      try {
-        const s = localStorage.getItem(DEMO_LOCAL_KEYS.openTrades);
-        return s ? JSON.parse(s) : [];
-      } catch {
-        return [];
-      }
-    })();
-
-    const rawPending = parsed.pendingOrders ?? (() => {
-      try {
-        const s = localStorage.getItem(DEMO_LOCAL_KEYS.pendingOrders);
-        return s ? JSON.parse(s) : [];
-      } catch {
-        return [];
-      }
-    })();
-
-    const rawHistory = parsed.history ?? (() => {
-      try {
-        const s = localStorage.getItem(DEMO_LOCAL_KEYS.tradeHistory);
-        return s ? JSON.parse(s) : [];
-      } catch {
-        return [];
-      }
-    })();
-
-    if (!raw && rawBalance === undefined && !Array.isArray(rawOpen)) {
-      return createInitialDemoAccount();
-    }
-
+    // Default to $1,000.00 on first launch, NEVER $0.00
     const balance =
-      typeof rawBalance === 'number' && Number.isFinite(rawBalance) && rawBalance >= 0
+      typeof rawBalance === 'number' && Number.isFinite(rawBalance) && rawBalance > 0
         ? Number(rawBalance.toFixed(2))
         : DEMO_INITIAL_BALANCE;
+
+    // 2. Resolve openPositions / openTrades
+    const rawOpen =
+      (Array.isArray(parsed.positions) && parsed.positions.length > 0 ? parsed.positions : null) ??
+      (() => {
+        try {
+          const s1 = localStorage.getItem('openPositions');
+          if (s1) {
+            const arr = JSON.parse(s1);
+            if (Array.isArray(arr) && arr.length > 0) return arr;
+          }
+          const s2 = localStorage.getItem(DEMO_LOCAL_KEYS.openTrades);
+          if (s2) {
+            const arr = JSON.parse(s2);
+            if (Array.isArray(arr) && arr.length > 0) return arr;
+          }
+          return Array.isArray(parsed.positions) ? parsed.positions : [];
+        } catch {
+          return [];
+        }
+      })();
+
+    // 3. Resolve limitOrders / pendingOrders
+    const rawPending =
+      (Array.isArray(parsed.pendingOrders) && parsed.pendingOrders.length > 0 ? parsed.pendingOrders : null) ??
+      (() => {
+        try {
+          const s1 = localStorage.getItem('limitOrders');
+          if (s1) {
+            const arr = JSON.parse(s1);
+            if (Array.isArray(arr) && arr.length > 0) return arr;
+          }
+          const s2 = localStorage.getItem(DEMO_LOCAL_KEYS.pendingOrders);
+          if (s2) {
+            const arr = JSON.parse(s2);
+            if (Array.isArray(arr) && arr.length > 0) return arr;
+          }
+          return Array.isArray(parsed.pendingOrders) ? parsed.pendingOrders : [];
+        } catch {
+          return [];
+        }
+      })();
+
+    // 4. Resolve tradeHistory
+    const rawHistory =
+      (Array.isArray(parsed.history) && parsed.history.length > 0 ? parsed.history : null) ??
+      (() => {
+        try {
+          const s1 = localStorage.getItem('tradeHistory');
+          if (s1) {
+            const arr = JSON.parse(s1);
+            if (Array.isArray(arr) && arr.length > 0) return arr;
+          }
+          const s2 = localStorage.getItem(DEMO_LOCAL_KEYS.tradeHistory);
+          if (s2) {
+            const arr = JSON.parse(s2);
+            if (Array.isArray(arr) && arr.length > 0) return arr;
+          }
+          return Array.isArray(parsed.history) ? parsed.history : [];
+        } catch {
+          return [];
+        }
+      })();
+
+    const positions = sanitizePositionsList(rawOpen);
+    const pendingOrders = sanitizePendingOrdersList(rawPending);
+    const history = sanitizeHistoryList(rawHistory);
     const leverage: DemoLeverage = LOCKED_DEMO_LEVERAGE;
     const defaultLot =
       typeof parsed.defaultLot === 'number' && Number.isFinite(parsed.defaultLot) && parsed.defaultLot >= 0.01
         ? Math.min(10, Number(parsed.defaultLot.toFixed(2)))
         : 0.1;
     const simMode: BrokerSimMode = parsed.simMode === 'zero' ? 'zero' : 'real';
-    const positions = sanitizePositionsList(rawOpen);
-    const pendingOrders = sanitizePendingOrdersList(rawPending);
-    const history = sanitizeHistoryList(rawHistory);
 
     const todayKey = getUtcDayKey();
     const rawShield = parsed.propShield;
-    const defShield = createDefaultPropShield(Math.max(balance, DEMO_INITIAL_BALANCE));
+    const defShield = createDefaultPropShield(balance);
     const propShield: PropShieldConfig = rawShield
       ? {
           ...defShield,
@@ -315,34 +379,65 @@ export function loadDemoAccount(): DemoAccountState {
             Number.isFinite(rawShield.dailyStartEquity) &&
             rawShield.dailyStartEquity > 0
               ? rawShield.dailyStartEquity
-              : Math.max(balance, 1),
+              : balance,
           maxEquity:
             typeof rawShield.maxEquity === 'number' && Number.isFinite(rawShield.maxEquity) && rawShield.maxEquity > 0
               ? Math.max(rawShield.maxEquity, balance)
-              : Math.max(balance, DEMO_INITIAL_BALANCE),
+              : balance,
         }
       : defShield;
 
-    return { balance, leverage, defaultLot, simMode, positions, pendingOrders, history, propShield };
+    const restored: DemoAccountState = {
+      balance,
+      leverage,
+      defaultLot,
+      simMode,
+      positions,
+      pendingOrders,
+      history,
+      propShield,
+    };
+
+    saveDemoAccount(restored);
+    return restored;
   } catch {
-    return createInitialDemoAccount();
+    const initial = createInitialDemoAccount();
+    saveDemoAccount(initial);
+    return initial;
   }
 }
 
 export function saveDemoAccount(state: DemoAccountState): void {
   try {
-    const safeBalance = Number.isFinite(state.balance) && state.balance >= 0 ? Number(state.balance.toFixed(2)) : DEMO_INITIAL_BALANCE;
+    const safeBalance =
+      typeof state.balance === 'number' && Number.isFinite(state.balance) && state.balance > 0
+        ? Number(state.balance.toFixed(2))
+        : DEMO_INITIAL_BALANCE;
     const normalized: DemoAccountState = {
       ...state,
       balance: safeBalance,
       leverage: LOCKED_DEMO_LEVERAGE,
-      defaultLot: Number.isFinite(state.defaultLot) && state.defaultLot >= 0.01 ? Number(state.defaultLot.toFixed(2)) : 0.1,
+      defaultLot:
+        Number.isFinite(state.defaultLot) && state.defaultLot >= 0.01
+          ? Number(state.defaultLot.toFixed(2))
+          : 0.1,
     };
-    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(normalized));
-    localStorage.setItem(DEMO_LOCAL_KEYS.balance, String(safeBalance));
-    localStorage.setItem(DEMO_LOCAL_KEYS.openTrades, JSON.stringify(normalized.positions));
-    localStorage.setItem(DEMO_LOCAL_KEYS.pendingOrders, JSON.stringify(normalized.pendingOrders));
-    localStorage.setItem(DEMO_LOCAL_KEYS.tradeHistory, JSON.stringify(normalized.history));
+
+    const serialized = JSON.stringify(normalized);
+    const balanceStr = safeBalance.toFixed(2);
+    const positionsStr = JSON.stringify(normalized.positions);
+    const limitsStr = JSON.stringify(normalized.pendingOrders);
+    const historyStr = JSON.stringify(normalized.history);
+
+    // Save both the consolidated object and all individual named keys
+    localStorage.setItem(DEMO_STORAGE_KEY, serialized);
+    localStorage.setItem('balance', balanceStr);
+    localStorage.setItem('demoBalance', balanceStr);
+    localStorage.setItem('openPositions', positionsStr);
+    localStorage.setItem('openTrades', positionsStr);
+    localStorage.setItem('limitOrders', limitsStr);
+    localStorage.setItem('pendingOrders', limitsStr);
+    localStorage.setItem('tradeHistory', historyStr);
   } catch {
     // ignore storage errors
   }

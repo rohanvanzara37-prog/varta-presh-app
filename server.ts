@@ -1359,6 +1359,7 @@ async function startServer() {
       ticker: string;
       dailyTicker?: string;
       spotAnchor?: 'XAU' | 'XAG' | 'US500' | 'US30' | 'EURUSD';
+      defaultAnchor?: number;
       precision: number;
       inceptionLabel: string;
     }
@@ -1368,6 +1369,7 @@ async function startServer() {
       ticker: 'XAU/USD',
       dailyTicker: 'GC=F',
       spotAnchor: 'XAU',
+      defaultAnchor: 3650.0,
       precision: 2,
       inceptionLabel: 'Aug 2000',
     },
@@ -1375,13 +1377,19 @@ async function startServer() {
       source: 'yahoo',
       ticker: 'EURUSD=X',
       spotAnchor: 'EURUSD',
+      defaultAnchor: 1.085,
       precision: 4,
       inceptionLabel: 'Dec 2003',
     },
+    GBPUSD: { source: 'yahoo', ticker: 'GBPUSD=X', defaultAnchor: 1.275, precision: 4, inceptionLabel: 'Dec 2003' },
+    USDJPY: { source: 'yahoo', ticker: 'USDJPY=X', defaultAnchor: 152.5, precision: 2, inceptionLabel: 'Dec 2003' },
+    AUDUSD: { source: 'yahoo', ticker: 'AUDUSD=X', defaultAnchor: 0.655, precision: 4, inceptionLabel: 'Dec 2003' },
+    USDCAD: { source: 'yahoo', ticker: 'USDCAD=X', defaultAnchor: 1.395, precision: 4, inceptionLabel: 'Dec 2003' },
     XAGUSD: {
       source: 'yahoo',
       ticker: 'SI=F',
       spotAnchor: 'XAG',
+      defaultAnchor: 33.2,
       precision: 2,
       inceptionLabel: 'Aug 2000',
     },
@@ -1390,6 +1398,7 @@ async function startServer() {
       ticker: 'ES=F',
       dailyTicker: '^GSPC',
       spotAnchor: 'US500',
+      defaultAnchor: 6010.0,
       precision: 2,
       inceptionLabel: 'Dec 1927',
     },
@@ -1398,12 +1407,47 @@ async function startServer() {
       ticker: 'YM=F',
       dailyTicker: '^DJI',
       spotAnchor: 'US30',
+      defaultAnchor: 44250.0,
       precision: 2,
       inceptionLabel: 'Jan 1985',
     },
+    NAS100: {
+      source: 'yahoo',
+      ticker: 'NQ=F',
+      dailyTicker: '^NDX',
+      defaultAnchor: 20950.0,
+      precision: 2,
+      inceptionLabel: 'Feb 1985',
+    },
+    NIFTY50: {
+      source: 'yahoo',
+      ticker: '^NSEI',
+      defaultAnchor: 24250.0,
+      precision: 2,
+      inceptionLabel: 'Sep 2007',
+    },
+    BANKNIFTY: {
+      source: 'yahoo',
+      ticker: '^NSEBANK',
+      defaultAnchor: 52100.0,
+      precision: 2,
+      inceptionLabel: 'Sep 2007',
+    },
+    AAPL: { source: 'yahoo', ticker: 'AAPL', defaultAnchor: 232.0, precision: 2, inceptionLabel: 'Dec 1980' },
+    TSLA: { source: 'yahoo', ticker: 'TSLA', defaultAnchor: 345.0, precision: 2, inceptionLabel: 'Jun 2010' },
+    NVDA: { source: 'yahoo', ticker: 'NVDA', defaultAnchor: 138.0, precision: 2, inceptionLabel: 'Jan 1999' },
+    MSFT: { source: 'yahoo', ticker: 'MSFT', defaultAnchor: 425.0, precision: 2, inceptionLabel: 'Mar 1986' },
+    AMZN: { source: 'yahoo', ticker: 'AMZN', defaultAnchor: 210.0, precision: 2, inceptionLabel: 'May 1997' },
+    META: { source: 'yahoo', ticker: 'META', defaultAnchor: 585.0, precision: 2, inceptionLabel: 'May 2012' },
+    RELIANCE: { source: 'yahoo', ticker: 'RELIANCE.NS', defaultAnchor: 1295.0, precision: 2, inceptionLabel: 'Jan 1996' },
+    TCS: { source: 'yahoo', ticker: 'TCS.NS', defaultAnchor: 4180.0, precision: 2, inceptionLabel: 'Aug 2004' },
+    HDFCBANK: { source: 'yahoo', ticker: 'HDFCBANK.NS', defaultAnchor: 1745.0, precision: 2, inceptionLabel: 'Jan 1996' },
+    INFY: { source: 'yahoo', ticker: 'INFY.NS', defaultAnchor: 1880.0, precision: 2, inceptionLabel: 'Jan 1996' },
+    TATAMOTORS: { source: 'yahoo', ticker: 'TATAMOTORS.NS', defaultAnchor: 815.0, precision: 2, inceptionLabel: 'Jan 1996' },
     USOIL: {
       source: 'yahoo',
       ticker: 'CL=F',
+      defaultAnchor: 72.5,
       precision: 2,
       inceptionLabel: 'Aug 2000',
     },
@@ -2084,6 +2128,10 @@ async function startServer() {
         if (Number.isFinite(p) && p > 0) return Number(p.toFixed(spec.precision));
       }
     }
+    if (spec.source === 'yahoo') {
+      const q = await fetchYahooQuote(spec.dailyTicker ?? spec.ticker, spec.precision);
+      if (q?.price && q.price > 0) return q.price;
+    }
     return null;
   }
 
@@ -2237,19 +2285,11 @@ async function startServer() {
         }
 
         if (bars.length === 0) {
-          // Synthesize continuous gapless fallback bars anchored to liveSpot so EUR/USD & commodities never stall
+          // Synthesize continuous gapless fallback bars anchored to liveSpot so markets never stall
           const anchor =
             typeof liveSpot === 'number' && liveSpot > 0
               ? liveSpot
-              : rawSym === 'EURUSD'
-                ? 1.085
-                : rawSym === 'XAGUSD'
-                  ? 33.2
-                  : rawSym === 'US500'
-                    ? 6010.0
-                    : rawSym === 'US30'
-                      ? 44250.0
-                      : 72.5;
+              : spec.defaultAnchor ?? 100.0;
           const ivSec = INTERVAL_SECONDS[rawIv] ?? 900;
           const nowBucket = Math.floor(Math.floor(Date.now() / 1000) / ivSec) * ivSec;
           const totalSynth = 360;
@@ -2938,6 +2978,147 @@ async function startServer() {
 
   app.post('/api/ai-deep-analysis', handleDeepAiAnalysis);
   app.post('/api/ai-analysis', handleDeepAiAnalysis);
+
+  const privacyPolicyHtml = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy for TREDAURA</title>
+  <style>
+    :root { color-scheme: light; }
+    body {
+      margin: 0;
+      padding: 24px 16px 48px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: #F8FAFC;
+      color: #0F172A;
+      line-height: 1.65;
+    }
+    main {
+      max-width: 720px;
+      margin: 0 auto;
+      background: #FFFFFF;
+      border: 1px solid #E2E8F0;
+      border-radius: 16px;
+      padding: 28px 24px;
+      box-shadow: 0 6px 24px -10px rgba(15, 23, 42, 0.08);
+    }
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #92400E;
+      background: #FEF3C7;
+      border: 1px solid #F59E0B;
+      border-radius: 999px;
+      padding: 3px 10px;
+      margin-bottom: 10px;
+    }
+    h1 { margin: 0 0 6px; font-size: 24px; line-height: 1.25; }
+    .date { margin: 0 0 22px; font-size: 13px; color: #64748B; font-weight: 600; }
+    h2 { margin: 22px 0 8px; font-size: 16px; color: #0F172A; }
+    p, li { font-size: 14px; color: #334155; }
+    ul { margin: 8px 0; padding-left: 20px; }
+    li { margin-bottom: 8px; }
+    .callout {
+      background: #FFFBEB;
+      border: 1px solid #FDE68A;
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin: 16px 0;
+    }
+    .contact {
+      background: #F8FAFC;
+      border: 1px solid #E2E8F0;
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin-top: 16px;
+    }
+    a { color: #0284C7; font-weight: 600; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .back { display: inline-block; margin-top: 22px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <main>
+    <span class="badge">TREDAURA</span>
+    <h1>Privacy Policy for TREDAURA</h1>
+    <p class="date">Effective Date: November 30, 2026</p>
+
+    <h2>1. Introduction</h2>
+    <p>
+      Welcome to TREDAURA ("we," "our," or "us"). We respect your privacy and are committed to
+      protecting it. This Privacy Policy explains how our mobile application ("TREDAURA") handles
+      user data.
+    </p>
+
+    <div class="callout">
+      <h2 style="margin-top:0;">2. Educational &amp; Demo Simulation Disclaimer</h2>
+      <p style="margin-bottom:0;">
+        TREDAURA is strictly an educational charting, market analysis, and virtual paper-trading
+        simulation app. All account balances (such as the $1,000 demo account), trades, and
+        AI-generated technical setups are simulated for learning and practice purposes only. The app
+        does not accept real-money deposits, process financial transactions for trading, or provide
+        SEBI-registered investment or financial advice.
+      </p>
+    </div>
+
+    <h2>3. Information We Collect</h2>
+    <ul>
+      <li>
+        <strong>Local App Data:</strong> Your demo balance, simulated trade history, and chart
+        preferences are stored locally on your device (via browser/app local storage) so your
+        practice progress is saved. We do not collect or store your personal bank details,
+        government IDs, or passwords.
+      </li>
+      <li>
+        <strong>Market &amp; News Data:</strong> The app fetches public market price feeds and
+        financial news headlines to display charts and educational updates.
+      </li>
+      <li>
+        <strong>Optional Diagnostics:</strong> Basic crash logs or performance data may be processed
+        by Google Play Services to improve app stability.
+      </li>
+    </ul>
+
+    <h2>4. Third-Party Services</h2>
+    <p>
+      Our app may use standard third-party services (such as Google Play Billing for optional Pro UI
+      features, if enabled). These services operate under their own respective privacy policies.
+    </p>
+
+    <h2>5. Children's Privacy</h2>
+    <p>
+      TREDAURA is intended for users aged 18 and above for educational market learning. We do not
+      knowingly collect personal information from children under 13.
+    </p>
+
+    <h2>6. Changes to This Policy</h2>
+    <p>
+      We may update this Privacy Policy from time to time. Any changes will be posted on this page
+      with an updated effective date.
+    </p>
+
+    <div class="contact">
+      <h2 style="margin-top:0;">7. Contact Us</h2>
+      <p style="margin-bottom:6px;">
+        If you have any questions or wish to report an issue regarding this Privacy Policy or the
+        app, please contact us at:
+      </p>
+      <p style="margin:0;">Email: <a href="mailto:rvanzare@gmail.com">rvanzare@gmail.com</a></p>
+    </div>
+
+    <a class="back" href="/">&larr; Back to TREDAURA App</a>
+  </main>
+</body>
+</html>`;
+
+  app.get(['/privacy-policy', '/privacy', '/privacy.html'], (_req, res) => {
+    res.status(200).type('html').send(privacyPolicyHtml);
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

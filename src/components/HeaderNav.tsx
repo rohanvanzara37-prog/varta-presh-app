@@ -115,7 +115,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
               className="h-1.5 w-1.5 rounded-full shrink-0"
               style={{ backgroundColor: openPositionsCount > 0 ? pnlColor : 'var(--vp-text)' }}
             />
-            <span>{openPositionsCount > 0 ? `${openPositionsCount}T` : 'PnL'}</span>
+            <span>PnL</span>
             <span className="font-mono-tabular font-bold">{formatUsd(demoFloatingPnl, true)}</span>
           </button>
 

@@ -21,6 +21,7 @@ import { HeaderNav } from './components/HeaderNav';
 import { MarketDetails } from './components/MarketDetails';
 import { NewsTerminalView } from './components/NewsTerminalView';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
 import type { ExecuteOrderOptions, SmcSymbol } from './components/ProSmcTerminal';
 import {
   DEFAULT_TYPOGRAPHY,
@@ -246,12 +247,21 @@ export default function App() {
 
   // $1,000 Paper Demo Account State (fully persisted)
   const [demoAccount, setDemoAccount] = useState<DemoAccountState>(() => loadDemoAccount());
+  const demoAccountRef = useRef<DemoAccountState>(demoAccount);
+  demoAccountRef.current = demoAccount;
   const [demoDrawerOpen, setDemoDrawerOpen] = useState(false);
-  const [marginCallActive, setMarginCallActive] = useState<boolean>(() => {
-    const initial = loadDemoAccount();
-    return initial.balance <= 0 && initial.positions.length === 0;
+  const [privacyModalOpen, setPrivacyModalOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.location.hash === '#privacy' || window.location.search.includes('privacy=1');
   });
+  const [marginCallActive, setMarginCallActive] = useState<boolean>(false);
   const [chartTickPrices, setChartTickPrices] = useState<Partial<Record<SmcSymbol, number>>>({});
+
+  useEffect(() => {
+    const onOpenPrivacy = () => setPrivacyModalOpen(true);
+    window.addEventListener('tredaura-open-privacy', onOpenPrivacy);
+    return () => window.removeEventListener('tredaura-open-privacy', onOpenPrivacy);
+  }, []);
 
   const triggeredIdsRef = useRef<Set<string>>(new Set());
 
@@ -598,10 +608,29 @@ export default function App() {
     };
   }, []);
 
-  // Persist Demo Account & compute merged live mark prices
+  // Persist Demo Account on every change & before tab/WebView close
   useEffect(() => {
     saveDemoAccount(demoAccount);
   }, [demoAccount]);
+
+  useEffect(() => {
+    const flushDemoState = () => {
+      saveDemoAccount(demoAccountRef.current);
+    };
+    window.addEventListener('pagehide', flushDemoState);
+    window.addEventListener('beforeunload', flushDemoState);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushDemoState();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushDemoState);
+      window.removeEventListener('beforeunload', flushDemoState);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   const handleLivePriceTick = useCallback((sym: SmcSymbol, price: number) => {
     if (!Number.isFinite(price) || price <= 0) return;
@@ -616,19 +645,9 @@ export default function App() {
   }, []);
 
   const liveSymbolPrices = useMemo<Partial<Record<SmcSymbol, number>>>(() => {
-    const merged: Partial<Record<SmcSymbol, number>> = {
-      XAUUSD: DEMO_SYMBOL_SPECS.XAUUSD.defaultPrice,
-      EURUSD: DEMO_SYMBOL_SPECS.EURUSD.defaultPrice,
-      XAGUSD: DEMO_SYMBOL_SPECS.XAGUSD.defaultPrice,
-      BTCUSDT: DEMO_SYMBOL_SPECS.BTCUSDT.defaultPrice,
-      ETHUSDT: DEMO_SYMBOL_SPECS.ETHUSDT.defaultPrice,
-      SOLUSDT: DEMO_SYMBOL_SPECS.SOLUSDT.defaultPrice,
-      BNBUSDT: DEMO_SYMBOL_SPECS.BNBUSDT.defaultPrice,
-      XRPUSDT: DEMO_SYMBOL_SPECS.XRPUSDT.defaultPrice,
-      US500: DEMO_SYMBOL_SPECS.US500.defaultPrice,
-      US30: DEMO_SYMBOL_SPECS.US30.defaultPrice,
-      USOIL: DEMO_SYMBOL_SPECS.USOIL.defaultPrice,
-    };
+    // Only populate verified live prices from marketAssets & chartTickPrices so startup
+    // never computes phantom drawdown or false SL/TP/limit triggers from static defaults.
+    const merged: Partial<Record<SmcSymbol, number>> = {};
     for (const asset of marketAssets) {
       if (asset.tvSymbol.includes('XAU')) merged.XAUUSD = asset.livePrice;
       else if (asset.tvSymbol.includes('EUR')) merged.EURUSD = asset.livePrice;
@@ -664,6 +683,10 @@ export default function App() {
   }, [demoMetrics.equity, demoAccount.propShield.maxEquity]);
 
   const activeDemoSymbol = useMemo<SmcSymbol>(() => {
+    if (selectedMarketSymbol.includes('GBPUSD')) return 'GBPUSD';
+    if (selectedMarketSymbol.includes('USDJPY')) return 'USDJPY';
+    if (selectedMarketSymbol.includes('AUDUSD')) return 'AUDUSD';
+    if (selectedMarketSymbol.includes('USDCAD')) return 'USDCAD';
     if (selectedMarketSymbol.includes('EUR')) return 'EURUSD';
     if (selectedMarketSymbol.includes('BTC')) return 'BTCUSDT';
     if (selectedMarketSymbol.includes('ETH')) return 'ETHUSDT';
@@ -671,8 +694,22 @@ export default function App() {
     if (selectedMarketSymbol.includes('BNB')) return 'BNBUSDT';
     if (selectedMarketSymbol.includes('XRP')) return 'XRPUSDT';
     if (selectedMarketSymbol.includes('XAG')) return 'XAGUSD';
+    if (selectedMarketSymbol.includes('BANKNIFTY')) return 'BANKNIFTY';
+    if (selectedMarketSymbol.includes('NIFTY')) return 'NIFTY50';
+    if (selectedMarketSymbol.includes('NAS100') || selectedMarketSymbol.includes('NDX')) return 'NAS100';
     if (selectedMarketSymbol.includes('DJI') || selectedMarketSymbol.includes('US30')) return 'US30';
     if (selectedMarketSymbol.includes('SPX') || selectedMarketSymbol.includes('US500')) return 'US500';
+    if (selectedMarketSymbol.includes('AAPL')) return 'AAPL';
+    if (selectedMarketSymbol.includes('TSLA')) return 'TSLA';
+    if (selectedMarketSymbol.includes('NVDA')) return 'NVDA';
+    if (selectedMarketSymbol.includes('MSFT')) return 'MSFT';
+    if (selectedMarketSymbol.includes('AMZN')) return 'AMZN';
+    if (selectedMarketSymbol.includes('META')) return 'META';
+    if (selectedMarketSymbol.includes('RELIANCE')) return 'RELIANCE';
+    if (selectedMarketSymbol.includes('TCS')) return 'TCS';
+    if (selectedMarketSymbol.includes('HDFCBANK')) return 'HDFCBANK';
+    if (selectedMarketSymbol.includes('INFY')) return 'INFY';
+    if (selectedMarketSymbol.includes('TATAMOTORS')) return 'TATAMOTORS';
     if (selectedMarketSymbol.includes('USOIL')) return 'USOIL';
     return 'XAUUSD';
   }, [selectedMarketSymbol]);
@@ -1060,7 +1097,9 @@ export default function App() {
   }, []);
 
   const handleResetDemoAccount = useCallback(() => {
-    setDemoAccount(createInitialDemoAccount());
+    const fresh = createInitialDemoAccount();
+    saveDemoAccount(fresh);
+    setDemoAccount(fresh);
     setMarginCallActive(false);
   }, []);
 
@@ -1298,31 +1337,13 @@ export default function App() {
     });
   }, [liveSymbolPrices, demoAccount.positions, demoAccount.simMode, demoAccount.propShield.soundEnabled, demoAccount.propShield.hapticsEnabled, createClosedRow]);
 
-  // Strict Margin Call / Stop-Out Guard (only on verified finite equity <= 0)
+  // Non-destructive Margin Warning Flag (never wipes open trades or zeros balance on reload)
   useEffect(() => {
-    if (demoAccount.positions.length > 0 && Number.isFinite(demoMetrics.equity) && demoMetrics.equity <= 0) {
-      setMarginCallActive(true);
-      setDemoAccount((prev) => {
-        if (prev.positions.length === 0) return { ...prev, balance: 0 };
-        const now = Date.now();
-        const liquidated = prev.positions.map((pos) => {
-          const spec = DEMO_SYMBOL_SPECS[pos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-          const closePrice = liveSymbolPrices[pos.symbol] ?? pos.entryPrice ?? spec.defaultPrice;
-          return createClosedRow(pos, closePrice, pos.lots, now, prev.simMode);
-        });
-        return {
-          ...prev,
-          balance: 0,
-          positions: [],
-          history: [...liquidated, ...prev.history].slice(0, 150),
-        };
-      });
-    } else if (demoAccount.balance <= 0 && demoAccount.positions.length === 0) {
-      setMarginCallActive(true);
-    } else if (demoAccount.balance > 0 && marginCallActive) {
-      setMarginCallActive(false);
+    const isDepleted = demoAccount.balance <= 0;
+    if (isDepleted !== marginCallActive) {
+      setMarginCallActive(isDepleted);
     }
-  }, [demoAccount.positions.length, demoAccount.balance, demoMetrics.equity, liveSymbolPrices, createClosedRow, marginCallActive]);
+  }, [demoAccount.balance, marginCallActive]);
 
   const introSplashOverlay = showIntroSplash ? (
     <div
@@ -1393,6 +1414,11 @@ export default function App() {
           onUpdateTradeEmotion={handleUpdateTradeEmotion}
           onResetAccount={handleResetDemoAccount}
           onSetCustomBalance={handleSetCustomBalance}
+          onOpenPrivacyPolicy={() => setPrivacyModalOpen(true)}
+        />
+        <PrivacyPolicyModal
+          isOpen={privacyModalOpen}
+          onClose={() => setPrivacyModalOpen(false)}
         />
         <OfflineIndicator />
       </div>
@@ -1501,6 +1527,10 @@ export default function App() {
               const tvMap: Record<string, string> = {
                 XAUUSD: 'OANDA:XAUUSD',
                 EURUSD: 'FX:EURUSD',
+                GBPUSD: 'FX:GBPUSD',
+                USDJPY: 'FX:USDJPY',
+                AUDUSD: 'FX:AUDUSD',
+                USDCAD: 'FX:USDCAD',
                 XAGUSD: 'OANDA:XAGUSD',
                 BTCUSDT: 'BINANCE:BTCUSDT',
                 ETHUSDT: 'BINANCE:ETHUSDT',
@@ -1509,6 +1539,20 @@ export default function App() {
                 XRPUSDT: 'BINANCE:XRPUSDT',
                 US500: 'FOREXCOM:SPXUSD',
                 US30: 'TVC:DJI',
+                NAS100: 'PEPPERSTONE:NAS100',
+                NIFTY50: 'NSE:NIFTY',
+                BANKNIFTY: 'NSE:BANKNIFTY',
+                AAPL: 'NASDAQ:AAPL',
+                TSLA: 'NASDAQ:TSLA',
+                NVDA: 'NASDAQ:NVDA',
+                MSFT: 'NASDAQ:MSFT',
+                AMZN: 'NASDAQ:AMZN',
+                META: 'NASDAQ:META',
+                RELIANCE: 'NSE:RELIANCE',
+                TCS: 'NSE:TCS',
+                HDFCBANK: 'NSE:HDFCBANK',
+                INFY: 'NSE:INFY',
+                TATAMOTORS: 'NSE:TATAMOTORS',
                 USOIL: 'TVC:USOIL',
               };
               setSelectedMarketSymbol(tvMap[sym] ?? 'OANDA:XAUUSD');
@@ -1611,6 +1655,12 @@ export default function App() {
         onUpdateTradeEmotion={handleUpdateTradeEmotion}
         onResetAccount={handleResetDemoAccount}
         onSetCustomBalance={handleSetCustomBalance}
+        onOpenPrivacyPolicy={() => setPrivacyModalOpen(true)}
+      />
+
+      <PrivacyPolicyModal
+        isOpen={privacyModalOpen}
+        onClose={() => setPrivacyModalOpen(false)}
       />
 
       <BottomNavBar activeTab={activeTab} onSelectTab={handleSelectTab} />

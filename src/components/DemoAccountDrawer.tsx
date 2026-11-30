@@ -70,6 +70,7 @@ interface DemoAccountDrawerProps {
   onUpdateTradeEmotion: (tradeId: string, emotion: TradeEmotionTag) => void;
   onResetAccount: () => void;
   onSetCustomBalance: (balance: number) => void;
+  onOpenPrivacyPolicy?: () => void;
 }
 
 const LOT_PRESETS = [0.01, 0.05, 0.1, 0.5, 1.0];
@@ -102,6 +103,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
   onUpdateTradeEmotion,
   onResetAccount,
   onSetCustomBalance,
+  onOpenPrivacyPolicy,
 }) => {
   const [orderSymbol, setOrderSymbol] = useState<SmcSymbol>(activeSymbol);
   const [orderLots, setOrderLots] = useState<number>(account.defaultLot);
@@ -303,7 +305,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:opacity-90 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--vp-text)] cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="h-3 w-3 text-[var(--vp-muted)]" />
-              Reset $1,000 Demo
+              Reset to $1,000
             </button>
             <button
               type="button"
@@ -364,7 +366,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                 onClick={() => setConfirmingReset(true)}
                 className="shrink-0 rounded-lg bg-[#089981] hover:brightness-110 px-2.5 py-1.5 text-[11px] font-bold text-[#FFFFFF] cursor-pointer whitespace-nowrap"
               >
-                Reset $1,000 Demo
+                Reset to $1,000
               </button>
             </div>
           )}
@@ -1111,9 +1113,18 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
 
         {/* Pro Version & Compliance Footer */}
         <footer className="shrink-0 border-t border-[var(--vp-border)] bg-[var(--vp-surface)] px-3.5 py-2 text-center space-y-0.5">
-          <p className="text-[10px] font-semibold tracking-tight text-[var(--vp-muted)]">
-            TREDAURA Pro v1.0 • AI Market Analytics &amp; Paper Trading Simulator
-          </p>
+          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[10px] font-semibold tracking-tight text-[var(--vp-muted)]">
+            <span>TREDAURA Pro v1.0 • AI Market Analytics &amp; Paper Trading Simulator</span>
+            {onOpenPrivacyPolicy && (
+              <button
+                type="button"
+                onClick={onOpenPrivacyPolicy}
+                className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+              >
+                Privacy Policy
+              </button>
+            )}
+          </div>
           <p className="text-[9.5px] leading-tight text-[var(--vp-muted)]">
             Simulated Demo Environment — For educational &amp; chart analysis purposes only. Not financial advice.
           </p>

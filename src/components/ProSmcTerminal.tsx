@@ -101,15 +101,33 @@ export type { OmyeEngineState, SmcAnalysisState, ZoneRange } from '../utils/char
 export type SmcSymbol =
   | 'XAUUSD'
   | 'EURUSD'
+  | 'GBPUSD'
+  | 'USDJPY'
+  | 'AUDUSD'
+  | 'USDCAD'
   | 'XAGUSD'
+  | 'USOIL'
+  | 'US500'
+  | 'US30'
+  | 'NAS100'
+  | 'NIFTY50'
+  | 'BANKNIFTY'
+  | 'AAPL'
+  | 'TSLA'
+  | 'NVDA'
+  | 'MSFT'
+  | 'AMZN'
+  | 'META'
+  | 'RELIANCE'
+  | 'TCS'
+  | 'HDFCBANK'
+  | 'INFY'
+  | 'TATAMOTORS'
   | 'BTCUSDT'
   | 'ETHUSDT'
   | 'SOLUSDT'
   | 'BNBUSDT'
-  | 'XRPUSDT'
-  | 'US500'
-  | 'US30'
-  | 'USOIL';
+  | 'XRPUSDT';
 
 export type SmcTimeframe = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1d' | '1w';
 
@@ -279,23 +297,57 @@ interface SymbolMeta {
   value: SmcSymbol;
   shortLabel: string;
   label: string;
+  category: 'Metals & Oil' | 'Forex' | 'Indices' | 'US Stocks' | 'Indian Stocks' | 'Crypto';
   isCrypto: boolean;
   precision: number;
   minMove: number;
 }
 
 const SYMBOL_OPTIONS: Array<SymbolMeta & { tvSymbol: string }> = [
-  { value: 'XAUUSD', tvSymbol: 'OANDA:XAUUSD', shortLabel: 'XAU/USD', label: 'XAU/USD · Gold', isCrypto: false, precision: 2, minMove: 0.01 },
-  { value: 'BTCUSDT', tvSymbol: 'BINANCE:BTCUSDT', shortLabel: 'BTC/USD', label: 'BTC/USD · Bitcoin', isCrypto: true, precision: 2, minMove: 0.01 },
-  { value: 'ETHUSDT', tvSymbol: 'BINANCE:ETHUSDT', shortLabel: 'ETH/USD', label: 'ETH/USD · Ethereum', isCrypto: true, precision: 2, minMove: 0.01 },
-  { value: 'EURUSD', tvSymbol: 'FX:EURUSD', shortLabel: 'EUR/USD', label: 'EUR/USD · Euro', isCrypto: false, precision: 4, minMove: 0.0001 },
-  { value: 'XAGUSD', tvSymbol: 'OANDA:XAGUSD', shortLabel: 'XAG/USD', label: 'XAG/USD · Silver', isCrypto: false, precision: 2, minMove: 0.01 },
-  { value: 'SOLUSDT', tvSymbol: 'BINANCE:SOLUSDT', shortLabel: 'SOL/USD', label: 'SOL/USD · Solana', isCrypto: true, precision: 2, minMove: 0.01 },
-  { value: 'US500', tvSymbol: 'FOREXCOM:SPXUSD', shortLabel: 'US500', label: 'US500 · S&P 500', isCrypto: false, precision: 2, minMove: 0.01 },
-  { value: 'US30', tvSymbol: 'TVC:DJI', shortLabel: 'US30', label: 'US30 · Dow Jones', isCrypto: false, precision: 2, minMove: 0.1 },
-  { value: 'USOIL', tvSymbol: 'TVC:USOIL', shortLabel: 'USOIL', label: 'USOIL · WTI Crude', isCrypto: false, precision: 2, minMove: 0.01 },
-  { value: 'BNBUSDT', tvSymbol: 'BINANCE:BNBUSDT', shortLabel: 'BNB/USD', label: 'BNB/USD · BNB', isCrypto: true, precision: 2, minMove: 0.01 },
-  { value: 'XRPUSDT', tvSymbol: 'BINANCE:XRPUSDT', shortLabel: 'XRP/USD', label: 'XRP/USD · Ripple', isCrypto: true, precision: 4, minMove: 0.0001 },
+  // Metals & Oil
+  { value: 'XAUUSD', tvSymbol: 'OANDA:XAUUSD', shortLabel: 'XAU/USD', label: 'XAU/USD · Gold', category: 'Metals & Oil', isCrypto: false, precision: 2, minMove: 0.01 },
+  { value: 'XAGUSD', tvSymbol: 'OANDA:XAGUSD', shortLabel: 'XAG/USD', label: 'XAG/USD · Silver', category: 'Metals & Oil', isCrypto: false, precision: 2, minMove: 0.01 },
+  { value: 'USOIL', tvSymbol: 'TVC:USOIL', shortLabel: 'USOIL', label: 'USOIL · WTI Crude', category: 'Metals & Oil', isCrypto: false, precision: 2, minMove: 0.01 },
+  // Forex
+  { value: 'EURUSD', tvSymbol: 'FX:EURUSD', shortLabel: 'EUR/USD', label: 'EUR/USD · Euro', category: 'Forex', isCrypto: false, precision: 4, minMove: 0.0001 },
+  { value: 'GBPUSD', tvSymbol: 'FX:GBPUSD', shortLabel: 'GBP/USD', label: 'GBP/USD · Pound', category: 'Forex', isCrypto: false, precision: 4, minMove: 0.0001 },
+  { value: 'USDJPY', tvSymbol: 'FX:USDJPY', shortLabel: 'USD/JPY', label: 'USD/JPY · Yen', category: 'Forex', isCrypto: false, precision: 2, minMove: 0.01 },
+  { value: 'AUDUSD', tvSymbol: 'FX:AUDUSD', shortLabel: 'AUD/USD', label: 'AUD/USD · Aussie', category: 'Forex', isCrypto: false, precision: 4, minMove: 0.0001 },
+  { value: 'USDCAD', tvSymbol: 'FX:USDCAD', shortLabel: 'USD/CAD', label: 'USD/CAD · Loonie', category: 'Forex', isCrypto: false, precision: 4, minMove: 0.0001 },
+  // Indices
+  { value: 'US500', tvSymbol: 'FOREXCOM:SPXUSD', shortLabel: 'US500', label: 'US500 · S&P 500', category: 'Indices', isCrypto: false, precision: 2, minMove: 0.01 },
+  { value: 'US30', tvSymbol: 'TVC:DJI', shortLabel: 'US30', label: 'US30 · Dow Jones', category: 'Indices', isCrypto: false, precision: 2, minMove: 0.1 },
+  { value: 'NAS100', tvSymbol: 'PEPPERSTONE:NAS100', shortLabel: 'NAS100', label: 'NAS100 · Nasdaq 100', category: 'Indices', isCrypto: false, precision: 2, minMove: 0.1 },
+  { value: 'NIFTY50', tvSymbol: 'NSE:NIFTY', shortLabel: 'NIFTY 50', label: 'NIFTY 50 · India', category: 'Indices', isCrypto: false, precision: 2, minMove: 0.05 },
+  { value: 'BANKNIFTY', tvSymbol: 'NSE:BANKNIFTY', shortLabel: 'BANKNIFTY', label: 'BANK NIFTY · India', category: 'Indices', isCrypto: false, precision: 2, minMove: 0.05 },
+  // US Stocks
+  { value: 'AAPL', tvSymbol: 'NASDAQ:AAPL', shortLabel: 'AAPL', label: 'AAPL · Apple Inc', category: 'US Stocks', isCrypto: false, precision: 2, minMove: 0.01 },
+  { value: 'TSLA', tvSymbol: 'NASDAQ:TSLA', shortLabel: 'TSLA', label: 'TSLA · Tesla Inc', category: 'US Stocks', isCrypto: false, precision: 2, minMove: 0.01 },
+  { value: 'NVDA', tvSymbol: 'NASDAQ:NVDA', shortLabel: 'NVDA', label: 'NVDA · Nvidia Corp', category: 'US Stocks', isCrypto: false, precision: 2, minMove: 0.01 },
+  { value: 'MSFT', tvSymbol: 'NASDAQ:MSFT', shortLabel: 'MSFT', label: 'MSFT · Microsoft', category: 'US Stocks', isCrypto: false, precision: 2, minMove: 0.01 },
+  { value: 'AMZN', tvSymbol: 'NASDAQ:AMZN', shortLabel: 'AMZN', label: 'AMZN · Amazon', category: 'US Stocks', isCrypto: false, precision: 2, minMove: 0.01 },
+  { value: 'META', tvSymbol: 'NASDAQ:META', shortLabel: 'META', label: 'META · Meta Platforms', category: 'US Stocks', isCrypto: false, precision: 2, minMove: 0.01 },
+  // Indian Stocks (NSE)
+  { value: 'RELIANCE', tvSymbol: 'NSE:RELIANCE', shortLabel: 'RELIANCE', label: 'RELIANCE · NSE', category: 'Indian Stocks', isCrypto: false, precision: 2, minMove: 0.05 },
+  { value: 'TCS', tvSymbol: 'NSE:TCS', shortLabel: 'TCS', label: 'TCS · NSE', category: 'Indian Stocks', isCrypto: false, precision: 2, minMove: 0.05 },
+  { value: 'HDFCBANK', tvSymbol: 'NSE:HDFCBANK', shortLabel: 'HDFCBANK', label: 'HDFCBANK · NSE', category: 'Indian Stocks', isCrypto: false, precision: 2, minMove: 0.05 },
+  { value: 'INFY', tvSymbol: 'NSE:INFY', shortLabel: 'INFY', label: 'INFY · NSE', category: 'Indian Stocks', isCrypto: false, precision: 2, minMove: 0.05 },
+  { value: 'TATAMOTORS', tvSymbol: 'NSE:TATAMOTORS', shortLabel: 'TATAMOTORS', label: 'TATAMOTORS · NSE', category: 'Indian Stocks', isCrypto: false, precision: 2, minMove: 0.05 },
+  // Crypto
+  { value: 'BTCUSDT', tvSymbol: 'BINANCE:BTCUSDT', shortLabel: 'BTC/USD', label: 'BTC/USD · Bitcoin', category: 'Crypto', isCrypto: true, precision: 2, minMove: 0.01 },
+  { value: 'ETHUSDT', tvSymbol: 'BINANCE:ETHUSDT', shortLabel: 'ETH/USD', label: 'ETH/USD · Ethereum', category: 'Crypto', isCrypto: true, precision: 2, minMove: 0.01 },
+  { value: 'SOLUSDT', tvSymbol: 'BINANCE:SOLUSDT', shortLabel: 'SOL/USD', label: 'SOL/USD · Solana', category: 'Crypto', isCrypto: true, precision: 2, minMove: 0.01 },
+  { value: 'BNBUSDT', tvSymbol: 'BINANCE:BNBUSDT', shortLabel: 'BNB/USD', label: 'BNB/USD · BNB', category: 'Crypto', isCrypto: true, precision: 2, minMove: 0.01 },
+  { value: 'XRPUSDT', tvSymbol: 'BINANCE:XRPUSDT', shortLabel: 'XRP/USD', label: 'XRP/USD · Ripple', category: 'Crypto', isCrypto: true, precision: 4, minMove: 0.0001 },
+];
+
+const SYMBOL_CATEGORY_ORDER: SymbolMeta['category'][] = [
+  'Metals & Oil',
+  'Forex',
+  'Indices',
+  'US Stocks',
+  'Indian Stocks',
+  'Crypto',
 ];
 
 const TIMEFRAME_OPTIONS: { value: SmcTimeframe; label: string }[] = [
@@ -322,10 +374,28 @@ const COMPACT_TIMEFRAMES: { value: SmcTimeframe; label: string }[] = [
 function mapTvSymbolToSmc(tvSymbol?: string): SmcSymbol | null {
   if (!tvSymbol) return null;
   if (tvSymbol.includes('XAU')) return 'XAUUSD';
+  if (tvSymbol.includes('GBPUSD')) return 'GBPUSD';
+  if (tvSymbol.includes('USDJPY')) return 'USDJPY';
+  if (tvSymbol.includes('AUDUSD')) return 'AUDUSD';
+  if (tvSymbol.includes('USDCAD')) return 'USDCAD';
   if (tvSymbol.includes('EUR')) return 'EURUSD';
   if (tvSymbol.includes('XAG')) return 'XAGUSD';
+  if (tvSymbol.includes('BANKNIFTY')) return 'BANKNIFTY';
+  if (tvSymbol.includes('NIFTY')) return 'NIFTY50';
+  if (tvSymbol.includes('NAS100') || tvSymbol.includes('NDX')) return 'NAS100';
   if (tvSymbol.includes('SPX') || tvSymbol.includes('US500')) return 'US500';
   if (tvSymbol.includes('DJI') || tvSymbol.includes('US30')) return 'US30';
+  if (tvSymbol.includes('AAPL')) return 'AAPL';
+  if (tvSymbol.includes('TSLA')) return 'TSLA';
+  if (tvSymbol.includes('NVDA')) return 'NVDA';
+  if (tvSymbol.includes('MSFT')) return 'MSFT';
+  if (tvSymbol.includes('AMZN')) return 'AMZN';
+  if (tvSymbol.includes('META')) return 'META';
+  if (tvSymbol.includes('RELIANCE')) return 'RELIANCE';
+  if (tvSymbol.includes('TCS')) return 'TCS';
+  if (tvSymbol.includes('HDFCBANK')) return 'HDFCBANK';
+  if (tvSymbol.includes('INFY')) return 'INFY';
+  if (tvSymbol.includes('TATAMOTORS')) return 'TATAMOTORS';
   if (tvSymbol.includes('USOIL')) return 'USOIL';
   if (tvSymbol.includes('BTC')) return 'BTCUSDT';
   if (tvSymbol.includes('ETH')) return 'ETHUSDT';
@@ -767,6 +837,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const isTouchPanningRef = useRef<boolean>(false);
   const isMouseDraggingRef = useRef<boolean>(false);
   const isDraggingPriceAxisRef = useRef<boolean>(false);
+  const manualPriceScaleRef = useRef<boolean>(false);
   const touchPanCooldownUntilRef = useRef<number>(0);
   const isScrolledHistoryRef = useRef<boolean>(false);
   const shiftOnNewBarRef = useRef<boolean>(true);
@@ -1110,15 +1181,36 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
       const rect = el.getBoundingClientRect();
       const paneW = chart.paneSize(0).width || Math.max(120, rect.width - 74);
-      isDraggingPriceAxisRef.current = clientX - rect.left >= paneW - 2;
+      isDraggingPriceAxisRef.current = clientX - rect.left >= paneW - 8;
     };
 
-    let touchGestureMode: 'pan' | 'crosshair' | null = null;
+    const getCurrentPriceVisibleRange = (): { from: number; to: number } | null => {
+      try {
+        const direct = chart.priceScale('right').getVisibleRange();
+        if (direct && Number.isFinite(direct.from) && Number.isFinite(direct.to) && direct.to > direct.from) {
+          return direct;
+        }
+        const rect = el.getBoundingClientRect();
+        const paneH = chart.paneSize(0).height || Math.max(100, rect.height - 26);
+        const topPrice = candleSeries.coordinateToPrice(0);
+        const botPrice = candleSeries.coordinateToPrice(paneH);
+        if (topPrice !== null && botPrice !== null && Number.isFinite(Number(topPrice)) && Number.isFinite(Number(botPrice))) {
+          const from = Math.min(Number(topPrice), Number(botPrice));
+          const to = Math.max(Number(topPrice), Number(botPrice));
+          if (to > from) return { from, to };
+        }
+      } catch {
+        // ignore
+      }
+      return null;
+    };
+
+    let touchGestureMode: 'pan' | 'crosshair' | 'price-scale' | null = null;
     let touchTotalDistance = 0;
 
     const updateCrosshairFromPointer = (clientX: number, clientY: number, force = false) => {
       if (activeDrawToolRef.current !== 'none') return;
-      if (!isScrolledHistoryRef.current && isDraggingPriceAxisRef.current && !force) return;
+      if (isDraggingPriceAxisRef.current && !force) return;
 
       const rect = el.getBoundingClientRect();
       const paneW = chart.paneSize(0).width || Math.max(120, rect.width - 74);
@@ -1202,6 +1294,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     let touchStartX: number | null = null;
     let touchStartY: number | null = null;
     let touchStartRange: { from: number; to: number } | null = null;
+    let priceScaleStartRange: { from: number; to: number } | null = null;
+    let lastAxisTapTs = 0;
 
     const handleTouchStart = (e: TouchEvent) => {
       if (e.touches.length === 1) {
@@ -1216,6 +1310,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
         }
         updateAxisDragFlag(e.touches[0]?.clientX);
+        if (isDraggingPriceAxisRef.current) {
+          touchGestureMode = 'price-scale';
+          priceScaleStartRange = getCurrentPriceVisibleRange();
+        }
       }
       scheduleOverlayTick();
     };
@@ -1229,6 +1327,31 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         const absX = Math.abs(deltaX);
         const absY = Math.abs(deltaY);
         touchTotalDistance = Math.max(touchTotalDistance, Math.hypot(deltaX, deltaY));
+
+        if (touchGestureMode === 'price-scale') {
+          if (e.cancelable) {
+            e.preventDefault();
+          }
+          if (priceScaleStartRange) {
+            const factor = Math.max(0.15, Math.min(6.0, Math.exp(deltaY * 0.0065)));
+            const mid = (priceScaleStartRange.from + priceScaleStartRange.to) / 2;
+            const halfSpan = ((priceScaleStartRange.to - priceScaleStartRange.from) / 2) * factor;
+            if (Number.isFinite(halfSpan) && halfSpan > 0) {
+              manualPriceScaleRef.current = true;
+              try {
+                chart.priceScale('right').applyOptions({ autoScale: false });
+                chart.priceScale('right').setVisibleRange({
+                  from: mid - halfSpan,
+                  to: mid + halfSpan,
+                });
+              } catch {
+                // ignore
+              }
+            }
+          }
+          scheduleOverlayTick();
+          return;
+        }
 
         if (touchGestureMode === null) {
           if (absX > absY + 4 && absX > 6) {
@@ -1281,13 +1404,28 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
     };
 
-    const handleTouchEnd = (e: TouchEvent) => {
+    const handleTouchEnd = () => {
       if (touchStartX !== null && touchStartY !== null && touchTotalDistance < 8) {
-        updateCrosshairFromPointer(touchStartX, touchStartY, true);
+        if (touchGestureMode === 'price-scale') {
+          const now = Date.now();
+          if (now - lastAxisTapTs < 340) {
+            manualPriceScaleRef.current = false;
+            chart.priceScale('right').applyOptions({
+              autoScale: true,
+              scaleMargins: { top: 0.15, bottom: 0.15 },
+            });
+            lastAxisTapTs = 0;
+          } else {
+            lastAxisTapTs = now;
+          }
+        } else {
+          updateCrosshairFromPointer(touchStartX, touchStartY, true);
+        }
       }
       touchStartX = null;
       touchStartY = null;
       touchStartRange = null;
+      priceScaleStartRange = null;
       touchGestureMode = null;
       touchTotalDistance = 0;
       isTouchPanningRef.current = false;
@@ -1296,13 +1434,39 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       flushLatestQuoteOnRelease();
       scheduleOverlayTick();
     };
+    let mouseAxisStartY: number | null = null;
+    let mouseAxisStartRange: { from: number; to: number } | null = null;
     const handleMouseDown = (e: MouseEvent) => {
       if (e.button === 0) {
         isMouseDraggingRef.current = true;
         updateAxisDragFlag(e.clientX);
+        if (isDraggingPriceAxisRef.current) {
+          manualPriceScaleRef.current = true;
+          mouseAxisStartY = e.clientY;
+          mouseAxisStartRange = getCurrentPriceVisibleRange();
+        }
       }
     };
     const handleMouseMove = (e: MouseEvent) => {
+      if (isDraggingPriceAxisRef.current && isMouseDraggingRef.current && mouseAxisStartY !== null && mouseAxisStartRange) {
+        const deltaY = e.clientY - mouseAxisStartY;
+        const factor = Math.max(0.15, Math.min(6.0, Math.exp(deltaY * 0.0065)));
+        const mid = (mouseAxisStartRange.from + mouseAxisStartRange.to) / 2;
+        const halfSpan = ((mouseAxisStartRange.to - mouseAxisStartRange.from) / 2) * factor;
+        if (Number.isFinite(halfSpan) && halfSpan > 0) {
+          try {
+            chart.priceScale('right').applyOptions({ autoScale: false });
+            chart.priceScale('right').setVisibleRange({
+              from: mid - halfSpan,
+              to: mid + halfSpan,
+            });
+          } catch {
+            // ignore
+          }
+        }
+        scheduleOverlayTick();
+        return;
+      }
       if (isMouseDraggingRef.current || e.buttons > 0) {
         scheduleOverlayTick();
       }
@@ -1311,6 +1475,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const wasDragging = isMouseDraggingRef.current;
       isMouseDraggingRef.current = false;
       isDraggingPriceAxisRef.current = false;
+      mouseAxisStartY = null;
+      mouseAxisStartRange = null;
       if (wasDragging) {
         flushLatestQuoteOnRelease();
       }
@@ -1333,7 +1499,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         updateCrosshairFromPointer(e.clientX, e.clientY);
       }
     };
-    const handleDblClick = () => {
+    const handleDblClick = (e: MouseEvent) => {
+      const rect = el.getBoundingClientRect();
+      const paneW = chart.paneSize(0).width || Math.max(120, rect.width - 74);
+      if (e.clientX - rect.left >= paneW - 8) {
+        manualPriceScaleRef.current = false;
+        chart.priceScale('right').applyOptions({
+          autoScale: true,
+          scaleMargins: { top: 0.15, bottom: 0.15 },
+        });
+        scheduleOverlayTick();
+        return;
+      }
       try {
         chart.clearCrosshairPosition();
       } catch {
@@ -1381,7 +1558,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           }
         }
         setIsScrolledHistory((prev) => (prev === scrolledBack ? prev : scrolledBack));
-        if (!isDraggingPriceAxisRef.current && !chart.priceScale('right').options().autoScale) {
+        if (!manualPriceScaleRef.current && !isDraggingPriceAxisRef.current && !chart.priceScale('right').options().autoScale) {
           chart.priceScale('right').applyOptions({
             autoScale: true,
             scaleMargins: { top: 0.15, bottom: 0.15 },
@@ -1747,10 +1924,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const rightMarginBars = Math.max(6, Math.round(totalSlotBars * 0.2));
     const candleBars = Math.max(18, Math.min(candles.length, totalSlotBars - rightMarginBars));
 
-    chart.priceScale('right').applyOptions({
-      autoScale: true,
-      scaleMargins: { top: 0.15, bottom: 0.15 },
-    });
+    if (!preserveHistoryIfScrolled) {
+      manualPriceScaleRef.current = false;
+    }
+    if (!manualPriceScaleRef.current) {
+      chart.priceScale('right').applyOptions({
+        autoScale: true,
+        scaleMargins: { top: 0.15, bottom: 0.15 },
+      });
+    }
 
     if (preserveHistoryIfScrolled && isScrolledHistoryRef.current) {
       const currentRange = lockedLogicalRangeRef.current ?? chart.timeScale().getVisibleLogicalRange();
@@ -1812,10 +1994,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     shiftOnNewBarRef.current = nearLive;
     if (!nearLive) lockedLogicalRangeRef.current = nextRange;
     ts.applyOptions({ rightOffset: nextRightOffset, shiftVisibleRangeOnNewBar: nearLive });
-    chart.priceScale('right').applyOptions({
-      autoScale: true,
-      scaleMargins: { top: 0.15, bottom: 0.15 },
-    });
+    if (!manualPriceScaleRef.current) {
+      chart.priceScale('right').applyOptions({
+        autoScale: true,
+        scaleMargins: { top: 0.15, bottom: 0.15 },
+      });
+    }
     isProgrammaticRangeRef.current = true;
     try {
       ts.setVisibleLogicalRange(nextRange);
@@ -1842,10 +2026,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     shiftOnNewBarRef.current = nearLive;
     if (!nearLive) lockedLogicalRangeRef.current = nextRange;
     ts.applyOptions({ rightOffset: nextRightOffset, shiftVisibleRangeOnNewBar: nearLive });
-    chart.priceScale('right').applyOptions({
-      autoScale: true,
-      scaleMargins: { top: 0.15, bottom: 0.15 },
-    });
+    if (!manualPriceScaleRef.current) {
+      chart.priceScale('right').applyOptions({
+        autoScale: true,
+        scaleMargins: { top: 0.15, bottom: 0.15 },
+      });
+    }
     isProgrammaticRangeRef.current = true;
     try {
       ts.setVisibleLogicalRange(nextRange);
@@ -1856,10 +2042,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   }, []);
 
   const handleZoomReset = useCallback(() => {
+    manualPriceScaleRef.current = false;
     fitCandlesToViewport(false);
   }, [fitCandlesToViewport]);
 
   const handleJumpLive = useCallback(() => {
+    manualPriceScaleRef.current = false;
     fitCandlesToViewport(false);
   }, [fitCandlesToViewport]);
 
@@ -3329,9 +3517,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     [demoPositions, symbol]
   );
   const activeFloatingPnl = useMemo(() => {
-    const mark = livePrice ?? activeSpec.defaultPrice;
-    return activePositions.reduce((sum, p) => sum + calcPositionPnl(p, mark, simMode), 0);
-  }, [activePositions, livePrice, activeSpec.defaultPrice, simMode]);
+    return activePositions.reduce((sum, p) => sum + calcPositionPnl(p, livePrice ?? p.entryPrice, simMode), 0);
+  }, [activePositions, livePrice, simMode]);
 
   const totalFloatingPnl = demoMetrics?.floatingPnl ?? 0;
   const displayEquity = demoMetrics?.equity ?? 1000;
@@ -3607,27 +3794,27 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           : 'h-full min-h-0 flex-1 flex flex-col gap-1 bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full overflow-hidden'
       }
     >
-      {/* Initial Single-Screen Workspace (Maximized Chart + Compact Trades Bar) */}
+      {/* Initial Single-Screen Workspace (~55% Chart + Single-Row SELL/Lot/BUY + Trades Bar + Disclaimer) */}
       <div
         className={
           isFullScreen
             ? 'flex-1 min-h-0 flex flex-col w-full h-full bg-[var(--vp-canvas)]'
-            : 'flex-1 min-h-0 flex flex-col gap-1 w-full h-full overflow-hidden'
+            : 'flex-1 min-h-0 flex flex-col justify-between gap-1 w-full h-full overflow-y-auto md:overflow-hidden no-scrollbar'
         }
       >
-      {/* 1. Maximized Primary Chart Area (~85% height) */}
+      {/* 1. Primary Chart Area (~55% viewport on mobile, full remaining flex on desktop) */}
       <div
         className={
           isFullScreen
             ? 'flex-1 min-h-0 flex flex-col w-full h-full bg-[var(--vp-canvas)]'
-            : 'flex-1 min-h-0 flex flex-col w-full'
+            : 'shrink-0 md:flex-1 md:min-h-0 flex flex-col w-full'
         }
       >
         <div
           className={
             isFullScreen
               ? 'relative flex-1 flex flex-col min-w-0 min-h-0 h-full w-full overflow-hidden bg-[var(--vp-canvas)]'
-              : 'flex-1 min-h-0 flex flex-col rounded-xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] shadow-[var(--vp-card-shadow)] overflow-hidden min-w-0'
+              : 'shrink-0 md:flex-1 md:min-h-0 flex flex-col rounded-xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] shadow-[var(--vp-card-shadow)] overflow-hidden min-w-0'
           }
         >
           {/* Dedicated Responsive Full-Screen Header Bar */}
@@ -3808,12 +3995,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       const found = SYMBOL_OPTIONS.find((opt) => opt.value === nextSym);
                       if (found) onSelectTvSymbol?.(found.tvSymbol);
                     }}
-                    className="shrink-0 w-auto min-w-[68px] max-w-[96px] sm:max-w-[126px] rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] px-1 sm:px-2 py-0.5 text-[10px] sm:text-[11px] font-bold outline-none cursor-pointer hover:border-[#F59E0B]"
+                    className="shrink-0 w-auto min-w-[78px] max-w-[116px] sm:max-w-[150px] rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] px-1.5 sm:px-2 py-0.5 text-[10.5px] sm:text-[11px] font-bold outline-none cursor-pointer hover:border-[#F59E0B]"
                   >
-                    {SYMBOL_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.shortLabel}
-                      </option>
+                    {SYMBOL_CATEGORY_ORDER.map((cat) => (
+                      <optgroup key={cat} label={cat}>
+                        {SYMBOL_OPTIONS.filter((opt) => opt.category === cat).map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.shortLabel}
+                          </option>
+                        ))}
+                      </optgroup>
                     ))}
                   </select>
 
@@ -3885,8 +4076,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 </div>
               </div>
 
-              {/* Clean Toolbar Row: 1m–1D Timeframes + Compact Order-Entry Controls + Tools Button */}
-              <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 min-w-0">
+              {/* Clean Single Toolbar Row: 1m–1D Timeframes + Tools Button */}
+              <div className="flex items-center justify-between gap-1.5 min-w-0">
                 <div
                   role="group"
                   aria-label="Chart timeframe selector"
@@ -3900,7 +4091,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         type="button"
                         onClick={() => setTimeframe(tf.value)}
                         aria-pressed={active}
-                        className={`rounded-md border px-2 py-0.5 min-h-[26px] text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-transform duration-100 active:scale-95 ${
+                        className={`rounded-md border px-2 py-0.5 min-h-[24px] text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-transform duration-100 active:scale-95 ${
                           active
                             ? 'border-[#F59E0B] bg-[var(--vp-primary)] text-[var(--vp-primary-fg)]'
                             : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
@@ -3912,106 +4103,23 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   })}
                 </div>
 
-                <div className="flex items-center justify-between sm:justify-end gap-1 sm:gap-1.5 w-full sm:w-auto min-w-0 shrink-0">
-                  {/* Compact Order-Entry Controls (SELL, Lot Selector, BUY, LIVE RANGE) placed ONLY here in the designated chart toolbar */}
-                  {!isDepleted && (() => {
-                    const latestBar = latestBarSnapshot ?? latestCandlesRef.current[latestCandlesRef.current.length - 1];
-                    const liveRangeVal = latestBar
-                      ? Math.max(0, latestBar.high - latestBar.low).toFixed(symbolMeta.precision)
-                      : '0.00';
-                    const syncedPriceStr = formatTerminalPrice(livePrice, symbolMeta.precision);
-                    return (
-                      <div className="inline-flex items-center gap-0.5 sm:gap-1 rounded-md border border-[var(--vp-border)] bg-[var(--vp-elevated)] p-0.5 min-w-0 shrink">
-                        <button
-                          type="button"
-                          disabled={livePrice === null}
-                          onClick={() => handleQuickDemoOrder('SELL')}
-                          title={`Sell @ $${syncedPriceStr}`}
-                          className="h-[21px] sm:h-[22px] px-1 sm:px-1.5 rounded bg-[#F43F5E] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex flex-col items-center justify-center leading-none shrink-0"
-                        >
-                          <span className="font-mono-tabular text-[8.5px] sm:text-[9.5px] font-extrabold leading-none">
-                            {syncedPriceStr}
-                          </span>
-                          <span className="text-[5.5px] sm:text-[6px] font-extrabold uppercase tracking-wider leading-none mt-[0.5px] opacity-95">
-                            SELL
-                          </span>
-                        </button>
-                        <div className="flex items-center rounded border border-[var(--vp-border)] bg-[var(--vp-surface)] overflow-hidden shrink-0">
-                          <button
-                            type="button"
-                            aria-label="Decrease lot size"
-                            onClick={() => handleStepCornerLot(-0.01)}
-                            className="h-[21px] sm:h-[22px] w-3 sm:w-3.5 flex items-center justify-center text-[9px] sm:text-[9.5px] font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-r border-[var(--vp-border)]"
-                          >
-                            −
-                          </button>
-                          <select
-                            aria-label="Lot Size"
-                            value={Number(demoDefaultLot.toFixed(2))}
-                            onChange={(e) => {
-                              const val = Number.parseFloat(e.target.value);
-                              if (Number.isFinite(val) && val >= 0.01) {
-                                const rounded = Math.min(10, Number(val.toFixed(2)));
-                                onChangeDemoDefaultLot?.(rounded);
-                                setCustomLotInput(rounded.toFixed(2));
-                              }
-                            }}
-                            className="h-[21px] sm:h-[22px] w-[32px] sm:w-auto appearance-none sm:appearance-auto bg-[var(--vp-surface)] px-0.5 sm:px-1 text-center text-[8.5px] sm:text-[9.5px] font-mono-tabular font-bold text-[var(--vp-text)] outline-none cursor-pointer"
-                          >
-                            {[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0].map((lot) => (
-                              <option key={lot} value={lot}>
-                                {lot.toFixed(2)}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            aria-label="Increase lot size"
-                            onClick={() => handleStepCornerLot(0.01)}
-                            className="h-[21px] sm:h-[22px] w-3 sm:w-3.5 flex items-center justify-center text-[9px] sm:text-[9.5px] font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-l border-[var(--vp-border)]"
-                          >
-                            +
-                          </button>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={livePrice === null}
-                          onClick={() => handleQuickDemoOrder('BUY')}
-                          title={`Buy @ $${syncedPriceStr}`}
-                          className="h-[21px] sm:h-[22px] px-1 sm:px-1.5 rounded bg-[#10B981] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex flex-col items-center justify-center leading-none shrink-0"
-                        >
-                          <span className="font-mono-tabular text-[8.5px] sm:text-[9.5px] font-extrabold leading-none">
-                            {syncedPriceStr}
-                          </span>
-                          <span className="text-[5.5px] sm:text-[6px] font-extrabold uppercase tracking-wider leading-none mt-[0.5px] opacity-95">
-                            BUY
-                          </span>
-                        </button>
-                        <span className="inline-block px-0.5 sm:px-1 text-[7.5px] sm:text-[8px] font-mono-tabular font-bold text-[var(--vp-accent-text)] whitespace-nowrap truncate">
-                          LIVE RANGE: {liveRangeVal}
-                        </span>
-                      </div>
-                    );
-                  })()}
-
-                  {/* Single Compact Tools & Layers Menu Button */}
-                  <button
-                    ref={!isFullScreen ? layersBtnRef : undefined}
-                    type="button"
-                    aria-expanded={layersOpen}
-                    aria-label="Toggle Tools, Indicators and Layers"
-                    onClick={() => setLayersOpen((o) => !o)}
-                    className={`inline-flex items-center gap-0.5 sm:gap-1 rounded-md border px-1.5 sm:px-2 py-0.5 min-h-[24px] sm:min-h-[26px] text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                      layersOpen || activeDrawTool !== 'none'
-                        ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
-                        : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
-                    }`}
-                  >
-                    <Layers className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
-                    <span>Tools</span>
-                    <ChevronDown className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
-                  </button>
-                </div>
+                {/* Single Compact Tools & Layers Menu Button */}
+                <button
+                  ref={!isFullScreen ? layersBtnRef : undefined}
+                  type="button"
+                  aria-expanded={layersOpen}
+                  aria-label="Toggle Tools, Indicators and Layers"
+                  onClick={() => setLayersOpen((o) => !o)}
+                  className={`inline-flex items-center gap-0.5 sm:gap-1 rounded-md border px-1.5 sm:px-2 py-0.5 min-h-[24px] text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    layersOpen || activeDrawTool !== 'none'
+                      ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
+                      : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
+                  }`}
+                >
+                  <Layers className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                  <span>Tools</span>
+                  <ChevronDown className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                </button>
               </div>
 
               {/* High-Impact News Shield Warning Strip */}
@@ -4030,7 +4138,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             </div>
           )}
 
-          {/* Primary + Optional Split Chart Canvas Container */}
+          {/* Primary + Optional Split Chart Canvas Container (~55% viewport on mobile) */}
           <div
             className={`relative flex-1 min-w-0 min-h-0 flex ${
               splitScreen && !isFullScreen ? 'flex-col md:flex-row' : 'flex-col'
@@ -4038,7 +4146,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           >
           <div
             style={{ backgroundColor: 'var(--vp-canvas)', touchAction: 'none' }}
-            className="relative flex-1 min-w-0 min-h-[220px] sm:min-h-[280px] overflow-hidden bg-[var(--vp-canvas)]"
+            className={
+              isFullScreen
+                ? 'relative flex-1 min-w-0 min-h-[220px] overflow-hidden bg-[var(--vp-canvas)]'
+                : 'relative h-[54dvh] min-h-[240px] max-h-[56dvh] md:h-auto md:max-h-none md:flex-1 min-w-0 overflow-hidden bg-[var(--vp-canvas)]'
+            }
           >
             <div
               ref={chartWrapRef}
@@ -4711,11 +4823,89 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         </div>
       </div>
 
-      {/* Sleek Card Bottom Trade Bar (Open / Limits / History / PnL / Account) + Disclaimer */}
+      {/* Clean Single-Row [SELL | Lot 0.10 | BUY] Execution Bar + Trades Bar + Disclaimer */}
       {!isFullScreen && (
         <div className="shrink-0 space-y-1">
+          {!isDepleted && (() => {
+            const syncedPriceStr = formatTerminalPrice(livePrice, symbolMeta.precision);
+            return (
+              <div
+                role="group"
+                aria-label="Quick market order execution"
+                className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2 py-1 shadow-[var(--vp-card-shadow)] flex items-center justify-between gap-1.5"
+              >
+                <button
+                  type="button"
+                  disabled={livePrice === null}
+                  onClick={() => handleQuickDemoOrder('SELL')}
+                  title={`Sell @ $${syncedPriceStr}`}
+                  className="flex-1 h-8 rounded-lg bg-[#F43F5E] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-1.5 px-2 leading-none"
+                >
+                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider">SELL</span>
+                  <span className="font-mono-tabular text-[11px] font-extrabold opacity-95">
+                    {syncedPriceStr}
+                  </span>
+                </button>
+
+                <div className="flex items-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] overflow-hidden shrink-0">
+                  <button
+                    type="button"
+                    aria-label="Decrease lot size"
+                    onClick={() => handleStepCornerLot(-0.01)}
+                    className="h-8 w-6 flex items-center justify-center text-xs font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-r border-[var(--vp-border)]"
+                  >
+                    −
+                  </button>
+                  <div className="flex items-center gap-0.5 px-1.5 bg-[var(--vp-surface)] h-8">
+                    <span className="text-[9px] font-bold uppercase text-[var(--vp-muted)]">Lot</span>
+                    <select
+                      aria-label="Lot Size"
+                      value={Number(demoDefaultLot.toFixed(2))}
+                      onChange={(e) => {
+                        const val = Number.parseFloat(e.target.value);
+                        if (Number.isFinite(val) && val >= 0.01) {
+                          const rounded = Math.min(10, Number(val.toFixed(2)));
+                          onChangeDemoDefaultLot?.(rounded);
+                          setCustomLotInput(rounded.toFixed(2));
+                        }
+                      }}
+                      className="h-7 bg-transparent text-center text-[11px] font-mono-tabular font-extrabold text-[var(--vp-text)] outline-none cursor-pointer"
+                    >
+                      {[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0].map((lot) => (
+                        <option key={lot} value={lot}>
+                          {lot.toFixed(2)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Increase lot size"
+                    onClick={() => handleStepCornerLot(0.01)}
+                    className="h-8 w-6 flex items-center justify-center text-xs font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-l border-[var(--vp-border)]"
+                  >
+                    +
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={livePrice === null}
+                  onClick={() => handleQuickDemoOrder('BUY')}
+                  title={`Buy @ $${syncedPriceStr}`}
+                  className="flex-1 h-8 rounded-lg bg-[#10B981] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-1.5 px-2 leading-none"
+                >
+                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider">BUY</span>
+                  <span className="font-mono-tabular text-[11px] font-extrabold opacity-95">
+                    {syncedPriceStr}
+                  </span>
+                </button>
+              </div>
+            );
+          })()}
+
         <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1">
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
               <button
                 type="button"
@@ -4991,9 +5181,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             </div>
           )}
         </div>
-        <p className="text-center text-[9.5px] leading-tight text-[var(--vp-muted)] px-2 pb-0.5">
-          Simulated Demo Environment — For educational &amp; chart analysis purposes only. Not financial advice.
-        </p>
+        <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-center text-[9.5px] leading-tight text-[var(--vp-muted)] px-2 pb-0.5">
+          <span>Simulated Demo Only — Educational Purpose, Not Financial Advice.</span>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('tredaura-open-privacy'))}
+            className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+          >
+            Privacy Policy
+          </button>
+        </div>
         </div>
       )}
       </div>
