@@ -34,6 +34,7 @@ import {
   type TrailingMode,
 } from '../utils/demoAccount';
 import { exportTredauraCardPng } from '../utils/institutionalEngine';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface DemoAccountDrawerProps {
   isOpen: boolean;
@@ -1113,8 +1114,9 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
 
         {/* Pro Version & Compliance Footer */}
         <footer className="shrink-0 border-t border-[var(--vp-border)] bg-[var(--vp-surface)] px-3.5 py-2 text-center space-y-0.5">
-          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[10px] font-semibold tracking-tight text-[var(--vp-muted)]">
+          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[10px] font-semibold tracking-tight text-[var(--vp-muted)]">
             <span>TREDAURA Pro v1.0 • AI Market Analytics &amp; Paper Trading Simulator</span>
+            <PWAInstallButton compact />
             {onOpenPrivacyPolicy && (
               <button
                 type="button"

@@ -3120,6 +3120,61 @@ async function startServer() {
     res.status(200).type('html').send(privacyPolicyHtml);
   });
 
+  const resolvePublicOrDistFile = (filename: string): string | null => {
+    const publicPath = path.resolve(__dirname, 'public', filename);
+    if (fs.existsSync(publicPath)) return publicPath;
+    const distPath = path.resolve(__dirname, 'dist', filename);
+    if (fs.existsSync(distPath)) return distPath;
+    return null;
+  };
+
+  app.get(['/manifest.json', '/manifest.webmanifest'], (_req, res) => {
+    const manifestFile = resolvePublicOrDistFile('manifest.json') ?? resolvePublicOrDistFile('manifest.webmanifest');
+    if (!manifestFile) {
+      res.status(404).json({ error: 'Manifest not found' });
+      return;
+    }
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(manifestFile);
+  });
+
+  app.get('/sw.js', (_req, res) => {
+    const swFile = resolvePublicOrDistFile('sw.js');
+    if (!swFile) {
+      res.status(404).send('Service worker not found');
+      return;
+    }
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Service-Worker-Allowed', '/');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.sendFile(swFile);
+  });
+
+  app.get(
+    [
+      '/icon-192x192.png',
+      '/icon-512x512.png',
+      '/pwa-192x192.png',
+      '/pwa-512x512.png',
+      '/pwa-maskable-512x512.png',
+      '/apple-touch-icon.png',
+      '/favicon-32x32.png',
+    ],
+    (req, res) => {
+      const iconFile = resolvePublicOrDistFile(req.path.replace(/^\//, ''));
+      if (!iconFile) {
+        res.status(404).send('Icon not found');
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Content-Type', 'image/png');
+      res.sendFile(iconFile);
+    }
+  );
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

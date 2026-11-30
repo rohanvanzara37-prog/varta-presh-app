@@ -2,6 +2,7 @@ import React from 'react';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import type { AppTab, TypographySettings } from '../types/news';
 import { formatUsd } from '../utils/demoAccount';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderNavProps {
   activeTab: AppTab;
@@ -134,6 +135,8 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             </span>
             <ChevronDown className="h-3 w-3 text-[var(--vp-text)] shrink-0" />
           </button>
+
+          <PWAInstallButton compact />
 
           {/* Chart Data Refresh Icon ONLY (Never resets demo balance or closes trades) */}
           {onRefreshCharts && (

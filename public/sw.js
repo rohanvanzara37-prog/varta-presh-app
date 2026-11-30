@@ -1,11 +1,13 @@
-const CACHE_NAME = 'tredaura-cache-v2';
+const CACHE_NAME = 'tredaura-cache-v3';
 const SHELL_ASSETS = [
   '/',
-  '/manifest.webmanifest',
-  '/icon.svg',
-  '/pwa-192x192.png',
-  '/pwa-512x512.png',
+  '/manifest.json',
+  '/icon-192x192.png',
+  '/icon-512x512.png',
+  '/pwa-maskable-512x512.png',
   '/apple-touch-icon.png',
+  '/favicon.ico',
+  '/favicon-32x32.png',
 ];
 
 self.addEventListener('install', (event) => {
@@ -29,7 +31,13 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/uploads/')) return;
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/uploads/') ||
+    url.pathname.startsWith('/ws/')
+  ) {
+    return;
+  }
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(
@@ -41,7 +49,7 @@ self.addEventListener('fetch', (event) => {
         }
         return response;
       })
-      .catch(() => caches.match(request))
+      .catch(() => caches.match(request).then((cached) => cached || caches.match('/')))
   );
 });
 

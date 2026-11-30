@@ -1,0 +1,35 @@
+{
+  "id": "/",
+  "name": "TREDAURA",
+  "short_name": "TREDAURA",
+  "description": "Educational multi-market trading terminal featuring live Gold, Forex, Stocks, Indices & Crypto candlestick charts, AI trade setups, market news, and a simulated paper-trading demo account.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#FFFFFF",
+  "theme_color": "#FFFFFF",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["finance", "education", "news"],
+  "icons": [
+    {
+      "src": "/icon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
