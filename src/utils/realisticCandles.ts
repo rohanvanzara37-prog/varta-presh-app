@@ -107,14 +107,32 @@ export function generateRealisticCandles(params: {
     closes[i + 1] = nextC;
   }
 
-  // Shift entire random path smoothly so closes[count] === endPrice when locked
+  // Shift entire random path smoothly so closes[count] === endPrice when locked,
+  // and rescale deviations gently if deep 5,000+ bar histories approach zero.
   const shift = lockLastClose ? endPrice - closes[count] : 0;
+  const minFloor = Math.max(minMove * 10, endPrice * 0.22);
+  let minShifted = Infinity;
+  for (let k = 0; k <= count; k += 1) {
+    const shiftedVal = closes[k] + shift;
+    if (shiftedVal < minShifted) minShifted = shiftedVal;
+  }
+  const squeezeScale =
+    minShifted < minFloor && endPrice > minShifted + minMove
+      ? (endPrice - minFloor) / Math.max(minMove, endPrice - minShifted)
+      : 1;
 
   const candles: TerminalCandle[] = [];
   for (let i = 0; i < count; i += 1) {
     const barTime = (endTimeSec - (count - 1 - i) * tfSec) as UTCTimestamp;
-    const rawOpen = closes[i] + shift;
-    const rawClose = i === count - 1 && lockLastClose ? endPrice : closes[i + 1] + shift;
+    const shiftedOpen = closes[i] + shift;
+    const shiftedClose = closes[i + 1] + shift;
+    const rawOpen = squeezeScale < 1 ? endPrice + (shiftedOpen - endPrice) * squeezeScale : shiftedOpen;
+    const rawClose =
+      i === count - 1 && lockLastClose
+        ? endPrice
+        : squeezeScale < 1
+          ? endPrice + (shiftedClose - endPrice) * squeezeScale
+          : shiftedClose;
 
     const open =
       i === 0
@@ -151,22 +169,19 @@ export function generateRealisticCandles(params: {
 }
 
 /**
- * Prepends realistic historical candles to the left of `raw` whenever fewer than
- * `targetCount` bars are available, calibrated directly to `raw`'s real volatility
- * and body proportions so historical bars blend naturally with live candles.
+ * Generates `chunkCount` realistic historical candles strictly older than `existing[0]`,
+ * calibrated to the earliest bars' volatility so infinite backward scrolling works seamlessly.
  */
-export function prependRealisticHistory(
-  raw: TerminalCandle[],
-  targetCount = 500,
+export function generateOlderRealisticChunk(
+  existing: TerminalCandle[],
+  chunkCount = 1000,
   tfSec = 900,
   precision = 2
 ): TerminalCandle[] {
-  if (raw.length >= targetCount) return raw;
-  const needed = targetCount - raw.length;
-  const first = raw[0];
-  if (!first) return raw;
+  const first = existing[0];
+  if (!first || chunkCount <= 0) return [];
 
-  const sample = raw.slice(0, Math.min(48, raw.length));
+  const sample = existing.slice(0, Math.min(48, existing.length));
   const ranges: number[] = [];
   const volumes: number[] = [];
   for (const bar of sample) {
@@ -180,17 +195,34 @@ export function prependRealisticHistory(
   const medianRange = median(ranges, first.open * 0.0009);
   const medianVol = median(volumes, 1100);
 
-  const synthetic = generateRealisticCandles({
-    count: needed,
+  return generateRealisticCandles({
+    count: chunkCount,
     endPrice: first.open,
     endTimeSec: Number(first.time) - tfSec,
     tfSec,
     precision,
-    seedKey: `hist:${first.time}:${first.open.toFixed(precision)}:${tfSec}`,
+    seedKey: `hist:${first.time}:${first.open.toFixed(precision)}:${tfSec}:${chunkCount}`,
     avgRange: medianRange,
     avgVolume: medianVol,
     lockLastClose: true,
   });
+}
 
+/**
+ * Prepends realistic historical candles to the left of `raw` whenever fewer than
+ * `targetCount` bars are available, calibrated directly to `raw`'s real volatility
+ * and body proportions so historical bars blend naturally with live candles.
+ */
+export function prependRealisticHistory(
+  raw: TerminalCandle[],
+  targetCount = 5200,
+  tfSec = 900,
+  precision = 2
+): TerminalCandle[] {
+  if (raw.length >= targetCount) return raw;
+  const needed = targetCount - raw.length;
+  if (raw.length === 0) return raw;
+  const synthetic = generateOlderRealisticChunk(raw, needed, tfSec, precision);
   return [...synthetic, ...raw];
 }
+

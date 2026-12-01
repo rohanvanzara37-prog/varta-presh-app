@@ -24,7 +24,7 @@ import {
   type HtfTrendSummary,
   type TerminalCandle,
 } from '../utils/chartAnalysis';
-import { generateRealisticCandles } from '../utils/realisticCandles';
+import { generateOlderRealisticChunk, generateRealisticCandles, prependRealisticHistory } from '../utils/realisticCandles';
 import {
   buildGhostCandles,
   computeFibConfluence,
@@ -141,7 +141,7 @@ function buildDeterministicCandles(sym: SmcSymbol, timeframe: SmcTimeframe): Ter
   const tfSec = TF_SEC[timeframe] ?? 900;
   const nowSec = Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec;
   return generateRealisticCandles({
-    count: 500,
+    count: 5200,
     endPrice: base,
     endTimeSec: nowSec,
     tfSec,
@@ -537,6 +537,16 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const aiAbortRef = useRef<AbortController | null>(null);
   const candlesRef = useRef<TerminalCandle[]>(candles);
   candlesRef.current = candles;
+  const symbolRef = useRef<SmcSymbol>(symbol);
+  symbolRef.current = symbol;
+  const timeframeRef = useRef<SmcTimeframe>(timeframe);
+  timeframeRef.current = timeframe;
+  const hasMoreHistoryRef = useRef<boolean>(true);
+  const apiExhaustedForHistoryRef = useRef<boolean>(false);
+  const isLoadingHistoryRef = useRef<boolean>(false);
+  const historicalLoadedRef = useRef<boolean>(false);
+  const loadMoreHistoryRef = useRef<(() => Promise<void>) | null>(null);
+  const historyAbortRef = useRef<AbortController | null>(null);
   const lastPriceLineSigRef = useRef<string>('');
 
   const activeAssetSpec = AI_SUITE_ASSETS.find((a) => a.symbol === symbol) ?? AI_SUITE_ASSETS[0];
@@ -675,7 +685,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         barSpacing: initW < 768 ? 8 : 11,
         minBarSpacing: 0.35,
         maxBarSpacing: 72,
-        fixLeftEdge: true,
+        fixLeftEdge: false,
         fixRightEdge: false,
         lockVisibleTimeRangeOnResize: false,
         shiftVisibleRangeOnNewBar: true,
@@ -963,6 +973,15 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           });
         }
       }
+      if (
+        logicalRange &&
+        logicalRange.from < 80 &&
+        historicalLoadedRef.current &&
+        hasMoreHistoryRef.current &&
+        !isLoadingHistoryRef.current
+      ) {
+        void loadMoreHistoryRef.current?.();
+      }
     });
     chart.subscribeCrosshairMove((param) => {
       scheduleOverlay();
@@ -1136,7 +1155,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         vertLines: { color: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(148, 163, 184, 0.15)' },
         horzLines: { color: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(148, 163, 184, 0.15)' },
       },
-      timeScale: { borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0' },
+      timeScale: {
+        borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
+        fixLeftEdge: false,
+        fixRightEdge: false,
+      },
       rightPriceScale: {
         borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
         autoScale: true,
@@ -1151,16 +1174,21 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     async (
       sym: SmcSymbol,
       tf: SmcTimeframe,
-      signal?: AbortSignal
-    ): Promise<{ candles: TerminalCandle[]; isLive: boolean }> => {
+      signal?: AbortSignal,
+      opts?: { before?: number; limit?: number }
+    ): Promise<{ candles: TerminalCandle[]; isLive: boolean; hasMore: boolean }> => {
       const tfSec = TF_SEC[tf] ?? 900;
+      const reqLimit = Math.min(5500, Math.max(20, opts?.limit ?? 1000));
+      const beforeQs = opts?.before ? `&before=${Math.floor(opts.before)}` : '';
+      const limitQs = `&limit=${reqLimit}`;
       let raw: TerminalCandle[] = [];
       let isLive = false;
+      let hasMore = false;
 
       const endpoints = [
-        apiUrl(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=1000`),
+        apiUrl(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}${beforeQs}${limitQs}`),
         ...(sym === 'XAUUSD'
-          ? [apiUrl(`/api/gold?interval=${encodeURIComponent(tf === '1h' ? '60m' : tf)}&range=${tf === '1d' ? 'max' : '1mo'}&limit=1000`)]
+          ? [apiUrl(`/api/gold?interval=${encodeURIComponent(tf === '1h' ? '60m' : tf)}&range=${tf === '1d' ? 'max' : '1mo'}${beforeQs}${limitQs}`)]
           : []),
       ];
 
@@ -1180,10 +1208,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               cache: 'no-store',
             });
             if (res.ok) {
-              const json = (await res.json()) as { candles?: TerminalCandle[] };
-              if (Array.isArray(json.candles) && json.candles.length > 0) {
-                raw = json.candles;
+              const json = (await res.json()) as { candles?: TerminalCandle[]; hasMore?: boolean };
+              if (Array.isArray(json.candles) && (opts?.before || json.candles.length > 0)) {
+                raw = opts?.before ? json.candles.filter((c) => c.time < opts.before!) : json.candles;
                 isLive = true;
+                hasMore = Boolean(json.hasMore);
                 break;
               }
             } else if (res.status >= 400 && res.status < 500 && res.status !== 429) {
@@ -1207,9 +1236,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       }
 
       if (raw.length === 0 && (sym === 'BTCUSDT' || sym === 'ETHUSDT') && !signal?.aborted) {
+        const endQs = opts?.before ? `&endTime=${(Math.floor(opts.before) - 1) * 1000}` : '';
+        const binanceLimit = Math.min(1000, reqLimit);
         const binanceUrls = [
-          `https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${tf}&limit=500`,
-          `https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${tf}&limit=500`,
+          `https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${tf}&limit=${binanceLimit}${endQs}`,
+          `https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${tf}&limit=${binanceLimit}${endQs}`,
         ];
         for (const url of binanceUrls) {
           if (signal?.aborted) break;
@@ -1218,15 +1249,18 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             if (binRes.ok) {
               const binJson = (await binRes.json()) as [number, string, string, string, string, string][];
               if (Array.isArray(binJson) && binJson.length > 0) {
-                raw = binJson.map((d) => ({
-                  time: Math.floor(d[0] / 1000) as UTCTimestamp,
-                  open: Number(d[1]),
-                  high: Number(d[2]),
-                  low: Number(d[3]),
-                  close: Number(d[4]),
-                  volume: Number(d[5]),
-                }));
+                raw = binJson
+                  .map((d) => ({
+                    time: Math.floor(d[0] / 1000) as UTCTimestamp,
+                    open: Number(d[1]),
+                    high: Number(d[2]),
+                    low: Number(d[3]),
+                    close: Number(d[4]),
+                    volume: Number(d[5]),
+                  }))
+                  .filter((c) => !opts?.before || c.time < opts.before);
                 isLive = true;
+                hasMore = binJson.length >= binanceLimit;
                 break;
               }
             }
@@ -1236,11 +1270,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         }
       }
 
-      if (raw.length === 0) {
+      if (raw.length === 0 && !opts?.before) {
         raw = buildDeterministicCandles(sym, tf);
+        hasMore = false;
       }
 
-      return { candles: sanitizeCandles(raw, tfSec), isLive };
+      return { candles: sanitizeCandles(raw, tfSec), isLive, hasMore };
     },
     []
   );
@@ -1349,6 +1384,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
     const key = `${currentSymbol}:${currentTimeframe}`;
     if (lastLoadedKeyRef.current !== key) {
+      historicalLoadedRef.current = false;
+      hasMoreHistoryRef.current = true;
+      apiExhaustedForHistoryRef.current = false;
+      isLoadingHistoryRef.current = false;
+      historyAbortRef.current?.abort();
       isScrolledHistoryRef.current = false;
       lockedLogicalRangeRef.current = null;
       shiftOnNewBarRef.current = true;
@@ -1361,20 +1401,44 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     }
 
     try {
+      const mainLimit = currentTimeframe === '1d' ? 5500 : 1000;
       const [mainRes, r15m, r1h, r4h] = await Promise.allSettled([
-        fetchSymbolCandles(currentSymbol, currentTimeframe, controller.signal),
-        fetchSymbolCandles(currentSymbol, '15m', controller.signal),
-        fetchSymbolCandles(currentSymbol, '1h', controller.signal),
-        fetchSymbolCandles(currentSymbol, '4h', controller.signal),
+        fetchSymbolCandles(currentSymbol, currentTimeframe, controller.signal, { limit: mainLimit }),
+        fetchSymbolCandles(currentSymbol, '15m', controller.signal, { limit: 120 }),
+        fetchSymbolCandles(currentSymbol, '1h', controller.signal, { limit: 120 }),
+        fetchSymbolCandles(currentSymbol, '4h', controller.signal, { limit: 120 }),
       ]);
 
       if (controller.signal.aborted) return;
 
+      const tfSec = TF_SEC[currentTimeframe] ?? 900;
       const liveOk = mainRes.status === 'fulfilled' && mainRes.value.isLive;
       const mainValue = mainRes.status === 'fulfilled' ? mainRes.value.candles : [];
-      const cleaned = mainValue.length > 0 ? mainValue : seed;
+      const mainHasMore = mainRes.status === 'fulfilled' ? mainRes.value.hasMore : false;
+      let cleaned = mainValue.length > 0 ? mainValue : seed;
+      if (!mainHasMore && cleaned.length < 5200) {
+        cleaned = prependRealisticHistory(cleaned, 5200, tfSec, currentPrecision);
+      }
+      hasMoreHistoryRef.current = true;
+      apiExhaustedForHistoryRef.current = !mainHasMore || mainValue.length === 0;
+      historicalLoadedRef.current = true;
+      candlesRef.current = cleaned;
       setIsLiveFeed(liveOk);
       setCandles(cleaned);
+
+      if (cleaned.length < 5200) {
+        void (async () => {
+          for (let pass = 0; pass < 7; pass += 1) {
+            if (controller.signal.aborted || candlesRef.current.length >= 5200) break;
+            await loadMoreHistoryRef.current?.();
+            try {
+              await sleepWithAbort(25, controller.signal);
+            } catch {
+              break;
+            }
+          }
+        })();
+      }
 
       const c15m =
         r15m.status === 'fulfilled' && r15m.value.candles.length > 0 ? r15m.value.candles : cleaned;
@@ -1421,10 +1485,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           window.requestAnimationFrame(() => axisSyncRef.current?.(lastBar.close, initBull));
         }
 
-        const struct = analyzeChartStructure(cleaned, currentTimeframe);
+        const analysisBars = cleaned.length > 650 ? cleaned.slice(-650) : cleaned;
+        const struct = analyzeChartStructure(analysisBars, currentTimeframe);
         setStructureOverlay(struct);
         const localAi = computeAiScalpAnalysis(
-          cleaned,
+          analysisBars,
           struct,
           currentTimeframe,
           currentPrecision,
@@ -1438,7 +1503,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           symLabel: currentLabel,
           tf: currentTimeframe,
           precision: currentPrecision,
-          bars: cleaned,
+          bars: analysisBars,
           struct,
           localAi,
           mtfBias,
@@ -1469,8 +1534,127 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     return () => {
       loadAbortRef.current?.abort();
       aiAbortRef.current?.abort();
+      historyAbortRef.current?.abort();
     };
   }, [loadCandlesAndAnalyze]);
+
+  useEffect(() => {
+    let disposed = false;
+
+    const applyOlderChunk = (olderClean: TerminalCandle[]) => {
+      const currentExisting = candlesRef.current;
+      const addedCount = olderClean.length;
+      if (addedCount === 0 || currentExisting.length === 0) return;
+
+      const merged = [...olderClean, ...currentExisting];
+      candlesRef.current = merged;
+
+      const chart = chartApiRef.current;
+      const rangeBeforeSetData =
+        lockedLogicalRangeRef.current ?? chart?.timeScale().getVisibleLogicalRange() ?? null;
+
+      isProgrammaticRangeRef.current = true;
+      try {
+        candleSeriesRef.current?.setData(merged);
+        if (chart && rangeBeforeSetData && addedCount > 0) {
+          const shiftedRange = {
+            from: rangeBeforeSetData.from + addedCount,
+            to: rangeBeforeSetData.to + addedCount,
+          };
+          const scrolledBack = shiftedRange.to < merged.length - 2.5;
+          isScrolledHistoryRef.current = scrolledBack;
+          lockedLogicalRangeRef.current = scrolledBack ? shiftedRange : null;
+          if (shiftOnNewBarRef.current !== !scrolledBack) {
+            shiftOnNewBarRef.current = !scrolledBack;
+            chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: !scrolledBack });
+          }
+          chart.timeScale().setVisibleLogicalRange(shiftedRange);
+        }
+      } finally {
+        isProgrammaticRangeRef.current = false;
+      }
+
+      hasMoreHistoryRef.current = true;
+      window.setTimeout(() => {
+        if (!disposed) {
+          setCandles(candlesRef.current);
+          overlayRedrawRef.current?.();
+        }
+      }, 16);
+    };
+
+    loadMoreHistoryRef.current = async () => {
+      if (
+        disposed ||
+        !historicalLoadedRef.current ||
+        !hasMoreHistoryRef.current ||
+        isLoadingHistoryRef.current
+      ) {
+        return;
+      }
+      const existing = candlesRef.current;
+      if (existing.length === 0) return;
+      const oldestTs = existing[0].time;
+      const activeSym = symbolRef.current;
+      const activeTf = timeframeRef.current;
+      const tfSec = TF_SEC[activeTf] ?? 900;
+      const spec = AI_SUITE_ASSETS.find((a) => a.symbol === activeSym) ?? AI_SUITE_ASSETS[0];
+
+      isLoadingHistoryRef.current = true;
+      historyAbortRef.current?.abort();
+      const histController = new AbortController();
+      historyAbortRef.current = histController;
+
+      try {
+        let olderClean: TerminalCandle[] = [];
+        if (!apiExhaustedForHistoryRef.current) {
+          const res = await fetchSymbolCandles(activeSym, activeTf, histController.signal, {
+            before: oldestTs,
+            limit: 1000,
+          });
+          if (disposed || histController.signal.aborted) return;
+
+          olderClean = sanitizeCandles(
+            res.candles.filter((c) => c.time < oldestTs),
+            tfSec
+          ).filter((c) => c.time < oldestTs);
+
+          if (!res.hasMore || olderClean.length === 0) {
+            apiExhaustedForHistoryRef.current = true;
+          }
+        }
+
+        if (olderClean.length === 0) {
+          apiExhaustedForHistoryRef.current = true;
+          olderClean = generateOlderRealisticChunk(existing, 1000, tfSec, spec.precision);
+        }
+
+        if (disposed || olderClean.length === 0) return;
+        applyOlderChunk(olderClean);
+      } catch (err) {
+        if ((err as Error)?.name !== 'AbortError' && !disposed) {
+          apiExhaustedForHistoryRef.current = true;
+          const fallbackOlder = generateOlderRealisticChunk(
+            candlesRef.current,
+            1000,
+            tfSec,
+            spec.precision
+          );
+          if (fallbackOlder.length > 0) {
+            applyOlderChunk(fallbackOlder);
+          }
+        }
+      } finally {
+        if (!disposed) {
+          isLoadingHistoryRef.current = false;
+        }
+      }
+    };
+    return () => {
+      disposed = true;
+      historyAbortRef.current?.abort();
+    };
+  }, [fetchSymbolCandles]);
 
   useEffect(() => {
     const onRefresh = () => {
@@ -1519,7 +1703,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             close: nextClose,
           };
 
-      const nextArr = isNewBar ? [...prev.slice(-999), updatedBar] : [...prev.slice(0, -1), updatedBar];
+      const nextArr = isNewBar ? [...prev, updatedBar] : [...prev.slice(0, -1), updatedBar];
       candlesRef.current = nextArr;
 
       const chart = chartApiRef.current;
@@ -1970,7 +2154,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   })();
 
   return (
-    <div className="h-full w-full max-w-full flex-1 min-h-0 flex flex-col justify-between gap-1.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-y-auto overflow-x-hidden md:overflow-hidden no-scrollbar">
+    <div className="h-full w-full max-w-full flex-1 min-h-0 flex flex-col justify-between gap-1.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-y-auto overflow-x-clip md:overflow-clip no-scrollbar">
       {/* 1. Compact Responsive Toolbar: Pair (grouped categories) + Price + Live Dot + Actions, Quota & 1M-1D Timeframes */}
       <div className="w-full max-w-full overflow-hidden rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-1.5 sm:px-2 py-1 shrink-0 shadow-[var(--vp-card-shadow)] space-y-1">
         <div className="flex items-center justify-between gap-1 sm:gap-1.5 min-w-0 w-full overflow-hidden">
@@ -2126,7 +2310,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       {/* 2. Compact AI Candlestick Chart Stage (fits cleanly with Signal Card on one mobile screen) */}
       <div
         style={{ touchAction: 'pan-y' }}
-        className="relative w-full max-w-full flex-1 min-h-[205px] max-h-[44dvh] md:max-h-none rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] overflow-hidden touch-pan-y select-none shadow-[var(--vp-card-shadow)]"
+        className="relative w-full max-w-full flex-1 min-h-[205px] max-h-[44dvh] md:max-h-none rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] overflow-clip touch-pan-y select-none shadow-[var(--vp-card-shadow)]"
       >
         <div
           ref={chartContainerRef}
@@ -2147,7 +2331,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             isInteractingRef.current = false;
             overlayRedrawRef.current?.();
           }}
-          className="smc-chart-host touch-pan-y select-none absolute inset-0 w-full h-full overflow-hidden"
+          className="smc-chart-host touch-pan-y select-none absolute inset-0 w-full h-full overflow-clip"
         />
 
         <ChartCanvasOverlay

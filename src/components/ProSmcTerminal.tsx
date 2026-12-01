@@ -67,7 +67,7 @@ import {
   type SmcAnalysisState,
   type TerminalCandle,
 } from '../utils/chartAnalysis';
-import { prependRealisticHistory } from '../utils/realisticCandles';
+import { generateOlderRealisticChunk, generateRealisticCandles, prependRealisticHistory } from '../utils/realisticCandles';
 import {
   buildGhostCandles,
   computeElliottWyckoff,
@@ -246,6 +246,8 @@ function getChartThemeOptions(themeMode: ThemeMode, showGrid = true) {
     },
     timeScale: {
       borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
+      fixLeftEdge: false,
+      fixRightEdge: false,
     },
     rightPriceScale: {
       borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
@@ -258,10 +260,23 @@ function getChartThemeOptions(themeMode: ThemeMode, showGrid = true) {
 
 function ensureMinimumCandles(
   raw: TerminalCandle[],
-  targetCount = 500,
+  targetCount = 5200,
   tfSec = 900,
-  precision = 2
+  precision = 2,
+  fallbackPrice?: number,
+  seedKey = 'fallback'
 ): TerminalCandle[] {
+  if (raw.length === 0 && typeof fallbackPrice === 'number' && fallbackPrice > 0) {
+    const nowSec = Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec;
+    return generateRealisticCandles({
+      count: targetCount,
+      endPrice: fallbackPrice,
+      endTimeSec: nowSec,
+      tfSec,
+      precision,
+      seedKey,
+    });
+  }
   return prependRealisticHistory(raw, targetCount, tfSec, precision);
 }
 
@@ -480,13 +495,14 @@ async function fetchCandles(
   opts?: { before?: number; limit?: number }
 ): Promise<FetchCandlesResult> {
   const goldSpec = GOLD_CFD_PARAMS[tf];
+  const reqLimit = Math.min(5500, Math.max(20, opts?.limit ?? 1000));
   const beforeQs = opts?.before ? `&before=${Math.floor(opts.before)}` : '';
-  const limitQs = `&limit=${opts?.limit ?? 1000}`;
+  const limitQs = `&limit=${reqLimit}`;
 
   const endpointsToTry = [
     apiUrl(`/api/klines?symbol=${symbol}&interval=${tf}${beforeQs}${limitQs}`),
-    ...(symbol === 'XAUUSD' && !opts?.before
-      ? [apiUrl(`/api/gold?interval=${goldSpec.interval}&range=${goldSpec.range}${limitQs}`)]
+    ...(symbol === 'XAUUSD'
+      ? [apiUrl(`/api/gold?interval=${goldSpec.interval}&range=${goldSpec.range}${beforeQs}${limitQs}`)]
       : []),
   ];
 
@@ -561,9 +577,10 @@ async function fetchCandles(
 
   const fetchDirectBinance = async (endTimeMs?: number) => {
     const endQs = endTimeMs !== undefined ? `&endTime=${endTimeMs}` : '';
+    const binanceLimit = Math.min(1000, reqLimit);
     const endpoints = [
-      `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${tf}&limit=1000${endQs}`,
-      `https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${tf}&limit=1000${endQs}`,
+      `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${tf}&limit=${binanceLimit}${endQs}`,
+      `https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${tf}&limit=${binanceLimit}${endQs}`,
     ];
     for (const url of endpoints) {
       try {
@@ -589,26 +606,13 @@ async function fetchCandles(
     return null;
   };
 
-  if (!opts?.before && (tf === '1d' || tf === '1w')) {
-    const combined: TerminalCandle[] = [];
-    let cursorEndMs: number | undefined;
-    for (let page = 0; page < 6; page += 1) {
-      const batch = await fetchDirectBinance(cursorEndMs);
-      if (!batch || batch.length === 0) break;
-      combined.push(...batch);
-      if (batch.length < 1000) break;
-      cursorEndMs = batch[0].time * 1000 - 1;
-    }
-    return { candles: sanitizeCandles(combined, tfSec), hasMore: false };
-  }
-
   const endMs = opts?.before ? (opts.before - 1) * 1000 : undefined;
   const batch = await fetchDirectBinance(endMs);
   if (!batch) return { candles: [], hasMore: false };
   const filtered = opts?.before ? batch.filter((c) => c.time < opts.before!) : batch;
   return {
     candles: sanitizeCandles(filtered, tfSec),
-    hasMore: batch.length >= 1000,
+    hasMore: batch.length >= Math.min(1000, reqLimit),
   };
 }
 
@@ -809,6 +813,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const latestCandlesRef = useRef<TerminalCandle[]>([]);
   const historicalLoadedRef = useRef<boolean>(false);
   const hasMoreHistoryRef = useRef<boolean>(true);
+  const apiExhaustedForHistoryRef = useRef<boolean>(false);
   const isLoadingHistoryRef = useRef<boolean>(false);
   const loadMoreHistoryRef = useRef<(() => void) | null>(null);
   const omyeCandlesRef = useRef<TerminalCandle[]>([]);
@@ -1038,7 +1043,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         barSpacing: initW < 768 ? 8 : 9,
         minBarSpacing: 0.35,
         maxBarSpacing: 72,
-        fixLeftEdge: true,
+        fixLeftEdge: false,
         fixRightEdge: false,
         lockVisibleTimeRangeOnResize: false,
         shiftVisibleRangeOnNewBar: true,
@@ -1519,7 +1524,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
       if (
         logicalRange &&
-        logicalRange.from < 40 &&
+        logicalRange.from < 80 &&
         historicalLoadedRef.current &&
         hasMoreHistoryRef.current &&
         !isLoadingHistoryRef.current &&
@@ -1810,7 +1815,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       grid: themeOpts.grid,
       handleScroll: {
         horzTouchDrag: true,
-        vertTouchDrag: true,
+        vertTouchDrag: false,
         mouseWheel: true,
         pressedMouseMove: true,
       },
@@ -1821,7 +1826,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         axisDoubleClickReset: { time: true, price: true },
       },
       kineticScroll: { touch: true, mouse: true },
-      timeScale: { ...themeOpts.timeScale, timeVisible: true, rightOffset: 6, barSpacing: 5 },
+      timeScale: {
+        ...themeOpts.timeScale,
+        timeVisible: true,
+        rightOffset: 6,
+        barSpacing: 5,
+        fixLeftEdge: false,
+        fixRightEdge: false,
+      },
       rightPriceScale: {
         ...themeOpts.rightPriceScale,
         autoScale: true,
@@ -1830,7 +1842,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       },
     });
     el.querySelectorAll('canvas').forEach((canvasEl) => {
-      canvasEl.style.touchAction = 'none';
+      canvasEl.style.touchAction = 'pan-y';
     });
     const sSeries = sc.addSeries(CandlestickSeries, {
       ...getCandleStyleOptions(themeMode),
@@ -2323,13 +2335,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         }
         return;
       }
-      const result = analyzeChartStructure(candles, timeframeRef.current);
+      const analysisCandles = candles.length > 650 ? candles.slice(-650) : candles;
+      const result = analyzeChartStructure(analysisCandles, timeframeRef.current);
       if (!result) return;
       setStructureOverlay(result);
       setSmc(result.smc);
       setAiAnalysis(
         computeAiScalpAnalysis(
-          candles,
+          analysisCandles,
           result,
           timeframeRef.current,
           precisionRef.current,
@@ -2476,6 +2489,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     historicalLoadedRef.current = false;
     hasMoreHistoryRef.current = true;
+    apiExhaustedForHistoryRef.current = false;
     isLoadingHistoryRef.current = false;
     isScrolledHistoryRef.current = false;
     lockedLogicalRangeRef.current = null;
@@ -2496,6 +2510,48 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     bbUpperPointsRef.current = [];
     bbLowerPointsRef.current = [];
 
+    const prependChunkToChart = (olderClean: TerminalCandle[]) => {
+      const chart = chartApiRef.current;
+      const currentExisting = fullCandlesRef.current;
+      const addedCount = olderClean.length;
+      if (addedCount === 0 || currentExisting.length === 0) return;
+
+      const merged = [...olderClean, ...currentExisting];
+      const rangeBeforeSetData =
+        lockedLogicalRangeRef.current ?? chart?.timeScale().getVisibleLogicalRange() ?? null;
+
+      fullCandlesRef.current = merged;
+      latestCandlesRef.current = merged;
+      setReplayTotal(merged.length);
+      isProgrammaticRangeRef.current = true;
+      try {
+        syncMainVisualSeries(merged);
+        if (chart && rangeBeforeSetData && addedCount > 0) {
+          const shiftedRange = {
+            from: rangeBeforeSetData.from + addedCount,
+            to: rangeBeforeSetData.to + addedCount,
+          };
+          const scrolledBack = shiftedRange.to < merged.length - 2.5;
+          isScrolledHistoryRef.current = scrolledBack;
+          lockedLogicalRangeRef.current = scrolledBack ? shiftedRange : null;
+          if (shiftOnNewBarRef.current !== !scrolledBack) {
+            shiftOnNewBarRef.current = !scrolledBack;
+            chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: !scrolledBack });
+          }
+          chart.timeScale().setVisibleLogicalRange(shiftedRange);
+        }
+      } finally {
+        isProgrammaticRangeRef.current = false;
+      }
+
+      hasMoreHistoryRef.current = true;
+      window.setTimeout(() => {
+        if (!disposed) {
+          syncTechnicalIndicatorsRef.current(fullCandlesRef.current, false);
+        }
+      }, 16);
+    };
+
     const loadOlderHistoryChunk = async () => {
       if (
         disposed ||
@@ -2509,63 +2565,45 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const existing = fullCandlesRef.current;
       if (existing.length === 0) return;
       const oldestTs = existing[0].time;
+      const stepTfSec = TIMEFRAME_SECONDS[timeframe] ?? 900;
 
       isLoadingHistoryRef.current = true;
 
       try {
-        const res = await fetchCandles(symbol, timeframe, controller.signal, {
-          before: oldestTs,
-          limit: 1000,
-        });
-        if (disposed) return;
+        let olderClean: TerminalCandle[] = [];
+        if (!apiExhaustedForHistoryRef.current) {
+          const res = await fetchCandles(symbol, timeframe, controller.signal, {
+            before: oldestTs,
+            limit: 1000,
+          });
+          if (disposed) return;
 
-        const older = res.candles.filter((c) => c.time < oldestTs);
-        if (older.length === 0) {
-          hasMoreHistoryRef.current = false;
-          return;
-        }
-
-        const chart = chartApiRef.current;
-        const prevLen = fullCandlesRef.current.length;
-        const prevFirstTime = fullCandlesRef.current[0]?.time;
-        const tfSec = TIMEFRAME_SECONDS[timeframe] ?? 900;
-        const merged = sanitizeCandles([...older, ...fullCandlesRef.current], tfSec);
-        const exactShift =
-          prevFirstTime !== undefined ? merged.findIndex((c) => c.time === prevFirstTime) : -1;
-        const addedCount = exactShift > 0 ? exactShift : Math.max(0, merged.length - prevLen);
-
-        const rangeBeforeSetData =
-          lockedLogicalRangeRef.current ?? chart?.timeScale().getVisibleLogicalRange() ?? null;
-
-        fullCandlesRef.current = merged;
-        latestCandlesRef.current = merged;
-        setReplayTotal(merged.length);
-        isProgrammaticRangeRef.current = true;
-        try {
-          syncMainVisualSeries(merged);
-          if (chart && rangeBeforeSetData && addedCount > 0) {
-            const shiftedRange = {
-              from: rangeBeforeSetData.from + addedCount,
-              to: rangeBeforeSetData.to + addedCount,
-            };
-            const scrolledBack = shiftedRange.to < merged.length - 2.5;
-            isScrolledHistoryRef.current = scrolledBack;
-            lockedLogicalRangeRef.current = scrolledBack ? shiftedRange : null;
-            if (shiftOnNewBarRef.current !== !scrolledBack) {
-              shiftOnNewBarRef.current = !scrolledBack;
-              chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: !scrolledBack });
-            }
-            chart.timeScale().setVisibleLogicalRange(shiftedRange);
+          const olderRaw = res.candles.filter((c) => c.time < oldestTs);
+          olderClean = sanitizeCandles(olderRaw, stepTfSec).filter((c) => c.time < oldestTs);
+          if (!res.hasMore || olderClean.length === 0) {
+            apiExhaustedForHistoryRef.current = true;
           }
-        } finally {
-          isProgrammaticRangeRef.current = false;
         }
 
-        hasMoreHistoryRef.current = res.hasMore && addedCount > 0;
-        syncTechnicalIndicatorsRef.current(merged, false);
+        if (olderClean.length === 0) {
+          apiExhaustedForHistoryRef.current = true;
+          olderClean = generateOlderRealisticChunk(existing, 1000, stepTfSec, precisionRef.current);
+        }
+
+        if (disposed || olderClean.length === 0) return;
+        prependChunkToChart(olderClean);
       } catch (err) {
-        if ((err as Error)?.name !== 'AbortError') {
-          hasMoreHistoryRef.current = false;
+        if ((err as Error)?.name !== 'AbortError' && !disposed) {
+          apiExhaustedForHistoryRef.current = true;
+          const fallbackOlder = generateOlderRealisticChunk(
+            fullCandlesRef.current,
+            1000,
+            stepTfSec,
+            precisionRef.current
+          );
+          if (fallbackOlder.length > 0) {
+            prependChunkToChart(fallbackOlder);
+          }
         }
       } finally {
         if (!disposed) {
@@ -3126,57 +3164,108 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     document.addEventListener('visibilitychange', handleVisibilityOrOnline);
     window.addEventListener('online', handleVisibilityOrOnline);
 
-    fetchCandles(symbol, timeframe, controller.signal)
+    const applyInitialLoadedCandles = (candles: TerminalCandle[], apiHasMore: boolean) => {
+      if (disposed || candles.length === 0) return;
+
+      fullCandlesRef.current = [...candles];
+      latestCandlesRef.current = [...candles];
+      setReplayTotal(candles.length);
+      if (chartVisualModeRef.current === 'heikin') {
+        candleSeriesRef.current?.setData(toHeikinAshi(candles).map(toPureCandle));
+      } else {
+        candleSeriesRef.current?.setData(candles.map(toPureCandle));
+      }
+      lineModeSeriesRef.current?.setData(candles.map((c) => ({ time: c.time, value: c.close })));
+      const latest = candles[candles.length - 1];
+      lastRealClosePrice = latest.close;
+      animTargetCandle = latest;
+      animCurrentCandle = { ...latest };
+      lastRenderedAnimKey = `${latest.time}:${latest.close}:${latest.high}:${latest.low}`;
+      const initBull = latest.close >= latest.open;
+      lastPriceLineBullRef.current = initBull;
+      candleSeriesRef.current?.applyOptions({
+        priceLineColor: initBull ? '#10B981' : '#F43F5E',
+      });
+      lineModeSeriesRef.current?.applyOptions({
+        priceLineColor: initBull ? '#10B981' : '#F43F5E',
+      });
+      pushSynchronizedQuote(latest);
+
+      historicalLoadedRef.current = true;
+      setStreamStatus('LIVE WS');
+      hasMoreHistoryRef.current = true;
+      apiExhaustedForHistoryRef.current = !apiHasMore;
+
+      const applyInitialRange = () => {
+        if (disposed) return;
+        fitCandlesToViewport(false);
+      };
+
+      applyInitialRange();
+      window.requestAnimationFrame(applyInitialRange);
+      syncTechnicalIndicatorsRef.current(candles, false);
+      runSmcAnalysisRef.current(candles, activeSym, false);
+      connectWebSocket();
+
+      // Silently prefill to 5,200+ historical candles in the background across all timeframes
+      const prefillMinimumHistory = async () => {
+        for (let pass = 0; pass < 7; pass += 1) {
+          if (disposed || fullCandlesRef.current.length >= 5200) break;
+          await loadOlderHistoryChunk();
+          await new Promise<void>((resolve) => {
+            const tid = window.setTimeout(resolve, 25);
+            controller.signal.addEventListener(
+              'abort',
+              () => {
+                window.clearTimeout(tid);
+                resolve();
+              },
+              { once: true }
+            );
+          });
+        }
+      };
+      void prefillMinimumHistory();
+    };
+
+    const initialLimit = timeframe === '1d' || timeframe === '1w' ? 5500 : 1000;
+    const defaultPriceAnchor = DEMO_SYMBOL_SPECS[symbol]?.defaultPrice ?? 3650;
+
+    fetchCandles(symbol, timeframe, controller.signal, { limit: initialLimit })
       .then((res) => {
         if (disposed) return;
-        const candles = ensureMinimumCandles(res.candles, 500, tfSec, symbolMeta.precision);
+        const candles =
+          res.candles.length === 0 || (!res.hasMore && res.candles.length < 5200)
+            ? ensureMinimumCandles(
+                res.candles,
+                5200,
+                tfSec,
+                symbolMeta.precision,
+                defaultPriceAnchor,
+                `term:${symbol}:${timeframe}`
+              )
+            : res.candles;
         if (candles.length === 0) {
           setLoadError(`Unable to load live ${symbol} candlesticks.`);
           return;
         }
-
-        fullCandlesRef.current = [...candles];
-        latestCandlesRef.current = [...candles];
-        setReplayTotal(candles.length);
-        if (chartVisualModeRef.current === 'heikin') {
-          candleSeriesRef.current?.setData(toHeikinAshi(candles).map(toPureCandle));
-        } else {
-          candleSeriesRef.current?.setData(candles.map(toPureCandle));
-        }
-        lineModeSeriesRef.current?.setData(candles.map((c) => ({ time: c.time, value: c.close })));
-        const latest = candles[candles.length - 1];
-        lastRealClosePrice = latest.close;
-        animTargetCandle = latest;
-        animCurrentCandle = { ...latest };
-        lastRenderedAnimKey = `${latest.time}:${latest.close}:${latest.high}:${latest.low}`;
-        const initBull = latest.close >= latest.open;
-        lastPriceLineBullRef.current = initBull;
-        candleSeriesRef.current?.applyOptions({
-          priceLineColor: initBull ? '#10B981' : '#F43F5E',
-        });
-        lineModeSeriesRef.current?.applyOptions({
-          priceLineColor: initBull ? '#10B981' : '#F43F5E',
-        });
-        pushSynchronizedQuote(latest);
-
-        historicalLoadedRef.current = true;
-        setStreamStatus('LIVE WS');
-        hasMoreHistoryRef.current = res.hasMore;
-
-        const applyInitialRange = () => {
-          if (disposed) return;
-          fitCandlesToViewport(false);
-        };
-
-        applyInitialRange();
-        window.requestAnimationFrame(applyInitialRange);
-        syncTechnicalIndicatorsRef.current(candles, false);
-        runSmcAnalysisRef.current(candles, activeSym, false);
-        connectWebSocket();
+        applyInitialLoadedCandles(candles, res.hasMore && res.candles.length > 0);
       })
       .catch((err) => {
         if (!disposed && (err as Error)?.name !== 'AbortError') {
-          setLoadError(`Failed to load ${symbol} chart data.`);
+          const fallbackCandles = ensureMinimumCandles(
+            [],
+            5200,
+            tfSec,
+            symbolMeta.precision,
+            defaultPriceAnchor,
+            `term:${symbol}:${timeframe}`
+          );
+          if (fallbackCandles.length > 0) {
+            applyInitialLoadedCandles(fallbackCandles, false);
+          } else {
+            setLoadError(`Failed to load ${symbol} chart data.`);
+          }
         }
       });
 
@@ -3773,8 +3862,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
       className={
         isFullScreen
-          ? 'vp-fullscreen-root flex flex-col bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-hidden'
-          : 'h-full min-h-0 flex-1 flex flex-col gap-1 bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full max-w-full overflow-hidden'
+          ? 'vp-fullscreen-root flex flex-col bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-clip'
+          : 'h-full min-h-0 flex-1 flex flex-col gap-1 bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full max-w-full overflow-clip'
       }
     >
       {/* Initial Single-Screen Workspace (~55% Chart + Single-Row SELL/Lot/BUY + Trades Bar + Disclaimer) */}
@@ -3782,7 +3871,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         className={
           isFullScreen
             ? 'flex-1 min-h-0 flex flex-col w-full h-full bg-[var(--vp-canvas)]'
-            : 'flex-1 min-h-0 flex flex-col justify-between gap-1 w-full max-w-full h-full overflow-y-auto overflow-x-hidden md:overflow-hidden no-scrollbar'
+            : 'flex-1 min-h-0 flex flex-col justify-between gap-1 w-full max-w-full h-full overflow-y-auto overflow-x-clip md:overflow-clip no-scrollbar'
         }
       >
       {/* 1. Primary Chart Area (fills remaining viewport cleanly on mobile & desktop) */}
@@ -3790,14 +3879,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         className={
           isFullScreen
             ? 'flex-1 min-h-0 flex flex-col w-full h-full bg-[var(--vp-canvas)]'
-            : 'flex-1 min-h-[220px] flex flex-col w-full max-w-full overflow-hidden'
+            : 'flex-1 min-h-[220px] flex flex-col w-full max-w-full overflow-clip'
         }
       >
         <div
           className={
             isFullScreen
-              ? 'relative flex-1 flex flex-col min-w-0 min-h-0 h-full w-full overflow-hidden bg-[var(--vp-canvas)]'
-              : 'flex-1 min-h-0 flex flex-col rounded-xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] shadow-[var(--vp-card-shadow)] overflow-hidden w-full max-w-full min-w-0'
+              ? 'relative flex-1 flex flex-col min-w-0 min-h-0 h-full w-full overflow-clip bg-[var(--vp-canvas)]'
+              : 'flex-1 min-h-0 flex flex-col rounded-xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] shadow-[var(--vp-card-shadow)] overflow-clip w-full max-w-full min-w-0'
           }
         >
           {/* Dedicated Responsive Full-Screen Header Bar */}
@@ -4131,8 +4220,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             style={{ backgroundColor: 'var(--vp-canvas)', touchAction: 'pan-y' }}
             className={
               isFullScreen
-                ? 'relative flex-1 min-w-0 w-full max-w-full min-h-[220px] overflow-hidden touch-pan-y select-none bg-[var(--vp-canvas)]'
-                : 'relative flex-1 min-h-[220px] w-full max-w-full min-w-0 overflow-hidden touch-pan-y select-none bg-[var(--vp-canvas)]'
+                ? 'relative flex-1 min-w-0 w-full max-w-full min-h-[220px] overflow-clip touch-pan-y select-none bg-[var(--vp-canvas)]'
+                : 'relative flex-1 min-h-[220px] w-full max-w-full min-w-0 overflow-clip touch-pan-y select-none bg-[var(--vp-canvas)]'
             }
           >
             <div
@@ -4152,7 +4241,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 isMouseDraggingRef.current = false;
                 scheduleOverlayRafRef.current?.();
               }}
-              className="smc-chart-host touch-pan-y select-none absolute inset-0 w-full h-full z-[1] bg-[var(--vp-canvas)] overflow-hidden"
+              className="smc-chart-host touch-pan-y select-none absolute inset-0 w-full h-full z-[1] bg-[var(--vp-canvas)] overflow-clip"
             />
 
             {/* Interactive Drawing Suite Tap Layer */}

@@ -113,7 +113,7 @@
     width: 100%;
     background-color: var(--vp-canvas);
     color: var(--vp-text);
-    overflow-x: hidden;
+    overflow-x: clip;
     overscroll-behavior: none;
     max-width: 100%;
     font-family: "Inter", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
@@ -252,7 +252,7 @@
 @layer components {
   .smc-chart-host {
     max-width: 100%;
-    overflow: hidden;
+    overflow: clip;
     overscroll-behavior: none;
     touch-action: pan-y;
     background-color: var(--vp-canvas);

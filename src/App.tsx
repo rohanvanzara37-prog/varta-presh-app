@@ -1435,8 +1435,8 @@ export default function App() {
       style={isFixedViewportTab ? { height: 'var(--app-height, 100vh)' } : undefined}
       className={
         isFixedViewportTab
-          ? 'flex flex-col w-full max-w-full overflow-hidden bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors'
-          : 'min-h-screen w-full max-w-full bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors overflow-x-hidden'
+          ? 'flex flex-col w-full max-w-full overflow-clip bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors'
+          : 'min-h-screen w-full max-w-full bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors overflow-x-clip'
       }
     >
       {introSplashOverlay}
@@ -1504,10 +1504,10 @@ export default function App() {
         key={activeTab}
         className={
           (activeTab === 'terminal' && !activeMarketAsset) || activeTab === 'ai'
-            ? 'vp-tab-stage flex-1 min-h-0 w-full mx-auto max-w-7xl px-1.5 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-hidden flex flex-col'
+            ? 'vp-tab-stage flex-1 min-h-0 w-full mx-auto max-w-7xl px-1.5 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-clip flex flex-col'
             : activeTab === 'news'
-              ? 'vp-tab-stage flex-1 min-h-0 w-full mx-auto max-w-7xl px-2 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-hidden flex flex-col'
-              : 'vp-tab-stage mx-auto max-w-7xl px-2 sm:px-5 pt-2.5 pb-20 md:pb-6 overflow-x-hidden'
+              ? 'vp-tab-stage flex-1 min-h-0 w-full mx-auto max-w-7xl px-2 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-clip flex flex-col'
+              : 'vp-tab-stage mx-auto max-w-7xl px-2 sm:px-5 pt-2.5 pb-20 md:pb-6 overflow-x-clip'
         }
       >
         {activeTab === 'ai' ? (

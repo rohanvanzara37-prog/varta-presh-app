@@ -46,7 +46,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
     demoFloatingPnl > 0.005 ? '#10B981' : demoFloatingPnl < -0.005 ? '#F43F5E' : 'var(--vp-text)';
 
   return (
-    <header className="sticky top-0 z-30 w-full max-w-full overflow-x-hidden border-b border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] backdrop-blur-xl transition-colors duration-200">
+    <header className="sticky top-0 z-30 w-full max-w-full overflow-x-clip border-b border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] backdrop-blur-xl transition-colors duration-200">
       <div className="mx-auto flex h-[48px] md:h-[54px] w-full max-w-7xl items-center justify-between gap-1 sm:gap-2 lg:gap-6 px-1.5 sm:px-6 min-w-0">
         {/* Zone 1: TREDAURA Brand Logo */}
         <button
