@@ -384,15 +384,21 @@ async function fetchGoldApiHistory(
 async function fetchKeylessUtcSpotGoldFallback(
   spec: SpotIntervalSpec
 ): Promise<{ source: string; candles: OhlcBar[] } | null> {
-  const [spotInfo, bybitRes, okxRes, binanceRes] = await Promise.all([
+  const [spotInfo, binanceRes, bybitRes, okxRes] = await Promise.all([
     fetchLiveSpotCfdPrice(),
+    fetchJsonWithTimeout<Array<[number, string, string, string, string, string?]>>(
+      `https://data-api.binance.vision/api/v3/klines?symbol=PAXGUSDT&interval=${encodeURIComponent(
+        spec.binanceInterval
+      )}&limit=1000`,
+      4200
+    ),
     fetchJsonWithTimeout<{
       retCode?: number;
       result?: { list?: Array<[string, string, string, string, string, string?]> };
     }>(
       `https://api.bybit.com/v5/market/kline?category=spot&symbol=XAUTUSDT&interval=${encodeURIComponent(
         spec.bybitInterval
-      )}&limit=500`,
+      )}&limit=1000`,
       4200
     ),
     fetchJsonWithTimeout<{
@@ -404,17 +410,23 @@ async function fetchKeylessUtcSpotGoldFallback(
       )}&limit=300`,
       4200
     ),
-    fetchJsonWithTimeout<Array<[number, string, string, string, string, string?]>>(
-      `https://data-api.binance.vision/api/v3/klines?symbol=PAXGUSDT&interval=${encodeURIComponent(
-        spec.binanceInterval
-      )}&limit=500`,
-      4200
-    ),
   ]);
 
   const rawBars: OhlcBar[] = [];
 
-  if (bybitRes?.retCode === 0 && Array.isArray(bybitRes.result?.list) && bybitRes.result.list.length >= 10) {
+  if (Array.isArray(binanceRes) && binanceRes.length >= 10) {
+    for (const row of binanceRes) {
+      const tMs = Number(row[0]);
+      const open = Number(row[1]);
+      const high = Number(row[2]);
+      const low = Number(row[3]);
+      const close = Number(row[4]);
+      const volume = row[5] !== undefined ? Number(row[5]) : undefined;
+      if ([tMs, open, high, low, close].every(Number.isFinite)) {
+        rawBars.push({ time: Math.floor(tMs / 1000), open, high, low, close, volume });
+      }
+    }
+  } else if (bybitRes?.retCode === 0 && Array.isArray(bybitRes.result?.list) && bybitRes.result.list.length >= 10) {
     for (const row of bybitRes.result.list) {
       const tMs = Number(row[0]);
       const open = Number(row[1]);
@@ -428,18 +440,6 @@ async function fetchKeylessUtcSpotGoldFallback(
     }
   } else if (okxRes?.code === '0' && Array.isArray(okxRes.data) && okxRes.data.length >= 10) {
     for (const row of okxRes.data) {
-      const tMs = Number(row[0]);
-      const open = Number(row[1]);
-      const high = Number(row[2]);
-      const low = Number(row[3]);
-      const close = Number(row[4]);
-      const volume = row[5] !== undefined ? Number(row[5]) : undefined;
-      if ([tMs, open, high, low, close].every(Number.isFinite)) {
-        rawBars.push({ time: Math.floor(tMs / 1000), open, high, low, close, volume });
-      }
-    }
-  } else if (Array.isArray(binanceRes) && binanceRes.length >= 10) {
-    for (const row of binanceRes) {
       const tMs = Number(row[0]);
       const open = Number(row[1]);
       const high = Number(row[2]);

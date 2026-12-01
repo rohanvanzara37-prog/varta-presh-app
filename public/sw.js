@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tredaura-cache-v3';
+const CACHE_NAME = 'tredaura-cache-v4';
 const SHELL_ASSETS = [
   '/',
   '/manifest.json',

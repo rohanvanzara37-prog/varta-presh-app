@@ -3785,19 +3785,19 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             : 'flex-1 min-h-0 flex flex-col justify-between gap-1 w-full max-w-full h-full overflow-y-auto overflow-x-hidden md:overflow-hidden no-scrollbar'
         }
       >
-      {/* 1. Primary Chart Area (~55% viewport on mobile, full remaining flex on desktop) */}
+      {/* 1. Primary Chart Area (fills remaining viewport cleanly on mobile & desktop) */}
       <div
         className={
           isFullScreen
             ? 'flex-1 min-h-0 flex flex-col w-full h-full bg-[var(--vp-canvas)]'
-            : 'shrink-0 md:flex-1 md:min-h-0 flex flex-col w-full max-w-full overflow-hidden'
+            : 'flex-1 min-h-[220px] flex flex-col w-full max-w-full overflow-hidden'
         }
       >
         <div
           className={
             isFullScreen
               ? 'relative flex-1 flex flex-col min-w-0 min-h-0 h-full w-full overflow-hidden bg-[var(--vp-canvas)]'
-              : 'shrink-0 md:flex-1 md:min-h-0 flex flex-col rounded-xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] shadow-[var(--vp-card-shadow)] overflow-hidden w-full max-w-full min-w-0'
+              : 'flex-1 min-h-0 flex flex-col rounded-xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] shadow-[var(--vp-card-shadow)] overflow-hidden w-full max-w-full min-w-0'
           }
         >
           {/* Dedicated Responsive Full-Screen Header Bar */}
@@ -3978,7 +3978,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       const found = SYMBOL_OPTIONS.find((opt) => opt.value === nextSym);
                       if (found) onSelectTvSymbol?.(found.tvSymbol);
                     }}
-                    className="shrink min-w-0 w-auto max-w-[90px] min-[370px]:max-w-[114px] sm:max-w-[155px] truncate rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] px-1.5 sm:px-2 py-0.5 text-[10px] sm:text-[11px] font-bold outline-none cursor-pointer hover:border-[#F59E0B]"
+                    className="shrink min-w-0 w-auto max-w-[82px] min-[375px]:max-w-[98px] sm:max-w-[155px] truncate rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] px-1 sm:px-2 py-0.5 text-[9.5px] min-[375px]:text-[10px] sm:text-[11px] font-bold outline-none cursor-pointer hover:border-[#F59E0B]"
                   >
                     {SYMBOL_CATEGORY_ORDER.map((cat) => (
                       <optgroup key={cat} label={cat}>
@@ -3994,12 +3994,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   <span
                     aria-label="Live market feed and spread"
                     title={`Live feed (${streamStatus}) • Spread ${(activeSpec.pipSize > 0 ? bidAsk.spread / activeSpec.pipSize : 0).toFixed(1)} pips`}
-                    className="inline-flex items-center gap-0.5 sm:gap-1 rounded-full border border-[#10B981]/50 bg-[#10B981]/12 px-1 sm:px-1.5 py-0.5 text-[8px] sm:text-[9.5px] font-mono-tabular font-bold text-[#10B981] whitespace-nowrap shrink-0 shadow-[0_0_12px_rgba(16,185,129,0.28)]"
+                    className="inline-flex items-center gap-0.5 sm:gap-1 rounded-full border border-[#10B981]/50 bg-[#10B981]/12 px-1.5 py-0.5 text-[7.5px] min-[390px]:text-[8.5px] sm:text-[9.5px] font-mono-tabular font-bold text-[#10B981] whitespace-nowrap shrink-0 shadow-[0_0_12px_rgba(16,185,129,0.28)]"
                   >
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-pulse shadow-[0_0_6px_#10B981]" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-pulse shadow-[0_0_6px_#10B981] shrink-0" />
                     <span>
                       Live
-                      <span className="hidden min-[360px]:inline">
+                      <span className="hidden min-[380px]:inline">
                         {' '}• {(activeSpec.pipSize > 0 ? bidAsk.spread / activeSpec.pipSize : 0).toFixed(1)}p
                       </span>
                       <span className="hidden sm:inline">ips</span>
@@ -4018,7 +4018,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
                 <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
                   <span
-                    className="font-mono-tabular text-[10.5px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 mr-0.5"
+                    className="font-mono-tabular text-[9.5px] min-[375px]:text-[10.5px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 mr-0.5"
                     style={{ color: isBullTick ? '#10B981' : '#F43F5E' }}
                   >
                     ${formatTerminalPrice(livePrice, symbolMeta.precision)}
@@ -4060,11 +4060,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               </div>
 
               {/* Clean Single Toolbar Row: 1m–1D Timeframes + Tools Button */}
-              <div className="flex items-center justify-between gap-1.5 min-w-0">
+              <div className="flex items-center justify-between gap-1 min-w-0">
                 <div
                   role="group"
                   aria-label="Chart timeframe selector"
-                  className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1"
+                  className="flex items-center gap-0.5 min-[400px]:gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1"
                 >
                   {COMPACT_TIMEFRAMES.map((tf) => {
                     const active = timeframe === tf.value;
@@ -4074,7 +4074,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         type="button"
                         onClick={() => setTimeframe(tf.value)}
                         aria-pressed={active}
-                        className={`rounded-md border px-2 py-0.5 min-h-[24px] text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-transform duration-100 active:scale-95 ${
+                        className={`rounded-md border px-1.5 min-[400px]:px-2 py-0.5 min-h-[22px] min-[400px]:min-h-[24px] text-[9px] min-[400px]:text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-transform duration-100 active:scale-95 ${
                           active
                             ? 'border-[#F59E0B] bg-[var(--vp-primary)] text-[var(--vp-primary-fg)]'
                             : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
@@ -4132,7 +4132,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             className={
               isFullScreen
                 ? 'relative flex-1 min-w-0 w-full max-w-full min-h-[220px] overflow-hidden touch-pan-y select-none bg-[var(--vp-canvas)]'
-                : 'relative h-[54dvh] min-h-[240px] max-h-[56dvh] md:h-auto md:max-h-none md:flex-1 w-full max-w-full min-w-0 overflow-hidden touch-pan-y select-none bg-[var(--vp-canvas)]'
+                : 'relative flex-1 min-h-[220px] w-full max-w-full min-w-0 overflow-hidden touch-pan-y select-none bg-[var(--vp-canvas)]'
             }
           >
             <div
@@ -4888,12 +4888,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           })()}
 
         <div className="w-full max-w-full rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-1 sm:gap-2 px-1.5 sm:px-3 py-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0">
+          <div className="flex flex-nowrap items-center justify-between gap-1 sm:gap-2 px-1 sm:px-3 py-1 min-w-0 overflow-x-auto no-scrollbar">
+            <div className="flex flex-nowrap items-center gap-0.5 min-[400px]:gap-1 sm:gap-1.5 min-w-0 shrink-0">
               <button
                 type="button"
                 onClick={() => setTradesStripTab((prev) => (prev === 'open' ? null : 'open'))}
-                className={`rounded-lg border px-1.5 sm:px-2 py-0.5 sm:py-1 text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`rounded-lg border px-1 min-[400px]:px-1.5 sm:px-2 py-0.5 sm:py-1 text-[8.5px] min-[400px]:text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   tradesStripTab === 'open'
                     ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
                     : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
@@ -4904,7 +4904,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               <button
                 type="button"
                 onClick={() => setTradesStripTab((prev) => (prev === 'limits' ? null : 'limits'))}
-                className={`rounded-lg border px-1.5 sm:px-2 py-0.5 sm:py-1 text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`rounded-lg border px-1 min-[400px]:px-1.5 sm:px-2 py-0.5 sm:py-1 text-[8.5px] min-[400px]:text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   tradesStripTab === 'limits'
                     ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
                     : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
@@ -4915,19 +4915,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               <button
                 type="button"
                 onClick={() => setTradesStripTab((prev) => (prev === 'history' ? null : 'history'))}
-                className={`rounded-lg border px-1.5 sm:px-2 py-0.5 sm:py-1 text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`rounded-lg border px-1 min-[400px]:px-1.5 sm:px-2 py-0.5 sm:py-1 text-[8.5px] min-[400px]:text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   tradesStripTab === 'history'
                     ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
                     : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
                 }`}
               >
-                History ({demoHistory.length})
+                <span className="min-[390px]:hidden">Hist</span>
+                <span className="hidden min-[390px]:inline">History</span> ({demoHistory.length})
               </button>
             </div>
 
-            <div className="flex items-center gap-1 sm:gap-2 text-[9.5px] sm:text-[10.5px] shrink-0 ml-auto">
+            <div className="flex items-center gap-0.5 min-[400px]:gap-1 sm:gap-2 text-[8.5px] min-[400px]:text-[9.5px] sm:text-[10.5px] shrink-0 ml-auto">
               <span
-                className="font-mono-tabular font-bold whitespace-nowrap rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1.5 sm:px-2 py-0.5 sm:py-1"
+                className="font-mono-tabular font-bold whitespace-nowrap rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1 min-[400px]:px-1.5 sm:px-2 py-0.5 sm:py-1"
                 style={{
                   color:
                     (activePositions.length > 0 ? activeFloatingPnl : totalFloatingPnl) > 0.005
@@ -4943,7 +4944,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDemoDrawer}
-                  className="rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-2 sm:px-2.5 py-0.5 sm:py-1 text-[9.5px] sm:text-[10.5px] font-bold text-[var(--vp-text)] whitespace-nowrap cursor-pointer hover:border-[#F59E0B]"
+                  className="rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1.5 sm:px-2.5 py-0.5 sm:py-1 text-[8.5px] min-[400px]:text-[9.5px] sm:text-[10.5px] font-bold text-[var(--vp-text)] whitespace-nowrap cursor-pointer hover:border-[#F59E0B]"
                 >
                   Account
                 </button>
@@ -5164,7 +5165,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             </div>
           )}
         </div>
-        <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-center text-[9.5px] leading-tight text-[var(--vp-muted)] px-2 pb-0.5">
+        <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center text-[8px] min-[400px]:text-[9.5px] leading-tight text-[var(--vp-muted)] px-1 pb-0.5">
           <span>Simulated Demo Only — Educational Purpose, Not Financial Advice.</span>
           <button
             type="button"
