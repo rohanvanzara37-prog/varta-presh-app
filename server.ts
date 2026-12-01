@@ -2285,26 +2285,78 @@ async function startServer() {
         }
 
         if (bars.length === 0) {
-          // Synthesize continuous gapless fallback bars anchored to liveSpot so markets never stall
+          // Synthesize realistic random-walk fallback bars anchored cleanly at liveSpot
           const anchor =
             typeof liveSpot === 'number' && liveSpot > 0
               ? liveSpot
               : spec.defaultAnchor ?? 100.0;
           const ivSec = INTERVAL_SECONDS[rawIv] ?? 900;
           const nowBucket = Math.floor(Math.floor(Date.now() / 1000) / ivSec) * ivSec;
-          const totalSynth = 360;
-          let prevClose = anchor * 0.996;
-          for (let i = totalSynth - 1; i >= 0; i -= 1) {
-            const t = nowBucket - i * ivSec;
-            const drift = (anchor - prevClose) * 0.08;
-            const wave = Math.sin(i * 0.42) * anchor * 0.00055;
-            const open = Number(prevClose.toFixed(spec.precision));
-            const close = i === 0 ? anchor : Number((open + drift + wave).toFixed(spec.precision));
-            const wick = Math.max(Math.abs(close - open) * 0.7, anchor * 0.00025);
-            const high = Number((Math.max(open, close) + wick).toFixed(spec.precision));
-            const low = Number(Math.max(0.0001, Math.min(open, close) - wick).toFixed(spec.precision));
-            bars.push({ time: t, open, high, low, close, volume: 1200 + (i % 9) * 140 });
-            prevClose = close;
+          const totalSynth = 500;
+          const minMove = Math.pow(10, -Math.max(0, spec.precision));
+          const avgRange = Math.max(minMove * 4, anchor * 0.00095);
+
+          let prngState = 2166136261;
+          const keyStr = `${rawSym}:${rawIv}`;
+          for (let k = 0; k < keyStr.length; k += 1) {
+            prngState ^= keyStr.charCodeAt(k);
+            prngState = Math.imul(prngState, 16777619);
+          }
+          let state = (prngState >>> 0) || 0x9e3779b9;
+          const rand = () => {
+            state = (state + 0x6d2b79f5) | 0;
+            let t = Math.imul(state ^ (state >>> 15), 1 | state);
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+          };
+
+          const closes: number[] = new Array(totalSynth + 1);
+          closes[0] = anchor;
+          let regimeDrift = (rand() - 0.5) * 0.16;
+          let regimeLen = 8 + Math.floor(rand() * 18);
+          let volCluster = 0.85 + rand() * 0.35;
+
+          for (let i = 0; i < totalSynth; i += 1) {
+            if (regimeLen <= 0) {
+              regimeDrift = (rand() - 0.5) * 0.22;
+              regimeLen = 7 + Math.floor(rand() * 22);
+              volCluster = 0.65 + rand() * 0.65;
+            }
+            regimeLen -= 1;
+
+            const deviation = (closes[i] - anchor) / Math.max(avgRange * 14, anchor * 0.01);
+            const meanRev = -deviation * 0.09;
+            const roll = rand();
+            const bodyScale =
+              roll < 0.2
+                ? 0.05 + rand() * 0.18
+                : roll < 0.85
+                  ? 0.2 + rand() * 0.45
+                  : 0.72 + rand() * 0.55;
+            const normalish = (rand() + rand() + rand() - 1.5) * 0.85;
+            const rawMove = (regimeDrift + meanRev + normalish * 0.72) * avgRange * bodyScale * volCluster;
+            closes[i + 1] = Math.max(minMove * 10, closes[i] + rawMove);
+          }
+
+          const shift = anchor - closes[totalSynth];
+          for (let i = 0; i < totalSynth; i += 1) {
+            const t = nowBucket - (totalSynth - 1 - i) * ivSec;
+            const open =
+              i === 0
+                ? Number(Math.max(minMove * 10, closes[0] + shift).toFixed(spec.precision))
+                : bars[i - 1].close;
+            const close =
+              i === totalSynth - 1
+                ? Number(anchor.toFixed(spec.precision))
+                : Number(Math.max(minMove * 10, closes[i + 1] + shift).toFixed(spec.precision));
+            const body = Math.abs(close - open);
+            const wickBase = Math.max(avgRange * (0.28 + rand() * 0.42), body * 0.35);
+            const upperWick = wickBase * (rand() < 0.15 ? 1.1 + rand() * 0.9 : 0.12 + rand() * 0.75);
+            const lowerWick = wickBase * (rand() < 0.15 ? 1.1 + rand() * 0.9 : 0.12 + rand() * 0.75);
+            const high = Number(Math.max(open, close, Math.max(open, close) + upperWick).toFixed(spec.precision));
+            const low = Number(Math.max(minMove * 5, Math.min(open, close, Math.min(open, close) - lowerWick)).toFixed(spec.precision));
+            const volume = Math.max(100, Math.round(1200 * (0.55 + rand() * 0.9 + (body / Math.max(avgRange, minMove)) * 0.65)));
+            bars.push({ time: t, open, high, low, close, volume });
           }
         }
 

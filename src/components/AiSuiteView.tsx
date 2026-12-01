@@ -24,6 +24,7 @@ import {
   type HtfTrendSummary,
   type TerminalCandle,
 } from '../utils/chartAnalysis';
+import { generateRealisticCandles } from '../utils/realisticCandles';
 import {
   buildGhostCandles,
   computeFibConfluence,
@@ -139,29 +140,17 @@ function buildDeterministicCandles(sym: SmcSymbol, timeframe: SmcTimeframe): Ter
   const base = spec.defaultPrice;
   const tfSec = TF_SEC[timeframe] ?? 900;
   const nowSec = Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec;
-  const out: TerminalCandle[] = [];
-  let curr = base * 0.996;
-  const seedOffset = sym.charCodeAt(0) * 0.37;
-  for (let i = 500; i >= 0; i--) {
-    const t = (nowSec - i * tfSec) as UTCTimestamp;
-    const wave = Math.sin(i * 0.14 + seedOffset) * base * 0.0014 + Math.cos(i * 0.05) * base * 0.0009;
-    const trendStep = base * 0.000025;
-    const open = curr;
-    const close = Number((open + wave * 0.35 + trendStep).toFixed(spec.precision));
-    const wick = Math.abs(wave) * 0.45 + base * 0.0005;
-    const high = Number((Math.max(open, close) + wick).toFixed(spec.precision));
-    const low = Number((Math.min(open, close) - wick * 0.9).toFixed(spec.precision));
-    out.push({
-      time: t,
-      open,
-      high,
-      low,
-      close,
-      volume: Math.round(900 + Math.abs(Math.sin(i * 0.3)) * 1800),
-    });
-    curr = close;
-  }
-  return out;
+  return generateRealisticCandles({
+    count: 500,
+    endPrice: base,
+    endTimeSec: nowSec,
+    tfSec,
+    precision: spec.precision,
+    seedKey: `ai:${sym}:${timeframe}`,
+    avgRange: base * 0.00095,
+    avgVolume: 1400,
+    lockLastClose: true,
+  });
 }
 
 function getCandleRemainingSec(timeframe: SmcTimeframe): number {

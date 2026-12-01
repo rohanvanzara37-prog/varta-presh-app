@@ -24,6 +24,7 @@ import type {
   TypographySettings,
 } from '../types/news';
 import { fetchBinanceKlines, type LiveCandleBar } from '../utils/marketFeeds';
+import { generateRealisticCandles } from '../utils/realisticCandles';
 import type { PushPermissionState } from '../utils/pushNotifications';
 import {
   calculateBollingerBands,
@@ -99,31 +100,30 @@ function formatAssetPrice(val: number): string {
 }
 
 function buildFallbackCandles(basePrice: number, seedKey: string, count = 42): LiveCandleBar[] {
-  const seed = seedKey.split('').reduce((s, ch) => s + ch.charCodeAt(0), 0);
-  const bars: LiveCandleBar[] = [];
-  let cursor = basePrice * 0.9965;
-  const volScale = basePrice > 1000 ? basePrice * 0.0012 : basePrice * 0.0016;
-  const now = Date.now();
-
-  for (let i = count - 1; i >= 0; i -= 1) {
-    const wave = Math.sin((i + seed) * 0.55) * 0.65 + Math.cos((i * 2 + seed) * 0.31) * 0.35;
-    const open = cursor;
-    const delta = wave * volScale;
-    const close = i === 0 ? basePrice : Math.max(0.0001, open + delta);
-    const high = Math.max(open, close) + Math.abs(Math.sin(i + seed)) * volScale * 0.7;
-    const low = Math.max(0.0001, Math.min(open, close) - Math.abs(Math.cos(i + seed)) * volScale * 0.65);
-    const t = new Date(now - i * 60_000);
-    bars.push({
-      timeLabel: t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      open,
-      high,
-      low,
-      close,
-      vol: Math.round(25 + Math.abs(wave) * 65),
-    });
-    cursor = close;
-  }
-  return bars;
+  const precision = basePrice >= 100 ? 2 : basePrice >= 10 ? 3 : 4;
+  const nowSec = Math.floor(Date.now() / 60_000) * 60;
+  const generated = generateRealisticCandles({
+    count,
+    endPrice: basePrice,
+    endTimeSec: nowSec,
+    tfSec: 60,
+    precision,
+    seedKey: `details:${seedKey}`,
+    avgRange: basePrice * (basePrice > 1000 ? 0.00085 : 0.0011),
+    avgVolume: 55,
+    lockLastClose: true,
+  });
+  return generated.map((bar) => ({
+    timeLabel: new Date(Number(bar.time) * 1000).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    }),
+    open: bar.open,
+    high: bar.high,
+    low: bar.low,
+    close: bar.close,
+    vol: bar.volume ?? 45,
+  }));
 }
 
 export const MarketDetails: React.FC<MarketDetailsProps> = ({

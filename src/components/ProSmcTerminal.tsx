@@ -67,6 +67,7 @@ import {
   type SmcAnalysisState,
   type TerminalCandle,
 } from '../utils/chartAnalysis';
+import { prependRealisticHistory } from '../utils/realisticCandles';
 import {
   buildGhostCandles,
   computeElliottWyckoff,
@@ -261,24 +262,7 @@ function ensureMinimumCandles(
   tfSec = 900,
   precision = 2
 ): TerminalCandle[] {
-  if (raw.length >= targetCount) return raw;
-  const needed = targetCount - raw.length;
-  const first = raw[0];
-  if (!first) return raw;
-  const synthetic: TerminalCandle[] = [];
-  let currClose = first.open;
-  let currTime = first.time;
-  for (let i = needed; i > 0; i -= 1) {
-    currTime = (Number(currTime) - tfSec) as UTCTimestamp;
-    const wave = Math.sin(i * 0.3) * currClose * 0.0012;
-    const open = Number((currClose - wave).toFixed(precision));
-    const close = Number(currClose.toFixed(precision));
-    const high = Number((Math.max(open, close) + Math.abs(wave) * 0.6).toFixed(precision));
-    const low = Number((Math.min(open, close) - Math.abs(wave) * 0.6).toFixed(precision));
-    synthetic.unshift({ time: currTime, open, high, low, close, volume: 1000 });
-    currClose = open;
-  }
-  return [...synthetic, ...raw];
+  return prependRealisticHistory(raw, targetCount, tfSec, precision);
 }
 
 function getCandleStyleOptions(_themeMode: ThemeMode) {
@@ -3957,12 +3941,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   })}
                 </div>
                 {!isDepleted && (
-                  <div className="sm:hidden inline-flex items-center gap-1 shrink-0">
+                  <div className="sm:hidden inline-flex items-center gap-0.5 shrink-0 max-w-[46%]">
                     <button
                       type="button"
                       disabled={livePrice === null}
                       onClick={() => handleQuickDemoOrder('SELL')}
-                      className="h-[24px] px-1.5 rounded bg-[#F43F5E] text-[#FFFFFF] text-[9px] font-mono-tabular font-extrabold whitespace-nowrap cursor-pointer"
+                      className="h-[24px] px-1 rounded bg-[#F43F5E] text-[#FFFFFF] text-[8.5px] font-mono-tabular font-extrabold whitespace-nowrap cursor-pointer min-w-0 truncate"
                     >
                       S {formatTerminalPrice(livePrice, symbolMeta.precision)}
                     </button>
@@ -3970,7 +3954,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       type="button"
                       disabled={livePrice === null}
                       onClick={() => handleQuickDemoOrder('BUY')}
-                      className="h-[24px] px-1.5 rounded bg-[#10B981] text-[#FFFFFF] text-[9px] font-mono-tabular font-extrabold whitespace-nowrap cursor-pointer"
+                      className="h-[24px] px-1 rounded bg-[#10B981] text-[#FFFFFF] text-[8.5px] font-mono-tabular font-extrabold whitespace-nowrap cursor-pointer min-w-0 truncate"
                     >
                       B {formatTerminalPrice(livePrice, symbolMeta.precision)}
                     </button>
@@ -4831,17 +4815,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               <div
                 role="group"
                 aria-label="Quick market order execution"
-                className="w-full max-w-full overflow-hidden rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-1 min-[400px]:px-2 py-1 shadow-[var(--vp-card-shadow)] flex flex-wrap min-[360px]:flex-nowrap items-center justify-between gap-1 min-[400px]:gap-1.5"
+                className="w-full max-w-full box-border overflow-hidden rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-1 min-[400px]:px-2 py-1 shadow-[var(--vp-card-shadow)] grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 min-[400px]:gap-1.5"
               >
                 <button
                   type="button"
                   disabled={livePrice === null}
                   onClick={() => handleQuickDemoOrder('SELL')}
                   title={`Sell @ $${syncedPriceStr}`}
-                  className="flex-1 min-w-[92px] min-[360px]:min-w-0 h-7 min-[400px]:h-8 rounded-lg bg-[#F43F5E] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-0.5 min-[400px]:gap-1 px-1 min-[400px]:px-2 leading-none overflow-hidden"
+                  className="w-full min-w-0 h-7 min-[400px]:h-8 rounded-lg bg-[#F43F5E] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-0.5 min-[400px]:gap-1 px-1 min-[400px]:px-2 leading-none overflow-hidden"
                 >
-                  <span className="text-[9px] min-[400px]:text-[10.5px] font-extrabold uppercase tracking-tight min-[400px]:tracking-wide shrink-0">SELL</span>
-                  <span className="font-mono-tabular text-[9px] min-[400px]:text-[11px] font-extrabold opacity-95 truncate">
+                  <span className="text-[8.5px] min-[400px]:text-[10.5px] font-extrabold uppercase tracking-tight min-[400px]:tracking-wide shrink-0">SELL</span>
+                  <span className="font-mono-tabular text-[8.5px] min-[375px]:text-[9.5px] min-[400px]:text-[11px] font-extrabold opacity-95 truncate min-w-0">
                     {syncedPriceStr}
                   </span>
                 </button>
@@ -4855,8 +4839,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   >
                     −
                   </button>
-                  <div className="flex items-center gap-0.5 px-1 min-[400px]:px-1.5 bg-[var(--vp-surface)] h-7 min-[400px]:h-8">
-                    <span className="hidden min-[380px]:inline text-[8.5px] min-[400px]:text-[9px] font-bold uppercase text-[var(--vp-muted)]">Lot</span>
+                  <div className="flex items-center gap-0.5 px-0.5 min-[400px]:px-1.5 bg-[var(--vp-surface)] h-7 min-[400px]:h-8">
+                    <span className="hidden min-[400px]:inline text-[9px] font-bold uppercase text-[var(--vp-muted)]">Lot</span>
                     <select
                       aria-label="Lot Size"
                       value={Number(demoDefaultLot.toFixed(2))}
@@ -4868,7 +4852,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           setCustomLotInput(rounded.toFixed(2));
                         }
                       }}
-                      className="h-6 min-[400px]:h-7 bg-transparent text-center text-[9.5px] min-[400px]:text-[11px] font-mono-tabular font-extrabold text-[var(--vp-text)] outline-none cursor-pointer"
+                      className="appearance-none w-9 min-[400px]:w-11 px-0 h-6 min-[400px]:h-7 bg-transparent text-center text-[9.5px] min-[400px]:text-[11px] font-mono-tabular font-extrabold text-[var(--vp-text)] outline-none cursor-pointer"
                     >
                       {[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0].map((lot) => (
                         <option key={lot} value={lot}>
@@ -4892,10 +4876,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   disabled={livePrice === null}
                   onClick={() => handleQuickDemoOrder('BUY')}
                   title={`Buy @ $${syncedPriceStr}`}
-                  className="flex-1 min-w-[92px] min-[360px]:min-w-0 h-7 min-[400px]:h-8 rounded-lg bg-[#10B981] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-0.5 min-[400px]:gap-1 px-1 min-[400px]:px-2 leading-none overflow-hidden"
+                  className="w-full min-w-0 h-7 min-[400px]:h-8 rounded-lg bg-[#10B981] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-0.5 min-[400px]:gap-1 px-1 min-[400px]:px-2 leading-none overflow-hidden"
                 >
-                  <span className="text-[9px] min-[400px]:text-[10.5px] font-extrabold uppercase tracking-tight min-[400px]:tracking-wide shrink-0">BUY</span>
-                  <span className="font-mono-tabular text-[9px] min-[400px]:text-[11px] font-extrabold opacity-95 truncate">
+                  <span className="text-[8.5px] min-[400px]:text-[10.5px] font-extrabold uppercase tracking-tight min-[400px]:tracking-wide shrink-0">BUY</span>
+                  <span className="font-mono-tabular text-[8.5px] min-[375px]:text-[9.5px] min-[400px]:text-[11px] font-extrabold opacity-95 truncate min-w-0">
                     {syncedPriceStr}
                   </span>
                 </button>
