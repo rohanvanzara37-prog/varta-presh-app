@@ -251,6 +251,8 @@
 /* Lock touch gestures strictly to chart canvases without blocking container pointer/mouse events */
 @layer components {
   .smc-chart-host {
+    max-width: 100%;
+    overflow: hidden;
     overscroll-behavior: none;
     touch-action: none !important;
     background-color: var(--vp-canvas);

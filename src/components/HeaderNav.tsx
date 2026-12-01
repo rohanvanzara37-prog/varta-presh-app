@@ -46,13 +46,13 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
     demoFloatingPnl > 0.005 ? '#10B981' : demoFloatingPnl < -0.005 ? '#F43F5E' : 'var(--vp-text)';
 
   return (
-    <header className="sticky top-0 z-30 border-b border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] backdrop-blur-xl transition-colors duration-200">
-      <div className="mx-auto flex h-[48px] md:h-[54px] max-w-7xl items-center justify-between gap-1 sm:gap-2 lg:gap-6 px-2 sm:px-6">
+    <header className="sticky top-0 z-30 w-full max-w-full overflow-x-hidden border-b border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] backdrop-blur-xl transition-colors duration-200">
+      <div className="mx-auto flex h-[48px] md:h-[54px] w-full max-w-7xl items-center justify-between gap-1 sm:gap-2 lg:gap-6 px-1.5 sm:px-6 min-w-0">
         {/* Zone 1: TREDAURA Brand Logo */}
         <button
           type="button"
           onClick={() => onSelectTab('terminal')}
-          className="inline-flex items-center gap-1 sm:gap-2 text-[13px] sm:text-base md:text-lg font-extrabold tracking-tight text-[var(--vp-text)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#F59E0B] focus-visible:outline-offset-4 rounded-md transition-colors"
+          className="inline-flex items-center gap-1 sm:gap-2 text-[12px] min-[370px]:text-[13px] sm:text-base md:text-lg font-extrabold tracking-tight text-[var(--vp-text)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#F59E0B] focus-visible:outline-offset-4 rounded-md transition-colors"
         >
           <TredauraMark className="h-5 w-5 sm:h-7 sm:w-7 shrink-0" />
           <span className="font-display font-extrabold tracking-wide text-[#F59E0B]">TREDAURA</span>
@@ -89,13 +89,13 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
         </nav>
 
         {/* Zone 3: Clean Header Utility Bar — Live PnL Pill, Demo Balance Pill, Chart Refresh Icon ONLY */}
-        <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
+        <div className="flex items-center gap-1 sm:gap-2 shrink min-w-0 overflow-hidden">
           {/* Live PnL Pill */}
           <button
             type="button"
             onClick={onOpenDemoDrawer}
             title={`Open Trades: ${openPositionsCount} · Floating PnL`}
-            className="inline-flex min-h-[26px] sm:min-h-[30px] items-center gap-1 rounded-full border px-1.5 sm:px-2 py-0.5 text-[9.5px] sm:text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors shadow-sm"
+            className="inline-flex min-h-[26px] sm:min-h-[30px] items-center gap-0.5 sm:gap-1 rounded-full border px-1.5 sm:px-2 py-0.5 text-[9px] min-[370px]:text-[9.5px] sm:text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors shadow-sm"
             style={{
               borderColor:
                 demoFloatingPnl > 0.005
@@ -125,7 +125,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             type="button"
             onClick={onOpenDemoDrawer}
             aria-label={`Open Demo Account Panel (${formatUsd(demoEquity)})`}
-            className="inline-flex min-h-[26px] sm:min-h-[32px] items-center gap-0.5 sm:gap-1 rounded-full border border-[var(--vp-border)] bg-[var(--vp-surface)] hover:border-[#F59E0B] px-1.5 sm:px-3 text-[9.5px] sm:text-xs font-bold shadow-sm cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            className="inline-flex min-h-[26px] sm:min-h-[32px] items-center gap-0.5 sm:gap-1 rounded-full border border-[var(--vp-border)] bg-[var(--vp-surface)] hover:border-[#F59E0B] px-1.5 sm:px-3 text-[9px] min-[370px]:text-[9.5px] sm:text-xs font-bold shadow-sm cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
             <span className="hidden sm:inline rounded bg-[#F59E0B]/15 border border-[#F59E0B]/55 px-1 py-0.5 text-[9px] font-extrabold tracking-wide text-[#F59E0B]">
               DEMO
@@ -145,9 +145,9 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
               onClick={onRefreshCharts}
               title="Reload live chart data"
               aria-label="Reload live chart data"
-              className="inline-flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full border border-[var(--vp-border)] bg-[var(--vp-surface)] hover:border-[#F59E0B] text-[var(--vp-text)] cursor-pointer shadow-sm transition-colors shrink-0"
+              className="inline-flex h-6 w-6 sm:h-8 sm:w-8 items-center justify-center rounded-full border border-[var(--vp-border)] bg-[var(--vp-surface)] hover:border-[#F59E0B] text-[var(--vp-text)] cursor-pointer shadow-sm transition-colors shrink-0"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingCharts ? 'animate-spin text-[#F59E0B]' : ''}`} />
+              <RefreshCw className={`h-3 w-3 sm:h-3.5 sm:w-3.5 ${isRefreshingCharts ? 'animate-spin text-[#F59E0B]' : ''}`} />
             </button>
           )}
         </div>

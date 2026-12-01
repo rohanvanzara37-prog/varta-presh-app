@@ -560,10 +560,17 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     if (!chart || total <= 0) return;
 
     const width = container?.clientWidth || chart.paneSize(0).width || 340;
-    const plotW = Math.max(180, width - 78);
-    const totalSlotBars = Math.max(25, Math.min(total + 25, 110, Math.round(plotW / 9)));
-    const rightMarginBars = Math.max(6, Math.round(totalSlotBars * 0.2));
-    const candleBars = Math.max(18, Math.min(total, totalSlotBars - rightMarginBars));
+    const scaleW = chart.priceScale('right').width() || 78;
+    const plotW = Math.max(180, width - scaleW);
+    const isMobileViewport = width < 768;
+    const desktopTotalSlots = Math.max(25, Math.min(total + 25, 110, Math.round(plotW / 10)));
+    const rightMarginBars = isMobileViewport ? 5 : Math.max(6, Math.round(desktopTotalSlots * 0.2));
+    const candleBars = isMobileViewport
+      ? Math.min(total, 35)
+      : Math.max(18, Math.min(total, desktopTotalSlots - rightMarginBars));
+    const targetBarSpacing = Number(
+      Math.max(4, Math.min(18, plotW / Math.max(12, candleBars + rightMarginBars))).toFixed(2)
+    );
 
     isScrolledHistoryRef.current = false;
     lockedLogicalRangeRef.current = null;
@@ -571,7 +578,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     manualPriceScaleRef.current = false;
     setIsScrolledHistory(false);
 
-    chart.timeScale().applyOptions({ rightOffset: rightMarginBars, shiftVisibleRangeOnNewBar: true });
+    chart.timeScale().applyOptions({
+      rightOffset: rightMarginBars,
+      barSpacing: targetBarSpacing,
+      shiftVisibleRangeOnNewBar: true,
+    });
     chart.priceScale('right').applyOptions({
       autoScale: true,
       scaleMargins: { top: 0.15, bottom: 0.15 },
@@ -585,7 +596,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           to: total - 1 + rightMarginBars,
         });
       } else {
-        const shortPad = Math.max(4, Math.round(total * 0.25));
+        const shortPad = isMobileViewport ? 5 : Math.max(4, Math.round(total * 0.25));
         chart.timeScale().setVisibleLogicalRange({
           from: 0,
           to: total - 1 + shortPad,
@@ -668,8 +679,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 12,
-        barSpacing: 11,
+        rightOffset: initW < 768 ? 5 : 12,
+        barSpacing: initW < 768 ? Number(Math.max(4, Math.min(18, Math.max(180, initW - 78) / 40)).toFixed(2)) : 11,
         minBarSpacing: 0.35,
         maxBarSpacing: 72,
         fixLeftEdge: true,
@@ -704,8 +715,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     chartApiRef.current = chart;
     candleSeriesRef.current = candleSeries;
 
-    el.querySelectorAll('canvas').forEach((canvasEl) => {
-      canvasEl.style.touchAction = 'none';
+    el.style.touchAction = 'none';
+    el.querySelectorAll<HTMLElement>('.tv-lightweight-charts, table, td, canvas').forEach((node) => {
+      node.style.touchAction = 'none';
     });
 
     let rafId: number | null = null;
@@ -782,6 +794,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
     const onMoveTouch = (e: TouchEvent) => {
       if (e.touches.length === 1 && touchStartX !== null && touchStartY !== null) {
+        if (e.cancelable) {
+          e.preventDefault();
+        }
         const clientX = e.touches[0].clientX;
         const clientY = e.touches[0].clientY;
         const deltaX = clientX - touchStartX;
@@ -791,9 +806,6 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         touchTotalDistance = Math.max(touchTotalDistance, Math.hypot(deltaX, deltaY));
 
         if (touchGestureMode === 'price-scale') {
-          if (e.cancelable) {
-            e.preventDefault();
-          }
           if (priceScaleStartRange) {
             const factor = Math.max(0.15, Math.min(6.0, Math.exp(deltaY * 0.0065)));
             const mid = (priceScaleStartRange.from + priceScaleStartRange.to) / 2;
@@ -815,20 +827,28 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           return;
         }
 
-        if (touchStartRange && (isTouchPanning || (absX > absY && absX > 4))) {
+        if (touchStartRange && (isTouchPanning || (absX >= 4 && absX >= absY * 0.65))) {
           isTouchPanning = true;
           touchGestureMode = 'pan';
-          if (e.cancelable) {
-            e.preventDefault();
-          }
           const rect = el.getBoundingClientRect();
           const paneW = chart.paneSize(0).width || Math.max(120, rect.width - 78);
           const span = touchStartRange.to - touchStartRange.from;
           if (paneW > 0 && span > 0) {
             const barPx = paneW / span;
             const logicalDelta = -deltaX / barPx;
-            const newFrom = touchStartRange.from + logicalDelta;
-            const newTo = touchStartRange.to + logicalDelta;
+            let newFrom = touchStartRange.from + logicalDelta;
+            let newTo = touchStartRange.to + logicalDelta;
+            const totalBars = candlesRef.current.length;
+            const maxTo = Math.max(span, totalBars - 1 + 12);
+            if (newFrom < 0) {
+              newTo -= newFrom;
+              newFrom = 0;
+            }
+            if (newTo > maxTo) {
+              const over = newTo - maxTo;
+              newTo = maxTo;
+              newFrom = Math.max(0, newFrom - over);
+            }
             isProgrammaticRangeRef.current = true;
             try {
               chart.timeScale().setVisibleLogicalRange({ from: newFrom, to: newTo });
@@ -1973,16 +1993,16 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   })();
 
   return (
-    <div className="h-full flex-1 min-h-0 flex flex-col justify-between gap-1.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-y-auto md:overflow-hidden no-scrollbar">
+    <div className="h-full w-full max-w-full flex-1 min-h-0 flex flex-col justify-between gap-1.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-y-auto overflow-x-hidden md:overflow-hidden no-scrollbar">
       {/* 1. Compact Responsive Toolbar: Pair (grouped categories) + Price + Live Dot + Actions, Quota & 1M-1D Timeframes */}
-      <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2 py-1 shrink-0 shadow-[var(--vp-card-shadow)] space-y-1">
-        <div className="flex items-center justify-between gap-1.5 min-w-0">
-          <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1">
+      <div className="w-full max-w-full overflow-hidden rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-1.5 sm:px-2 py-1 shrink-0 shadow-[var(--vp-card-shadow)] space-y-1">
+        <div className="flex items-center justify-between gap-1 sm:gap-1.5 min-w-0 w-full overflow-hidden">
+          <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1 overflow-hidden">
             <select
               aria-label="AI Analysis trading pair"
               value={symbol}
               onChange={(e) => handleSelectSymbol(e.target.value as SmcSymbol)}
-              className="shrink-0 w-auto max-w-[132px] sm:max-w-none rounded-lg border border-[#F59E0B] bg-[#F59E0B] px-1.5 sm:px-2 py-0.5 text-[10.5px] sm:text-[11px] font-extrabold text-[#060911] outline-none cursor-pointer whitespace-nowrap truncate"
+              className="shrink min-w-0 w-auto max-w-[100px] min-[375px]:max-w-[128px] sm:max-w-none rounded-lg border border-[#F59E0B] bg-[#F59E0B] px-1.5 sm:px-2 py-0.5 text-[10px] sm:text-[11px] font-extrabold text-[#060911] outline-none cursor-pointer whitespace-nowrap truncate"
             >
               {AI_ASSET_CATEGORY_ORDER.map((category) => (
                 <optgroup
@@ -2129,7 +2149,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       {/* 2. Compact AI Candlestick Chart Stage (fits cleanly with Signal Card on one mobile screen) */}
       <div
         style={{ touchAction: 'none' }}
-        className="relative w-full flex-1 min-h-[205px] max-h-[44dvh] md:max-h-none rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] overflow-hidden shadow-[var(--vp-card-shadow)]"
+        className="relative w-full max-w-full flex-1 min-h-[205px] max-h-[44dvh] md:max-h-none rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] overflow-hidden touch-none select-none shadow-[var(--vp-card-shadow)]"
       >
         <div
           ref={chartContainerRef}
@@ -2150,7 +2170,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             isInteractingRef.current = false;
             overlayRedrawRef.current?.();
           }}
-          className="smc-chart-host absolute inset-0 w-full h-full select-none"
+          className="smc-chart-host touch-none select-none absolute inset-0 w-full h-full overflow-hidden"
         />
 
         <ChartCanvasOverlay
@@ -2932,7 +2952,7 @@ const AiAxisBadgesOverlay: React.FC<AiAxisBadgesOverlayProps> = ({
   }, [syncRef, recompute, chart, candleSeries, livePrice, isBullBar, entryPrice, slPrice, tp1Price, tp2Price, isLocked, precision]);
 
   if (layout.paneWidth <= 0 || layout.badges.length === 0) return null;
-  const badgeW = Math.max(58, layout.scaleWidth - 4);
+  const badgeW = Math.max(42, Math.min(layout.scaleWidth - 3, layout.scaleWidth - 4));
 
   return (
     <div className="pointer-events-none absolute inset-0 z-[28] overflow-hidden">

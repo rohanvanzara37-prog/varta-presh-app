@@ -1435,8 +1435,8 @@ export default function App() {
       style={isFixedViewportTab ? { height: 'var(--app-height, 100vh)' } : undefined}
       className={
         isFixedViewportTab
-          ? 'flex flex-col overflow-hidden bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors'
-          : 'min-h-screen bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors overflow-x-hidden'
+          ? 'flex flex-col w-full max-w-full overflow-hidden bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors'
+          : 'min-h-screen w-full max-w-full bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors overflow-x-hidden'
       }
     >
       {introSplashOverlay}

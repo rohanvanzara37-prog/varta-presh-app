@@ -26,8 +26,8 @@ const SYNC_EVENT_NAME = 'tredaura-autodraw-storage-sync';
 
 const RESTORE_SCROLL_OPTIONS = {
   handleScroll: {
-    horzTouchDrag: true,
-    vertTouchDrag: true,
+    horzTouchDrag: false,
+    vertTouchDrag: false,
     mouseWheel: true,
     pressedMouseMove: true,
   },

@@ -1049,8 +1049,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         ...initialChartTheme.timeScale,
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 10,
-        barSpacing: 9,
+        rightOffset: initW < 768 ? 5 : 10,
+        barSpacing: initW < 768 ? Number(Math.max(4, Math.min(18, Math.max(180, initW - 74) / 40)).toFixed(2)) : 9,
         minBarSpacing: 0.35,
         maxBarSpacing: 72,
         fixLeftEdge: true,
@@ -1070,8 +1070,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       },
     });
 
-    el.querySelectorAll('canvas').forEach((canvasEl) => {
-      canvasEl.style.touchAction = 'none';
+    el.style.touchAction = 'none';
+    el.querySelectorAll<HTMLElement>('.tv-lightweight-charts, table, td, canvas').forEach((node) => {
+      node.style.touchAction = 'none';
     });
 
     // Native TradingView-synchronized candlesticks + crisp borders/wicks & real-time priceLine
@@ -1320,6 +1321,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     const handleTouchMove = (e: TouchEvent) => {
       if (e.touches.length === 1 && touchStartX !== null && touchStartY !== null) {
+        if (e.cancelable) {
+          e.preventDefault();
+        }
         const clientX = e.touches[0].clientX;
         const clientY = e.touches[0].clientY;
         const deltaX = clientX - touchStartX;
@@ -1329,9 +1333,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         touchTotalDistance = Math.max(touchTotalDistance, Math.hypot(deltaX, deltaY));
 
         if (touchGestureMode === 'price-scale') {
-          if (e.cancelable) {
-            e.preventDefault();
-          }
           if (priceScaleStartRange) {
             const factor = Math.max(0.15, Math.min(6.0, Math.exp(deltaY * 0.0065)));
             const mid = (priceScaleStartRange.from + priceScaleStartRange.to) / 2;
@@ -1353,27 +1354,35 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           return;
         }
 
-        if (touchGestureMode === null) {
-          if (absX > absY + 4 && absX > 6) {
+        if (touchGestureMode === null && touchTotalDistance >= 6) {
+          if (absX >= 4 && absX >= absY * 0.65) {
             touchGestureMode = 'pan';
-          } else if (absY >= absX || absY > 4) {
+          } else if (absY >= 10 && absY > absX * 1.4) {
             touchGestureMode = 'crosshair';
           }
         }
 
         if (touchGestureMode === 'pan' && touchStartRange) {
           isTouchPanningRef.current = true;
-          if (e.cancelable) {
-            e.preventDefault();
-          }
           const rect = el.getBoundingClientRect();
           const paneW = chart.paneSize(0).width || Math.max(120, rect.width - 74);
           const span = touchStartRange.to - touchStartRange.from;
           if (paneW > 0 && span > 0) {
             const barPx = paneW / span;
             const logicalDelta = -deltaX / barPx;
-            const newFrom = touchStartRange.from + logicalDelta;
-            const newTo = touchStartRange.to + logicalDelta;
+            let newFrom = touchStartRange.from + logicalDelta;
+            let newTo = touchStartRange.to + logicalDelta;
+            const totalBars = latestCandlesRef.current.length;
+            const maxTo = Math.max(span, totalBars - 1 + 12);
+            if (newFrom < 0) {
+              newTo -= newFrom;
+              newFrom = 0;
+            }
+            if (newTo > maxTo) {
+              const over = newTo - maxTo;
+              newTo = maxTo;
+              newFrom = Math.max(0, newFrom - over);
+            }
             isProgrammaticRangeRef.current = true;
             try {
               chart.timeScale().setVisibleLogicalRange({ from: newFrom, to: newTo });
@@ -1384,11 +1393,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               isProgrammaticRangeRef.current = false;
             }
           }
-        } else if (touchGestureMode === 'crosshair' || (touchGestureMode === null && absY >= absX)) {
+        } else if (touchGestureMode === 'crosshair') {
           isTouchPanningRef.current = false;
-          if (e.cancelable) {
-            e.preventDefault();
-          }
           updateCrosshairFromPointer(clientX, clientY);
         }
       }
@@ -1669,10 +1675,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           const candles = latestCandlesRef.current;
           const scaleW = chart.priceScale('right').width() || 74;
           const plotW = Math.max(180, w - scaleW);
-          const idealBarPx = w >= 768 ? 10.5 : 8.5;
-          const totalSlotBars = Math.max(25, Math.min(candles.length + 25, 110, Math.round(plotW / idealBarPx)));
-          const rightMarginBars = Math.max(6, Math.round(totalSlotBars * 0.2));
-          const candleBars = Math.max(18, Math.min(candles.length, totalSlotBars - rightMarginBars));
+          const isMobileViewport = w < 768;
+          const desktopTotalSlots = Math.max(25, Math.min(candles.length + 25, 110, Math.round(plotW / 10.5)));
+          const rightMarginBars = isMobileViewport ? 5 : Math.max(6, Math.round(desktopTotalSlots * 0.2));
+          const candleBars = isMobileViewport
+            ? Math.min(candles.length, 35)
+            : Math.max(18, Math.min(candles.length, desktopTotalSlots - rightMarginBars));
+          const targetBarSpacing = Number(
+            Math.max(4, Math.min(18, plotW / Math.max(12, candleBars + rightMarginBars))).toFixed(2)
+          );
           chart.priceScale('right').applyOptions({
             autoScale: true,
             scaleMargins: { top: 0.15, bottom: 0.15 },
@@ -1693,7 +1704,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             if (!shiftOnNewBarRef.current) {
               shiftOnNewBarRef.current = true;
             }
-            chart.timeScale().applyOptions({ rightOffset: rightMarginBars, shiftVisibleRangeOnNewBar: true });
+            chart.timeScale().applyOptions({
+              rightOffset: rightMarginBars,
+              barSpacing: targetBarSpacing,
+              shiftVisibleRangeOnNewBar: true,
+            });
             isProgrammaticRangeRef.current = true;
             try {
               if (candles.length > candleBars) {
@@ -1702,7 +1717,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   to: candles.length - 1 + rightMarginBars,
                 });
               } else {
-                const shortPad = Math.max(4, Math.round(candles.length * 0.25));
+                const shortPad = isMobileViewport ? 5 : Math.max(4, Math.round(candles.length * 0.25));
                 chart.timeScale().setVisibleLogicalRange({
                   from: 0,
                   to: candles.length - 1 + shortPad,
@@ -1919,10 +1934,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const containerW = chartWrapRef.current?.clientWidth || chart.paneSize(0).width || 360;
     const scaleW = chart.priceScale('right').width() || 74;
     const plotW = Math.max(180, containerW - scaleW);
-    const idealBarPx = containerW >= 768 ? 10.5 : 8.5;
-    const totalSlotBars = Math.max(25, Math.min(candles.length + 25, 110, Math.round(plotW / idealBarPx)));
-    const rightMarginBars = Math.max(6, Math.round(totalSlotBars * 0.2));
-    const candleBars = Math.max(18, Math.min(candles.length, totalSlotBars - rightMarginBars));
+    const isMobileViewport = containerW < 768;
+    const desktopTotalSlots = Math.max(25, Math.min(candles.length + 25, 110, Math.round(plotW / 10.5)));
+    const rightMarginBars = isMobileViewport ? 5 : Math.max(6, Math.round(desktopTotalSlots * 0.2));
+    const candleBars = isMobileViewport
+      ? Math.min(candles.length, 35)
+      : Math.max(18, Math.min(candles.length, desktopTotalSlots - rightMarginBars));
+    const targetBarSpacing = Number(
+      Math.max(4, Math.min(18, plotW / Math.max(12, candleBars + rightMarginBars))).toFixed(2)
+    );
 
     if (!preserveHistoryIfScrolled) {
       manualPriceScaleRef.current = false;
@@ -1956,7 +1976,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     lockedLogicalRangeRef.current = null;
     shiftOnNewBarRef.current = true;
     setIsScrolledHistory(false);
-    chart.timeScale().applyOptions({ rightOffset: rightMarginBars, shiftVisibleRangeOnNewBar: true });
+    chart.timeScale().applyOptions({
+      rightOffset: rightMarginBars,
+      barSpacing: targetBarSpacing,
+      shiftVisibleRangeOnNewBar: true,
+    });
 
     isProgrammaticRangeRef.current = true;
     try {
@@ -1966,7 +1990,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           to: candles.length - 1 + rightMarginBars,
         });
       } else {
-        const shortPad = Math.max(4, Math.round(candles.length * 0.25));
+        const shortPad = isMobileViewport ? 5 : Math.max(4, Math.round(candles.length * 0.25));
         chart.timeScale().setVisibleLogicalRange({
           from: 0,
           to: candles.length - 1 + shortPad,
@@ -3791,7 +3815,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       className={
         isFullScreen
           ? 'vp-fullscreen-root flex flex-col bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-hidden'
-          : 'h-full min-h-0 flex-1 flex flex-col gap-1 bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full overflow-hidden'
+          : 'h-full min-h-0 flex-1 flex flex-col gap-1 bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full max-w-full overflow-hidden'
       }
     >
       {/* Initial Single-Screen Workspace (~55% Chart + Single-Row SELL/Lot/BUY + Trades Bar + Disclaimer) */}
@@ -3799,7 +3823,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         className={
           isFullScreen
             ? 'flex-1 min-h-0 flex flex-col w-full h-full bg-[var(--vp-canvas)]'
-            : 'flex-1 min-h-0 flex flex-col justify-between gap-1 w-full h-full overflow-y-auto md:overflow-hidden no-scrollbar'
+            : 'flex-1 min-h-0 flex flex-col justify-between gap-1 w-full max-w-full h-full overflow-y-auto overflow-x-hidden md:overflow-hidden no-scrollbar'
         }
       >
       {/* 1. Primary Chart Area (~55% viewport on mobile, full remaining flex on desktop) */}
@@ -3807,14 +3831,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         className={
           isFullScreen
             ? 'flex-1 min-h-0 flex flex-col w-full h-full bg-[var(--vp-canvas)]'
-            : 'shrink-0 md:flex-1 md:min-h-0 flex flex-col w-full'
+            : 'shrink-0 md:flex-1 md:min-h-0 flex flex-col w-full max-w-full overflow-hidden'
         }
       >
         <div
           className={
             isFullScreen
               ? 'relative flex-1 flex flex-col min-w-0 min-h-0 h-full w-full overflow-hidden bg-[var(--vp-canvas)]'
-              : 'shrink-0 md:flex-1 md:min-h-0 flex flex-col rounded-xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] shadow-[var(--vp-card-shadow)] overflow-hidden min-w-0'
+              : 'shrink-0 md:flex-1 md:min-h-0 flex flex-col rounded-xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] shadow-[var(--vp-card-shadow)] overflow-hidden w-full max-w-full min-w-0'
           }
         >
           {/* Dedicated Responsive Full-Screen Header Bar */}
@@ -3983,8 +4007,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
           {/* Clean TradingView-Style Top Header: Market + Price + Settings/Fullscreen + Single Clean 1m–1D & Tools Row */}
           {!isFullScreen && (
-            <div className="shrink-0 border-b border-[var(--vp-border)] bg-[var(--vp-surface)] px-1.5 sm:px-2 py-1 space-y-1">
-              <div className="flex items-center justify-between gap-1 w-full min-w-0">
+            <div className="shrink-0 w-full max-w-full overflow-hidden border-b border-[var(--vp-border)] bg-[var(--vp-surface)] px-1.5 sm:px-2 py-1 space-y-1">
+              <div className="flex items-center justify-between gap-1 w-full min-w-0 overflow-hidden">
                 <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
                   <select
                     aria-label="Market selector"
@@ -3995,7 +4019,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       const found = SYMBOL_OPTIONS.find((opt) => opt.value === nextSym);
                       if (found) onSelectTvSymbol?.(found.tvSymbol);
                     }}
-                    className="shrink-0 w-auto min-w-[78px] max-w-[116px] sm:max-w-[150px] rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] px-1.5 sm:px-2 py-0.5 text-[10.5px] sm:text-[11px] font-bold outline-none cursor-pointer hover:border-[#F59E0B]"
+                    className="shrink min-w-0 w-auto max-w-[90px] min-[370px]:max-w-[114px] sm:max-w-[155px] truncate rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] px-1.5 sm:px-2 py-0.5 text-[10px] sm:text-[11px] font-bold outline-none cursor-pointer hover:border-[#F59E0B]"
                   >
                     {SYMBOL_CATEGORY_ORDER.map((cat) => (
                       <optgroup key={cat} label={cat}>
@@ -4148,8 +4172,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             style={{ backgroundColor: 'var(--vp-canvas)', touchAction: 'none' }}
             className={
               isFullScreen
-                ? 'relative flex-1 min-w-0 min-h-[220px] overflow-hidden bg-[var(--vp-canvas)]'
-                : 'relative h-[54dvh] min-h-[240px] max-h-[56dvh] md:h-auto md:max-h-none md:flex-1 min-w-0 overflow-hidden bg-[var(--vp-canvas)]'
+                ? 'relative flex-1 min-w-0 w-full max-w-full min-h-[220px] overflow-hidden touch-none select-none bg-[var(--vp-canvas)]'
+                : 'relative h-[54dvh] min-h-[240px] max-h-[56dvh] md:h-auto md:max-h-none md:flex-1 w-full max-w-full min-w-0 overflow-hidden touch-none select-none bg-[var(--vp-canvas)]'
             }
           >
             <div
@@ -4169,7 +4193,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 isMouseDraggingRef.current = false;
                 scheduleOverlayRafRef.current?.();
               }}
-              className="smc-chart-host absolute inset-0 w-full h-full z-[1] bg-[var(--vp-canvas)]"
+              className="smc-chart-host touch-none select-none absolute inset-0 w-full h-full z-[1] bg-[var(--vp-canvas)] overflow-hidden"
             />
 
             {/* Interactive Drawing Suite Tap Layer */}
@@ -4232,7 +4256,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 ref={layersMenuRef}
                 role="menu"
                 aria-label="Chart Tools, Indicators and Layers"
-                className="absolute top-1.5 right-2 z-[45] w-68 max-h-[72vh] overflow-y-auto no-scrollbar rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2.5 shadow-2xl space-y-2.5"
+                className="absolute top-1.5 right-2 z-[45] w-64 max-w-[calc(100vw-1.25rem)] max-h-[72vh] overflow-y-auto no-scrollbar rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2.5 shadow-2xl space-y-2.5"
               >
                 <div className="flex items-center justify-between px-0.5 pb-1.5 border-b border-[var(--vp-border)]">
                   <span className="text-[11px] font-extrabold text-[var(--vp-text)]">Tools &amp; Auto-Draw</span>
@@ -4825,24 +4849,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
       {/* Clean Single-Row [SELL | Lot 0.10 | BUY] Execution Bar + Trades Bar + Disclaimer */}
       {!isFullScreen && (
-        <div className="shrink-0 space-y-1">
+        <div className="shrink-0 w-full max-w-full overflow-hidden space-y-1">
           {!isDepleted && (() => {
             const syncedPriceStr = formatTerminalPrice(livePrice, symbolMeta.precision);
             return (
               <div
                 role="group"
                 aria-label="Quick market order execution"
-                className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2 py-1 shadow-[var(--vp-card-shadow)] flex items-center justify-between gap-1.5"
+                className="w-full max-w-full overflow-hidden rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-1.5 sm:px-2 py-1 shadow-[var(--vp-card-shadow)] flex items-center justify-between gap-1 sm:gap-1.5"
               >
                 <button
                   type="button"
                   disabled={livePrice === null}
                   onClick={() => handleQuickDemoOrder('SELL')}
                   title={`Sell @ $${syncedPriceStr}`}
-                  className="flex-1 h-8 rounded-lg bg-[#F43F5E] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-1.5 px-2 leading-none"
+                  className="flex-1 min-w-0 h-8 rounded-lg bg-[#F43F5E] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-1 px-1.5 sm:px-2 leading-none overflow-hidden"
                 >
-                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider">SELL</span>
-                  <span className="font-mono-tabular text-[11px] font-extrabold opacity-95">
+                  <span className="text-[9.5px] min-[380px]:text-[10.5px] font-extrabold uppercase tracking-wide shrink-0">SELL</span>
+                  <span className="font-mono-tabular text-[10px] min-[380px]:text-[11px] font-extrabold opacity-95 truncate">
                     {syncedPriceStr}
                   </span>
                 </button>
@@ -4852,12 +4876,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     type="button"
                     aria-label="Decrease lot size"
                     onClick={() => handleStepCornerLot(-0.01)}
-                    className="h-8 w-6 flex items-center justify-center text-xs font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-r border-[var(--vp-border)]"
+                    className="h-8 w-5 sm:w-6 flex items-center justify-center text-xs font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-r border-[var(--vp-border)]"
                   >
                     −
                   </button>
-                  <div className="flex items-center gap-0.5 px-1.5 bg-[var(--vp-surface)] h-8">
-                    <span className="text-[9px] font-bold uppercase text-[var(--vp-muted)]">Lot</span>
+                  <div className="flex items-center gap-0.5 px-1 sm:px-1.5 bg-[var(--vp-surface)] h-8">
+                    <span className="hidden min-[360px]:inline text-[9px] font-bold uppercase text-[var(--vp-muted)]">Lot</span>
                     <select
                       aria-label="Lot Size"
                       value={Number(demoDefaultLot.toFixed(2))}
@@ -4869,7 +4893,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           setCustomLotInput(rounded.toFixed(2));
                         }
                       }}
-                      className="h-7 bg-transparent text-center text-[11px] font-mono-tabular font-extrabold text-[var(--vp-text)] outline-none cursor-pointer"
+                      className="h-7 bg-transparent text-center text-[10.5px] sm:text-[11px] font-mono-tabular font-extrabold text-[var(--vp-text)] outline-none cursor-pointer"
                     >
                       {[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0].map((lot) => (
                         <option key={lot} value={lot}>
@@ -4882,7 +4906,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     type="button"
                     aria-label="Increase lot size"
                     onClick={() => handleStepCornerLot(0.01)}
-                    className="h-8 w-6 flex items-center justify-center text-xs font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-l border-[var(--vp-border)]"
+                    className="h-8 w-5 sm:w-6 flex items-center justify-center text-xs font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-l border-[var(--vp-border)]"
                   >
                     +
                   </button>
@@ -4893,10 +4917,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   disabled={livePrice === null}
                   onClick={() => handleQuickDemoOrder('BUY')}
                   title={`Buy @ $${syncedPriceStr}`}
-                  className="flex-1 h-8 rounded-lg bg-[#10B981] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-1.5 px-2 leading-none"
+                  className="flex-1 min-w-0 h-8 rounded-lg bg-[#10B981] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-1 px-1.5 sm:px-2 leading-none overflow-hidden"
                 >
-                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider">BUY</span>
-                  <span className="font-mono-tabular text-[11px] font-extrabold opacity-95">
+                  <span className="text-[9.5px] min-[380px]:text-[10.5px] font-extrabold uppercase tracking-wide shrink-0">BUY</span>
+                  <span className="font-mono-tabular text-[10px] min-[380px]:text-[11px] font-extrabold opacity-95 truncate">
                     {syncedPriceStr}
                   </span>
                 </button>
@@ -4904,13 +4928,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             );
           })()}
 
-        <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1">
-            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+        <div className="w-full max-w-full rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-1 sm:gap-2 px-1.5 sm:px-3 py-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setTradesStripTab((prev) => (prev === 'open' ? null : 'open'))}
-                className={`rounded-lg border px-2 py-1 text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`rounded-lg border px-1.5 sm:px-2 py-0.5 sm:py-1 text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   tradesStripTab === 'open'
                     ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
                     : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
@@ -4921,7 +4945,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               <button
                 type="button"
                 onClick={() => setTradesStripTab((prev) => (prev === 'limits' ? null : 'limits'))}
-                className={`rounded-lg border px-2 py-1 text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`rounded-lg border px-1.5 sm:px-2 py-0.5 sm:py-1 text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   tradesStripTab === 'limits'
                     ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
                     : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
@@ -4932,7 +4956,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               <button
                 type="button"
                 onClick={() => setTradesStripTab((prev) => (prev === 'history' ? null : 'history'))}
-                className={`rounded-lg border px-2 py-1 text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`rounded-lg border px-1.5 sm:px-2 py-0.5 sm:py-1 text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   tradesStripTab === 'history'
                     ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
                     : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
@@ -4942,9 +4966,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               </button>
             </div>
 
-            <div className="flex items-center gap-2 text-[10.5px] shrink-0 ml-auto">
+            <div className="flex items-center gap-1 sm:gap-2 text-[9.5px] sm:text-[10.5px] shrink-0 ml-auto">
               <span
-                className="font-mono-tabular font-bold whitespace-nowrap rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-2 py-1"
+                className="font-mono-tabular font-bold whitespace-nowrap rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1.5 sm:px-2 py-0.5 sm:py-1"
                 style={{
                   color:
                     (activePositions.length > 0 ? activeFloatingPnl : totalFloatingPnl) > 0.005
@@ -4960,7 +4984,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDemoDrawer}
-                  className="rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-2.5 py-1 text-[10.5px] font-bold text-[var(--vp-text)] whitespace-nowrap cursor-pointer hover:border-[#F59E0B]"
+                  className="rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-2 sm:px-2.5 py-0.5 sm:py-1 text-[9.5px] sm:text-[10.5px] font-bold text-[var(--vp-text)] whitespace-nowrap cursor-pointer hover:border-[#F59E0B]"
                 >
                   Account
                 </button>
@@ -5429,7 +5453,8 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
       }
 
       const left = Math.floor(pane.width) + 2;
-      const width = Math.max(52, Math.floor(scaleWidth) - 4);
+      const maxAxisBadgeW = Math.max(40, Math.floor(scaleWidth) - 3);
+      const width = Math.min(maxAxisBadgeW, Math.max(46, Math.floor(scaleWidth) - 4));
       const nextTransform = `translate3d(${left}px, ${Math.round(top)}px, 0)`;
       const nextBg = bull ? '#089981' : '#F23645';
       const nextPriceText = lp.toFixed(prec);
@@ -5937,7 +5962,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
     if (positions.length === 0) return null;
 
     const { paneWidth, scaleWidth, axisBadges, plotHandles } = layoutState;
-    const badgeWidth = Math.max(46, scaleWidth - 2);
+    const badgeWidth = Math.max(40, Math.min(scaleWidth - 3, scaleWidth - 4));
 
     return (
       <div
@@ -5951,7 +5976,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
               key={b.key}
               style={{
                 transform: `translate3d(${paneWidth + 2}px, ${Math.round(b.y - 7)}px, 0)`,
-                width: `${Math.max(46, badgeWidth - 2)}px`,
+                width: `${badgeWidth}px`,
                 backgroundColor: b.bg,
                 boxShadow: '0 0 0 1.5px var(--vp-canvas)',
               }}
