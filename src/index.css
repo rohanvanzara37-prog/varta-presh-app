@@ -248,13 +248,13 @@
   pointer-events: none !important;
 }
 
-/* Lock touch gestures strictly to chart canvases without blocking container pointer/mouse events */
+/* Allow vertical page pan-y while Lightweight Charts handles horizontal touch drag smoothly */
 @layer components {
   .smc-chart-host {
     max-width: 100%;
     overflow: hidden;
     overscroll-behavior: none;
-    touch-action: none !important;
+    touch-action: pan-y;
     background-color: var(--vp-canvas);
     user-select: none;
     -webkit-user-select: none;
@@ -265,7 +265,7 @@
   .smc-chart-host td,
   .smc-chart-host canvas,
   .tv-lightweight-charts canvas {
-    touch-action: none !important;
+    touch-action: pan-y;
   }
 }
 
