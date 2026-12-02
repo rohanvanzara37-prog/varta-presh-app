@@ -1,6 +1,6 @@
 {
-  "name": "VartaPress — Personalized News, Live TV & Typography Studio",
-  "description": "Mobile-first Android-style news reader featuring live TV, cricket scores, 14+ Indian languages, custom primary/secondary/accent color palette creation, and personalized article & message typography.",
+  "name": "TREDAURA — Professional SMC Trading & Market Analysis Terminal",
+  "description": "Educational multi-market trading terminal featuring live Gold, Forex, Stocks, Indices & Crypto candlestick charts, AI trade setups, market news, and a simulated paper-trading demo account.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

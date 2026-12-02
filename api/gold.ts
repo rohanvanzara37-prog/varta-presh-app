@@ -230,8 +230,10 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   const limit = rawLimit && Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 360;
 
   if (!before && normalizedIv !== '1d' && normalizedIv !== '1w') {
-    const tdKey = process.env.TWELVEDATA_API_KEY?.trim();
-    const fhKey = process.env.FINNHUB_API_KEY?.trim();
+    const tdRaw = process.env.TWELVEDATA_API_KEY?.trim();
+    const fhRaw = process.env.FINNHUB_API_KEY?.trim();
+    const tdKey = tdRaw && tdRaw !== 'YOUR_API_KEY_HERE' && tdRaw !== 'MY_API_KEY' ? tdRaw : undefined;
+    const fhKey = fhRaw && fhRaw !== 'YOUR_API_KEY_HERE' && fhRaw !== 'MY_API_KEY' ? fhRaw : undefined;
     if (tdKey) {
       const td = await fetchTwelveDataXauUsd(spec, tdKey);
       if (td && td.candles.length > 0) {

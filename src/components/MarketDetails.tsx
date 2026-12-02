@@ -24,7 +24,6 @@ import type {
   TypographySettings,
 } from '../types/news';
 import { fetchBinanceKlines, type LiveCandleBar } from '../utils/marketFeeds';
-import { generateRealisticCandles } from '../utils/realisticCandles';
 import type { PushPermissionState } from '../utils/pushNotifications';
 import {
   calculateBollingerBands,
@@ -99,33 +98,6 @@ function formatAssetPrice(val: number): string {
   return val.toFixed(4);
 }
 
-function buildFallbackCandles(basePrice: number, seedKey: string, count = 42): LiveCandleBar[] {
-  const precision = basePrice >= 100 ? 2 : basePrice >= 10 ? 3 : 4;
-  const nowSec = Math.floor(Date.now() / 60_000) * 60;
-  const generated = generateRealisticCandles({
-    count,
-    endPrice: basePrice,
-    endTimeSec: nowSec,
-    tfSec: 60,
-    precision,
-    seedKey: `details:${seedKey}`,
-    avgRange: basePrice * (basePrice > 1000 ? 0.00085 : 0.0011),
-    avgVolume: 55,
-    lockLastClose: true,
-  });
-  return generated.map((bar) => ({
-    timeLabel: new Date(Number(bar.time) * 1000).toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit',
-    }),
-    open: bar.open,
-    high: bar.high,
-    low: bar.low,
-    close: bar.close,
-    vol: bar.volume ?? 45,
-  }));
-}
-
 export const MarketDetails: React.FC<MarketDetailsProps> = ({
   asset,
   allAssets,
@@ -166,7 +138,7 @@ export const MarketDetails: React.FC<MarketDetailsProps> = ({
   const [alertSaving, setAlertSaving] = useState(false);
   const [alertFeedback, setAlertFeedback] = useState<string | null>(null);
 
-  const containerIdRef = useRef(`tv_market_details_${Math.random().toString(36).slice(2, 9)}`);
+  const containerIdRef = useRef(`tv_market_details_${crypto.randomUUID?.().slice(0, 8) ?? String(Date.now())}`);
   const widgetContainerRef = useRef<HTMLDivElement | null>(null);
   const chartSectionRef = useRef<HTMLElement | null>(null);
   const indicatorsMenuRef = useRef<HTMLDivElement | null>(null);
@@ -412,7 +384,7 @@ export const MarketDetails: React.FC<MarketDetailsProps> = ({
       }
       if (!cancelled) {
         setIsLiveCandles(false);
-        setNativeCandles(buildFallbackCandles(asset.livePrice, `${asset.tvSymbol}-${interval}`, 48));
+        setNativeCandles([]);
       }
     };
     load();

@@ -12,6 +12,7 @@ import {
   INTERVAL_SECONDS,
   KLINE_SYMBOL_MAP,
   fetchAllTimePaginatedKlines,
+  fetchLiveGoldCfdPriceWithProvider,
   fetchSpotForKlineSymbol,
   type OhlcBar,
 } from './api/_historyEngine.js';
@@ -1055,7 +1056,7 @@ async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Pro
       lastErr = err;
       const classified = classifyGeminiError(err);
       if (!classified.retryable || attempt === maxRetries) break;
-      const backoffMs = 450 * Math.pow(2, attempt) + Math.floor(Math.random() * 180);
+      const backoffMs = 450 * Math.pow(2, attempt);
       await new Promise((r) => setTimeout(r, backoffMs));
     }
   }
@@ -1364,7 +1365,7 @@ async function startServer() {
     rawSym: string,
     rawIv: string,
     opts?: { rangeOverride?: string; before?: number; limit?: number }
-  ): Promise<{ source: string; candles: OhlcBar[]; hasMore: boolean; inceptionDate?: string }> {
+  ): Promise<{ source: string; candles: OhlcBar[]; hasMore: boolean; inceptionDate?: string; paxgBasis?: number }> {
     return fetchAllTimePaginatedKlines(rawSym, rawIv, {
       before: opts?.before,
       limit: opts?.limit,
@@ -1391,7 +1392,7 @@ async function startServer() {
       return;
     }
 
-    const { source, candles, hasMore, inceptionDate } = await fetchKlinesWithSourceForSymbol(rawSym, rawIv, {
+    const { source, candles, hasMore, inceptionDate, paxgBasis } = await fetchKlinesWithSourceForSymbol(rawSym, rawIv, {
       before: rawBefore && Number.isFinite(rawBefore) && rawBefore > 0 ? rawBefore : undefined,
       limit: rawLimit && Number.isFinite(rawLimit) ? rawLimit : undefined,
     });
@@ -1400,7 +1401,15 @@ async function startServer() {
       return;
     }
 
-    res.json({ symbol: rawSym, interval: rawIv, source, candles, hasMore, inceptionDate });
+    res.json({
+      symbol: rawSym,
+      interval: rawIv,
+      source,
+      candles,
+      hasMore,
+      inceptionDate,
+      ...(paxgBasis !== undefined ? { paxgBasis } : {}),
+    });
   });
 
   app.get('/api/gold', async (req, res) => {
@@ -1419,7 +1428,7 @@ async function startServer() {
     const rawBefore = typeof req.query.before === 'string' ? Number(req.query.before) : undefined;
     const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
 
-    const { source, candles, hasMore, inceptionDate } = await fetchKlinesWithSourceForSymbol('XAUUSD', normalizedIv, {
+    const { source, candles, hasMore, inceptionDate, paxgBasis } = await fetchKlinesWithSourceForSymbol('XAUUSD', normalizedIv, {
       rangeOverride,
       before: rawBefore && Number.isFinite(rawBefore) && rawBefore > 0 ? rawBefore : undefined,
       limit: rawLimit && Number.isFinite(rawLimit) ? rawLimit : undefined,
@@ -1449,7 +1458,56 @@ async function startServer() {
       candles,
       hasMore,
       inceptionDate,
+      ...(paxgBasis !== undefined ? { paxgBasis } : {}),
     });
+  });
+
+  app.get('/api/gold/spot', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    try {
+      const [spotInfo, paxgQuote] = await Promise.all([
+        fetchLiveGoldCfdPriceWithProvider(),
+        (async () => {
+          const urls = [
+            'https://api.binance.com/api/v3/ticker/bookTicker?symbol=PAXGUSDT',
+            'https://data-api.binance.vision/api/v3/ticker/bookTicker?symbol=PAXGUSDT',
+          ];
+          for (const u of urls) {
+            const q = await fetchJsonWithTimeout<{ bidPrice?: string; askPrice?: string }>(u, 2200);
+            const b = Number(q?.bidPrice);
+            const a = Number(q?.askPrice);
+            if (Number.isFinite(b) && Number.isFinite(a) && b > 500 && a >= b) {
+              return Number(((b + a) * 0.5).toFixed(2));
+            }
+          }
+          return null;
+        })(),
+      ]);
+      if (!spotInfo || !Number.isFinite(spotInfo.price)) {
+        res.status(502).json({ error: 'Unable to fetch live XAU/USD Bid/Ask.' });
+        return;
+      }
+      const mid = Number(spotInfo.price.toFixed(2));
+      const bid = typeof spotInfo.bid === 'number' ? spotInfo.bid : Number((mid - 0.14).toFixed(2));
+      const ask = typeof spotInfo.ask === 'number' ? spotInfo.ask : Number((mid + 0.14).toFixed(2));
+      const spread = Number(Math.max(0, ask - bid).toFixed(2));
+      const paxgBasis =
+        paxgQuote !== null && Math.abs(mid - paxgQuote) < mid * 0.05
+          ? Number((mid - paxgQuote).toFixed(2))
+          : undefined;
+      res.json({
+        symbol: 'XAUUSD',
+        bid,
+        ask,
+        mid,
+        spread,
+        provider: spotInfo.provider,
+        ...(paxgBasis !== undefined ? { paxgBasis } : {}),
+        ts: Date.now(),
+      });
+    } catch {
+      res.status(502).json({ error: 'Unable to fetch live XAU/USD Bid/Ask.' });
+    }
   });
 
   app.get('/api/news-ticker', async (req, res) => {
@@ -2260,19 +2318,25 @@ async function startServer() {
     const spec = KLINE_SYMBOL_MAP[hub.symbol];
     if (!spec) return;
     const intervalSec = INTERVAL_SECONDS[hub.interval] ?? 900;
+    let paxgBasisOffset = 0;
+    let paxgBasisCalibrated = hub.symbol !== 'XAUUSD';
 
     // Seed active candle from latest klines
     try {
-      const seedCandles = await fetchKlinesForSymbol(hub.symbol, hub.interval);
-      if (seedCandles.length > 0 && !hub.disposed) {
-        hub.lastBar = { ...seedCandles[seedCandles.length - 1] };
+      const seedRes = await fetchKlinesWithSourceForSymbol(hub.symbol, hub.interval, { limit: 60 });
+      if (typeof seedRes.paxgBasis === 'number' && Number.isFinite(seedRes.paxgBasis)) {
+        paxgBasisOffset = seedRes.paxgBasis;
+        paxgBasisCalibrated = true;
+      }
+      if (seedRes.candles.length > 0 && !hub.disposed) {
+        hub.lastBar = { ...seedRes.candles[seedRes.candles.length - 1] };
         broadcastToHub(hub, {
           type: 'kline',
           symbol: hub.symbol,
           interval: hub.interval,
           candle: hub.lastBar,
           isClosed: false,
-          streamSource: spec.source === 'binance' ? 'binance-ws' : 'spot-ws',
+          streamSource: spec.source === 'binance' || hub.symbol === 'XAUUSD' ? 'binance-ws' : 'spot-ws',
         });
       }
     } catch {
@@ -2297,6 +2361,11 @@ async function startServer() {
             const nowSec = Math.floor(Date.now() / 1000);
             const bucketTime = Math.floor(nowSec / intervalSec) * intervalSec;
             const prev = hub.lastBar;
+
+            // Outlier guard against malformed provider glitches (>1.5% single-second jump)
+            if (prev && prev.close > 0 && Math.abs(price - prev.close) > prev.close * 0.015) {
+              return;
+            }
 
             let isClosed = false;
             let nextBar: OhlcBar;
@@ -2332,70 +2401,506 @@ async function startServer() {
         } catch {
           // ignore transient poll failure and continue loop
         } finally {
-          scheduleNext(950);
+          scheduleNext(750);
         }
       };
 
       void tick();
     };
 
-    if (spec.source === 'binance') {
+    const resolveMarketApiKey = (envName: string): string | null => {
+      const val = process.env[envName]?.trim();
+      if (!val || val === 'YOUR_API_KEY_HERE' || val === 'MY_API_KEY') return null;
+      return val;
+    };
+
+    const FINNHUB_WS_SYMBOLS: Record<string, string> = {
+      XAUUSD: 'OANDA:XAU_USD',
+      XAGUSD: 'OANDA:XAG_USD',
+      EURUSD: 'OANDA:EUR_USD',
+      GBPUSD: 'OANDA:GBP_USD',
+      USDJPY: 'OANDA:USD_JPY',
+      AUDUSD: 'OANDA:AUD_USD',
+      USDCAD: 'OANDA:USD_CAD',
+      BTCUSDT: 'BINANCE:BTCUSDT',
+      ETHUSDT: 'BINANCE:ETHUSDT',
+      SOLUSDT: 'BINANCE:SOLUSDT',
+      BNBUSDT: 'BINANCE:BNBUSDT',
+      XRPUSDT: 'BINANCE:XRPUSDT',
+    };
+
+    const TWELVEDATA_WS_SYMBOLS: Record<string, string> = {
+      XAUUSD: 'XAU/USD',
+      XAGUSD: 'XAG/USD',
+      EURUSD: 'EUR/USD',
+      GBPUSD: 'GBP/USD',
+      USDJPY: 'USD/JPY',
+      AUDUSD: 'AUD/USD',
+      USDCAD: 'USD/CAD',
+    };
+
+    const startBinanceWsUpstream = () => {
+      const upstreamPair = hub.symbol === 'XAUUSD' ? 'paxgusdt' : spec.ticker.toLowerCase();
+      let lastFastEmitMs = 0;
+      let latestRawPaxgPrice: number | null = null;
+      let goldReconcileTimer: NodeJS.Timeout | null = null;
+
+      const calibrateGoldBasisIfNeeded = (rawClose: number) => {
+        if (hub.symbol !== 'XAUUSD') return;
+        latestRawPaxgPrice = rawClose;
+        if (!paxgBasisCalibrated && hub.lastBar && hub.lastBar.close > 0) {
+          paxgBasisOffset = Number((hub.lastBar.close - rawClose).toFixed(2));
+          paxgBasisCalibrated = true;
+        }
+      };
+
+      const emitFastPriceTick = (rawPrice: number, tradeTimeMs: number, applyBasisOffset = true) => {
+        if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
+        if (applyBasisOffset) {
+          calibrateGoldBasisIfNeeded(rawPrice);
+        }
+
+        const effectiveOffset = applyBasisOffset ? paxgBasisOffset : 0;
+        const adjPrice = Number((rawPrice + effectiveOffset).toFixed(spec.precision));
+        const prev = hub.lastBar;
+        if (hub.symbol === 'XAUUSD' && prev && prev.close > 0) {
+          const tickJump = Math.abs(adjPrice - prev.close);
+          if (tickJump > Math.max(6.0, prev.close * 0.0025)) return;
+        }
+
+        const tradeSec = Math.floor(tradeTimeMs / 1000);
+        const rawBucket = Math.floor(tradeSec / intervalSec) * intervalSec;
+        const isNewBar = !prev || rawBucket > prev.time;
+
+        // Always track high: Math.max(prev.high, price) and low: Math.min(prev.low, price) before throttling
+        const nextBar: OhlcBar = isNewBar
+          ? {
+              time: rawBucket,
+              open: prev ? prev.close : adjPrice,
+              high: Number(Math.max(prev ? prev.close : adjPrice, adjPrice).toFixed(spec.precision)),
+              low: Number(Math.min(prev ? prev.close : adjPrice, adjPrice).toFixed(spec.precision)),
+              close: adjPrice,
+            }
+          : {
+              ...prev,
+              high: Number(Math.max(prev.high, adjPrice).toFixed(spec.precision)),
+              low: Number(Math.min(prev.low, adjPrice).toFixed(spec.precision)),
+              close: adjPrice,
+            };
+
+        const wickExpanded = Boolean(prev && (nextBar.high > prev.high || nextBar.low < prev.low));
+        const priceChanged = !prev || nextBar.close !== prev.close || isNewBar || wickExpanded;
+        hub.lastBar = nextBar;
+
+        if (!priceChanged) return;
+        const nowMs = Date.now();
+        if (!isNewBar && !wickExpanded && nowMs - lastFastEmitMs < 16) return;
+
+        lastFastEmitMs = nowMs;
+        broadcastToHub(hub, {
+          type: 'kline',
+          symbol: hub.symbol,
+          interval: hub.interval,
+          candle: nextBar,
+          isClosed: isNewBar && Boolean(prev),
+          streamSource: 'binance-ws',
+        });
+      };
+
+      if (hub.symbol === 'XAUUSD') {
+        let lastSpotMid: number | null = null;
+        let spotInFlight = false;
+        goldReconcileTimer = setInterval(() => {
+          if (hub.disposed || hub.clients.size === 0) {
+            if (goldReconcileTimer) clearInterval(goldReconcileTimer);
+            return;
+          }
+          if (spotInFlight) return;
+          spotInFlight = true;
+          void fetchLiveGoldCfdPriceWithProvider()
+            .then((spot) => {
+              if (hub.disposed || hub.clients.size === 0 || !spot) return;
+              const midPrice =
+                typeof spot.bid === 'number' && typeof spot.ask === 'number' && spot.ask >= spot.bid
+                  ? Number(((spot.bid + spot.ask) * 0.5).toFixed(spec.precision))
+                  : Number(spot.price.toFixed(spec.precision));
+              if (!Number.isFinite(midPrice) || midPrice <= 500) return;
+
+              if (latestRawPaxgPrice !== null) {
+                const targetOffset = midPrice - latestRawPaxgPrice;
+                if (Math.abs(targetOffset) < midPrice * 0.05) {
+                  paxgBasisOffset = Number(targetOffset.toFixed(2));
+                  paxgBasisCalibrated = true;
+                }
+              }
+
+              if (lastSpotMid === null || Math.abs(midPrice - lastSpotMid) >= 0.01) {
+                lastSpotMid = midPrice;
+                emitFastPriceTick(midPrice, Date.now(), false);
+              }
+            })
+            .finally(() => {
+              spotInFlight = false;
+            });
+        }, 360);
+      }
+
       try {
-        const upstreamUrl = `wss://stream.binance.com:9443/ws/${spec.ticker.toLowerCase()}@kline_${hub.interval}`;
+        const upstreamUrl = `wss://stream.binance.com:9443/stream?streams=${upstreamPair}@bookTicker/${upstreamPair}@aggTrade/${upstreamPair}@kline_${hub.interval}`;
         const upstream = new WebSocket(upstreamUrl);
         hub.upstreamWs = upstream;
 
         upstream.on('message', (raw) => {
           if (hub.clients.size === 0 || hub.disposed) return;
           try {
-            const parsed = JSON.parse(raw.toString()) as {
+            const outer = JSON.parse(raw.toString()) as {
+              stream?: string;
+              data?: {
+                e?: string;
+                p?: string;
+                b?: string;
+                a?: string;
+                T?: number;
+                k?: { t: number; o: string; h: string; l: string; c: string; v?: string; x?: boolean };
+              };
+              e?: string;
+              p?: string;
+              b?: string;
+              a?: string;
+              T?: number;
               k?: { t: number; o: string; h: string; l: string; c: string; v?: string; x?: boolean };
             };
-            const k = parsed?.k;
-            if (!k) return;
-            const rawBucket = Math.floor(Math.floor(k.t / 1000) / intervalSec) * intervalSec;
-            const rawOpen = parseFloat(k.o);
-            const rawHigh = parseFloat(k.h);
-            const rawLow = parseFloat(k.l);
-            const rawClose = parseFloat(k.c);
-            const connectedOpen =
-              hub.lastBar && rawBucket > hub.lastBar.time ? hub.lastBar.close : rawOpen;
-            const candle: OhlcBar = {
-              time: rawBucket,
-              open: connectedOpen,
-              high: Math.max(rawHigh, connectedOpen, rawClose),
-              low: Math.min(rawLow, connectedOpen, rawClose),
-              close: rawClose,
-              ...(k.v ? { volume: parseFloat(k.v) } : {}),
-            };
-            hub.lastBar = candle;
-            broadcastToHub(hub, {
-              type: 'kline',
-              symbol: hub.symbol,
-              interval: hub.interval,
-              candle,
-              isClosed: Boolean(k.x),
-              streamSource: 'binance-ws',
-            });
+            const payload = outer?.data ?? outer;
+
+            if (payload?.k) {
+              const k = payload.k;
+              const rawBucket = Math.floor(Math.floor(k.t / 1000) / intervalSec) * intervalSec;
+              const rawOpen = parseFloat(k.o);
+              const rawHigh = parseFloat(k.h);
+              const rawLow = parseFloat(k.l);
+              const rawClose = parseFloat(k.c);
+              if (![rawOpen, rawHigh, rawLow, rawClose].every(Number.isFinite)) return;
+              calibrateGoldBasisIfNeeded(rawClose);
+
+              const adjOpen = Number((rawOpen + paxgBasisOffset).toFixed(spec.precision));
+              const adjHigh = Number((rawHigh + paxgBasisOffset).toFixed(spec.precision));
+              const adjLow = Number((rawLow + paxgBasisOffset).toFixed(spec.precision));
+              const adjClose = Number((rawClose + paxgBasisOffset).toFixed(spec.precision));
+
+              const prev = hub.lastBar;
+              if (hub.symbol === 'XAUUSD' && prev && prev.close > 0) {
+                const tickJump = Math.abs(adjClose - prev.close);
+                if (tickJump > Math.max(6.0, prev.close * 0.0025)) return;
+              }
+              const connectedOpen = prev && rawBucket > prev.time ? prev.close : prev && prev.time === rawBucket ? prev.open : adjOpen;
+              const validKlineWick =
+                hub.symbol !== 'XAUUSD' || Math.abs(adjHigh - adjLow) <= Math.max(12, adjClose * 0.004);
+              const candle: OhlcBar =
+                prev && prev.time === rawBucket
+                  ? {
+                      time: rawBucket,
+                      open: connectedOpen,
+                      high: validKlineWick
+                        ? Number(Math.max(prev.high, adjHigh, connectedOpen, adjClose).toFixed(spec.precision))
+                        : adjClose > prev.high
+                          ? adjClose
+                          : prev.high,
+                      low: validKlineWick
+                        ? Number(Math.min(prev.low, adjLow, connectedOpen, adjClose).toFixed(spec.precision))
+                        : adjClose < prev.low
+                          ? adjClose
+                          : prev.low,
+                      close: adjClose,
+                      ...(k.v ? { volume: parseFloat(k.v) } : {}),
+                    }
+                  : {
+                      time: rawBucket,
+                      open: connectedOpen,
+                      high: validKlineWick
+                        ? Number(Math.max(connectedOpen, adjHigh, adjClose).toFixed(spec.precision))
+                        : Number(Math.max(connectedOpen, adjClose).toFixed(spec.precision)),
+                      low: validKlineWick
+                        ? Number(Math.min(connectedOpen, adjLow, adjClose).toFixed(spec.precision))
+                        : Number(Math.min(connectedOpen, adjClose).toFixed(spec.precision)),
+                      close: adjClose,
+                      ...(k.v ? { volume: parseFloat(k.v) } : {}),
+                    };
+              hub.lastBar = candle;
+              broadcastToHub(hub, {
+                type: 'kline',
+                symbol: hub.symbol,
+                interval: hub.interval,
+                candle,
+                isClosed: Boolean(k.x),
+                streamSource: 'binance-ws',
+              });
+            } else if (payload?.e === 'aggTrade' && typeof payload.p === 'string') {
+              emitFastPriceTick(parseFloat(payload.p), payload.T ?? Date.now());
+            } else if (typeof payload?.b === 'string' && typeof payload?.a === 'string') {
+              const bid = parseFloat(payload.b);
+              const ask = parseFloat(payload.a);
+              if (
+                Number.isFinite(bid) &&
+                Number.isFinite(ask) &&
+                bid > 0 &&
+                ask >= bid &&
+                (hub.symbol !== 'XAUUSD' || ask - bid <= 8.0)
+              ) {
+                emitFastPriceTick((bid + ask) * 0.5, Date.now());
+              }
+            }
           } catch {
             // ignore malformed frame
           }
         });
 
         upstream.on('error', () => {
+          if (goldReconcileTimer) clearInterval(goldReconcileTimer);
           hub.upstreamWs = null;
           startSpotTicker();
         });
         upstream.on('close', () => {
+          if (goldReconcileTimer) clearInterval(goldReconcileTimer);
           hub.upstreamWs = null;
           if (hub.clients.size > 0 && !hub.disposed) startSpotTicker();
         });
       } catch {
         startSpotTicker();
       }
-    } else if (hub.symbol === 'XAUUSD') {
-      // Dual-channel live XAU/USD feed: rapid genuine OANDA/Swissquote spot sync + continuous heartbeat
-      startSpotTicker();
+    };
+
+    let lastMarketWsEmitMs = 0;
+    const emitExternalMarketTick = (rawPrice: number, tradeTimeMs: number, streamSource: string) => {
+      if (hub.disposed || hub.clients.size === 0) return;
+      if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
+
+      const adjPrice = Number(rawPrice.toFixed(spec.precision));
+      const prev = hub.lastBar;
+      if (prev && prev.close > 0 && Math.abs(adjPrice - prev.close) > prev.close * 0.015) {
+        return;
+      }
+
+      const tradeSec = Math.floor(tradeTimeMs / 1000);
+      const bucketTime = Math.floor(tradeSec / intervalSec) * intervalSec;
+      if (prev && bucketTime < prev.time) return;
+
+      const isClosed = Boolean(prev && bucketTime > prev.time);
+      const nextBar: OhlcBar =
+        !prev || bucketTime > prev.time
+          ? {
+              time: bucketTime,
+              open: prev ? prev.close : adjPrice,
+              high: Number(Math.max(prev ? prev.close : adjPrice, adjPrice).toFixed(spec.precision)),
+              low: Number(Math.min(prev ? prev.close : adjPrice, adjPrice).toFixed(spec.precision)),
+              close: adjPrice,
+            }
+          : {
+              ...prev,
+              high: Number(Math.max(prev.high, adjPrice).toFixed(spec.precision)),
+              low: Number(Math.min(prev.low, adjPrice).toFixed(spec.precision)),
+              close: adjPrice,
+            };
+
+      const wickExpanded = Boolean(prev && (nextBar.high > prev.high || nextBar.low < prev.low));
+      hub.lastBar = nextBar;
+
+      const nowMs = Date.now();
+      if (!isClosed && !wickExpanded && nowMs - lastMarketWsEmitMs < 16) return;
+
+      lastMarketWsEmitMs = nowMs;
+      broadcastToHub(hub, {
+        type: 'kline',
+        symbol: hub.symbol,
+        interval: hub.interval,
+        candle: nextBar,
+        isClosed,
+        streamSource,
+      });
+    };
+
+    const startKeylessForexOrMetalFallback = () => {
+      if (hub.disposed || hub.clients.size === 0) return;
+      if (spec.source === 'binance' || hub.symbol === 'XAUUSD') {
+        startBinanceWsUpstream();
+      } else {
+        startSpotTicker();
+      }
+    };
+
+    const startTwelveDataWsUpstream = (tdKey: string, tdSymbol: string): boolean => {
+      try {
+        const ws = new WebSocket(`wss://ws.twelvedata.com/v1/quotes/price?apikey=${encodeURIComponent(tdKey)}`);
+        hub.upstreamWs = ws;
+        let tdHeartbeat: NodeJS.Timeout | null = null;
+        let receivedValidTick = false;
+        let closedHandled = false;
+
+        ws.on('open', () => {
+          if (hub.disposed || hub.clients.size === 0) {
+            ws.close();
+            return;
+          }
+          ws.send(JSON.stringify({ action: 'subscribe', params: { symbols: tdSymbol } }));
+          tdHeartbeat = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ action: 'heartbeat' }));
+            }
+          }, 10000);
+        });
+
+        ws.on('message', (raw) => {
+          if (hub.disposed || hub.clients.size === 0) return;
+          try {
+            const msg = JSON.parse(raw.toString()) as {
+              event?: string;
+              status?: string;
+              price?: number | string;
+              timestamp?: number;
+            };
+            if (msg.event === 'subscribe-status' && msg.status === 'error' && !receivedValidTick) {
+              ws.close();
+              return;
+            }
+            if (msg.event === 'price') {
+              const price = Number(msg.price);
+              if (Number.isFinite(price) && price > 0) {
+                receivedValidTick = true;
+                const tsMs =
+                  typeof msg.timestamp === 'number' && Number.isFinite(msg.timestamp)
+                    ? msg.timestamp > 1e12
+                      ? msg.timestamp
+                      : msg.timestamp * 1000
+                    : Date.now();
+                emitExternalMarketTick(price, tsMs, 'twelvedata-ws');
+              }
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        });
+
+        const fallbackOut = () => {
+          if (closedHandled) return;
+          closedHandled = true;
+          if (tdHeartbeat) clearInterval(tdHeartbeat);
+          hub.upstreamWs = null;
+          if (!hub.disposed && hub.clients.size > 0) {
+            startKeylessForexOrMetalFallback();
+          }
+        };
+        ws.on('error', fallbackOut);
+        ws.on('close', fallbackOut);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const startFinnhubWsUpstream = (fhKey: string, fhSymbol: string): boolean => {
+      try {
+        const ws = new WebSocket(`wss://ws.finnhub.io?token=${encodeURIComponent(fhKey)}`);
+        hub.upstreamWs = ws;
+        let closedHandled = false;
+        let receivedTrade = false;
+        let firstTradeWatchdog: NodeJS.Timeout | null = null;
+
+        const clearWatchdog = () => {
+          if (firstTradeWatchdog) {
+            clearTimeout(firstTradeWatchdog);
+            firstTradeWatchdog = null;
+          }
+        };
+
+        const handleFallback = () => {
+          if (closedHandled) return;
+          closedHandled = true;
+          clearWatchdog();
+          hub.upstreamWs = null;
+          if (hub.disposed || hub.clients.size === 0) return;
+          const tdKey = resolveMarketApiKey('TWELVEDATA_API_KEY');
+          const tdSymbol = TWELVEDATA_WS_SYMBOLS[hub.symbol];
+          if (tdKey && tdSymbol && startTwelveDataWsUpstream(tdKey, tdSymbol)) {
+            return;
+          }
+          startKeylessForexOrMetalFallback();
+        };
+
+        // If Finnhub restricts metals/CFD symbols on free tier without closing the socket, fail over rapidly
+        firstTradeWatchdog = setTimeout(
+          () => {
+            if (!receivedTrade && !closedHandled && !hub.disposed && hub.clients.size > 0) {
+              try {
+                ws.close();
+              } catch {
+                // ignore
+              }
+              handleFallback();
+            }
+          },
+          hub.symbol === 'XAUUSD' || spec.source === 'binance' ? 3200 : 4800
+        );
+
+        ws.on('open', () => {
+          if (hub.disposed || hub.clients.size === 0) {
+            clearWatchdog();
+            ws.close();
+            return;
+          }
+          ws.send(JSON.stringify({ type: 'subscribe', symbol: fhSymbol }));
+        });
+
+        ws.on('message', (raw) => {
+          if (hub.disposed || hub.clients.size === 0) return;
+          try {
+            const msg = JSON.parse(raw.toString()) as {
+              type?: string;
+              msg?: string;
+              error?: string;
+              data?: Array<{ p?: number; t?: number }>;
+            };
+            if (msg.type === 'error' || msg.error) {
+              if (!receivedTrade) {
+                try {
+                  ws.close();
+                } catch {
+                  // ignore
+                }
+                handleFallback();
+              }
+              return;
+            }
+            if (msg.type === 'trade' && Array.isArray(msg.data) && msg.data.length > 0) {
+              receivedTrade = true;
+              clearWatchdog();
+              const latest = msg.data[msg.data.length - 1];
+              if (typeof latest?.p === 'number' && Number.isFinite(latest.p)) {
+                emitExternalMarketTick(latest.p, latest.t ?? Date.now(), 'finnhub-ws');
+              }
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        });
+
+        ws.on('error', handleFallback);
+        ws.on('close', handleFallback);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const fhKey = resolveMarketApiKey('FINNHUB_API_KEY');
+    const tdKey = resolveMarketApiKey('TWELVEDATA_API_KEY');
+    const fhSymbol = FINNHUB_WS_SYMBOLS[hub.symbol];
+    const tdSymbol = TWELVEDATA_WS_SYMBOLS[hub.symbol];
+
+    if (fhKey && fhSymbol && startFinnhubWsUpstream(fhKey, fhSymbol)) {
+      // Streaming live Finnhub WS (Forex, XAU/USD, Crypto) with automatic Binance fallback on restriction
+    } else if (tdKey && tdSymbol && startTwelveDataWsUpstream(tdKey, tdSymbol)) {
+      // Streaming live TwelveData WS
+    } else if (spec.source === 'binance' || hub.symbol === 'XAUUSD') {
+      startBinanceWsUpstream();
     } else {
       startSpotTicker();
     }

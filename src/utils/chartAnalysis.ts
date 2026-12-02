@@ -209,10 +209,16 @@ export function sanitizeCandles(raw: TerminalCandle[], intervalSec?: number): Te
   }
 
   const sorted = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+  const gapStepLimit = intervalSec && intervalSec > 0 ? intervalSec * 2 : Number.POSITIVE_INFINITY;
   for (let i = 1; i < sorted.length; i += 1) {
     const prev = sorted[i - 1];
     const curr = sorted[i];
-    if (curr.open !== prev.close) {
+    const diff = Math.abs(curr.open - prev.close);
+    if (
+      curr.open !== prev.close &&
+      curr.time - prev.time <= gapStepLimit &&
+      diff <= curr.close * 0.0025
+    ) {
       curr.open = prev.close;
       curr.high = Math.max(curr.high, curr.open, curr.close);
       curr.low = Math.min(curr.low, curr.open, curr.close);

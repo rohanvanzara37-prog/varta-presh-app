@@ -199,7 +199,7 @@ function sanitizePositionsList(raw: unknown): DemoPosition[] {
     if (!p.id || typeof p.id !== 'string') continue;
     if (!p.symbol || !(p.symbol in DEMO_SYMBOL_SPECS)) continue;
     if (p.side !== 'BUY' && p.side !== 'SELL') continue;
-    const lots = typeof p.lots === 'number' && Number.isFinite(p.lots) ? Math.max(0.01, Math.min(10, Number(p.lots.toFixed(2)))) : 0;
+    const lots = typeof p.lots === 'number' && Number.isFinite(p.lots) ? Math.max(0.01, Math.min(100, Number(p.lots.toFixed(2)))) : 0;
     const entryPrice = typeof p.entryPrice === 'number' && Number.isFinite(p.entryPrice) && p.entryPrice > 0 ? p.entryPrice : 0;
     if (lots < 0.01 || entryPrice <= 0) continue;
     valid.push({
@@ -222,7 +222,7 @@ function sanitizePendingOrdersList(raw: unknown): DemoLimitOrder[] {
     const o = item as Partial<DemoLimitOrder>;
     if (!o.id || !o.symbol || !(o.symbol in DEMO_SYMBOL_SPECS)) continue;
     if (o.side !== 'BUY' && o.side !== 'SELL') continue;
-    const lots = typeof o.lots === 'number' && Number.isFinite(o.lots) ? Math.max(0.01, Math.min(10, Number(o.lots.toFixed(2)))) : 0;
+    const lots = typeof o.lots === 'number' && Number.isFinite(o.lots) ? Math.max(0.01, Math.min(100, Number(o.lots.toFixed(2)))) : 0;
     if (lots < 0.01 || typeof o.limitPrice !== 'number' || !Number.isFinite(o.limitPrice) || o.limitPrice <= 0) continue;
     valid.push({
       ...(o as DemoLimitOrder),
@@ -361,7 +361,7 @@ export function loadDemoAccount(): DemoAccountState {
     const leverage: DemoLeverage = LOCKED_DEMO_LEVERAGE;
     const defaultLot =
       typeof parsed.defaultLot === 'number' && Number.isFinite(parsed.defaultLot) && parsed.defaultLot >= 0.01
-        ? Math.min(10, Number(parsed.defaultLot.toFixed(2)))
+        ? Math.min(100, Number(parsed.defaultLot.toFixed(2)))
         : 0.1;
     const simMode: BrokerSimMode = parsed.simMode === 'zero' ? 'zero' : 'real';
 

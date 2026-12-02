@@ -728,7 +728,7 @@ export default function App() {
         recent2[1].pnl < 0 &&
         Date.now() - recent2[0].closedAt < 120_000;
 
-      const cleanLots = Math.max(0.01, Math.min(10, Number(lots.toFixed(2))));
+      const cleanLots = Math.max(0.01, Math.min(100, Number(lots.toFixed(2))));
       const spec = DEMO_SYMBOL_SPECS[sym] ?? DEMO_SYMBOL_SPECS.XAUUSD;
       const midPrice = liveSymbolPrices[sym] ?? spec.defaultPrice;
       const { bid, ask } = getBidAskPrices(sym, midPrice, { simMode: demoAccount.simMode });
@@ -810,7 +810,7 @@ export default function App() {
         return 'Balance Depleted — Reset Demo Account first';
       }
       const spec = DEMO_SYMBOL_SPECS[sym] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-      const cleanLots = Math.max(0.01, Math.min(10, Number(lots.toFixed(2))));
+      const cleanLots = Math.max(0.01, Math.min(100, Number(lots.toFixed(2))));
       const cleanLimit = Number(limitPrice.toFixed(spec.precision));
       const midPrice = liveSymbolPrices[sym] ?? spec.defaultPrice;
       const { bid, ask } = getBidAskPrices(sym, midPrice, { simMode: demoAccount.simMode });
@@ -1070,7 +1070,7 @@ export default function App() {
   }, []);
 
   const handleChangeDemoDefaultLot = useCallback((defaultLot: number) => {
-    const clean = Math.max(0.01, Math.min(10, Number(defaultLot.toFixed(2))));
+    const clean = Math.max(0.01, Math.min(100, Number(defaultLot.toFixed(2))));
     setDemoAccount((prev) => ({ ...prev, defaultLot: clean }));
   }, []);
 

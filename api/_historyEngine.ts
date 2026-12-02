@@ -147,195 +147,157 @@ export async function fetchJsonTimeout<T>(
   }
 }
 
-function createMulberry32(seedInput: number): () => number {
-  let state = (Math.floor(seedInput) >>> 0) || 0x9e3779b9;
-  return () => {
-    state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+function resolveApiKey(envName: string): string | null {
+  const raw = process.env[envName]?.trim();
+  if (!raw || raw === 'YOUR_API_KEY_HERE' || raw === 'MY_API_KEY') return null;
+  return raw;
 }
 
-function hashSeed(str: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i += 1) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
+const TD_SYMBOL_MAP: Record<string, string> = {
+  XAUUSD: 'XAU/USD',
+  XAGUSD: 'XAG/USD',
+  EURUSD: 'EUR/USD',
+  GBPUSD: 'GBP/USD',
+  USDJPY: 'USD/JPY',
+  AUDUSD: 'AUD/USD',
+  USDCAD: 'USD/CAD',
+};
+
+const FH_SYMBOL_MAP: Record<string, string> = {
+  XAUUSD: 'OANDA:XAU_USD',
+  XAGUSD: 'OANDA:XAG_USD',
+  EURUSD: 'OANDA:EUR_USD',
+  GBPUSD: 'OANDA:GBP_USD',
+  USDJPY: 'OANDA:USD_JPY',
+  AUDUSD: 'OANDA:AUD_USD',
+  USDCAD: 'OANDA:USD_CAD',
+};
+
+const TD_INTERVAL_MAP: Record<string, string> = {
+  '1m': '1min',
+  '5m': '5min',
+  '15m': '15min',
+  '30m': '30min',
+  '1h': '1h',
+  '4h': '4h',
+  '1d': '1day',
+  '1w': '1week',
+};
+
+const FH_RES_MAP: Record<string, { res: string; lookbackSec: number }> = {
+  '1m': { res: '1', lookbackSec: 2 * 86400 },
+  '5m': { res: '5', lookbackSec: 5 * 86400 },
+  '15m': { res: '15', lookbackSec: 12 * 86400 },
+  '30m': { res: '30', lookbackSec: 24 * 86400 },
+  '1h': { res: '60', lookbackSec: 45 * 86400 },
+  '4h': { res: '60', lookbackSec: 160 * 86400 },
+  '1d': { res: 'D', lookbackSec: 750 * 86400 },
+  '1w': { res: 'W', lookbackSec: 3650 * 86400 },
+};
+
+function parseUtcDatetimeSec(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const isoUtc = trimmed.includes('T')
+    ? trimmed.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(trimmed)
+      ? trimmed
+      : `${trimmed}Z`
+    : trimmed.includes(' ')
+      ? `${trimmed.replace(' ', 'T')}Z`
+      : `${trimmed}T00:00:00Z`;
+  const ms = Date.parse(isoUtc);
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
 }
 
-export function buildRealisticSynthBars(params: {
-  count: number;
-  endPrice: number;
-  endTimeSec: number;
-  tfSec: number;
-  precision: number;
-  seedKey: string;
-}): OhlcBar[] {
-  const { count, endPrice, endTimeSec, tfSec, precision, seedKey } = params;
-  if (count <= 0 || !Number.isFinite(endPrice) || endPrice <= 0) return [];
-  const rand = createMulberry32(hashSeed(seedKey));
-  const minMove = Math.pow(10, -Math.max(0, precision));
-  const avgRange = Math.max(minMove * 4, endPrice * 0.00095);
+async function fetchTwelveDataBars(
+  sym: string,
+  iv: string,
+  precision: number,
+  limit = 500,
+  beforeSec?: number
+): Promise<OhlcBar[] | null> {
+  const apiKey = resolveApiKey('TWELVEDATA_API_KEY');
+  const tdSym = TD_SYMBOL_MAP[sym];
+  const tdIv = TD_INTERVAL_MAP[iv];
+  if (!apiKey || !tdSym || !tdIv) return null;
+  const tfSec = INTERVAL_SECONDS[iv] ?? 900;
+  const endQs = beforeSec
+    ? `&end_date=${encodeURIComponent(new Date((beforeSec - 1) * 1000).toISOString().replace('T', ' ').slice(0, 19))}`
+    : '';
+  const url = `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(tdSym)}&interval=${encodeURIComponent(tdIv)}&outputsize=${Math.min(1000, Math.max(50, limit))}&timezone=UTC${endQs}&apikey=${encodeURIComponent(apiKey)}`;
+  const data = await fetchJsonTimeout<{
+    status?: string;
+    values?: Array<{ datetime?: string; open?: string; high?: string; low?: string; close?: string; volume?: string }>;
+  }>(url, 4800);
+  if (data?.status === 'error' || !Array.isArray(data?.values) || data.values.length < 10) return null;
 
-  const closes: number[] = new Array(count + 1);
-  closes[0] = endPrice;
-  let regimeDrift = (rand() - 0.5) * 0.16;
-  let regimeLen = 8 + Math.floor(rand() * 18);
-  let volCluster = 0.85 + rand() * 0.35;
-
-  for (let i = 0; i < count; i += 1) {
-    if (regimeLen <= 0) {
-      regimeDrift = (rand() - 0.5) * 0.22;
-      regimeLen = 7 + Math.floor(rand() * 22);
-      volCluster = 0.65 + rand() * 0.65;
-    }
-    regimeLen -= 1;
-
-    const deviation = (closes[i] - endPrice) / Math.max(avgRange * 14, endPrice * 0.01);
-    const meanRev = -deviation * 0.09;
-    const roll = rand();
-    const bodyScale =
-      roll < 0.2 ? 0.05 + rand() * 0.18 : roll < 0.85 ? 0.2 + rand() * 0.45 : 0.72 + rand() * 0.55;
-    const normalish = (rand() + rand() + rand() - 1.5) * 0.85;
-    const rawMove = (regimeDrift + meanRev + normalish * 0.72) * avgRange * bodyScale * volCluster;
-    closes[i + 1] = Math.max(minMove * 10, closes[i] + rawMove);
+  const byTime = new Map<number, OhlcBar>();
+  for (const row of data.values) {
+    const tRaw = parseUtcDatetimeSec(row.datetime);
+    const open = Number(row.open);
+    const high = Number(row.high);
+    const low = Number(row.low);
+    const close = Number(row.close);
+    if (tRaw === null || ![open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+    const bucket = Math.floor(tRaw / tfSec) * tfSec;
+    if (beforeSec && bucket >= beforeSec) continue;
+    byTime.set(bucket, {
+      time: bucket,
+      open: Number(open.toFixed(precision)),
+      high: Number(Math.max(high, open, close).toFixed(precision)),
+      low: Number(Math.min(low, open, close).toFixed(precision)),
+      close: Number(close.toFixed(precision)),
+    });
   }
-
-  const shift = endPrice - closes[count];
-  const bars: OhlcBar[] = [];
-  for (let i = 0; i < count; i += 1) {
-    const t = endTimeSec - (count - 1 - i) * tfSec;
-    const open =
-      i === 0
-        ? Number(Math.max(minMove * 10, closes[0] + shift).toFixed(precision))
-        : bars[i - 1].close;
-    const close =
-      i === count - 1
-        ? Number(endPrice.toFixed(precision))
-        : Number(Math.max(minMove * 10, closes[i + 1] + shift).toFixed(precision));
-    const body = Math.abs(close - open);
-    const wickBase = Math.max(avgRange * (0.28 + rand() * 0.42), body * 0.35);
-    const upperWick = wickBase * (rand() < 0.15 ? 1.1 + rand() * 0.9 : 0.12 + rand() * 0.75);
-    const lowerWick = wickBase * (rand() < 0.15 ? 1.1 + rand() * 0.9 : 0.12 + rand() * 0.75);
-    const high = Number(Math.max(open, close, Math.max(open, close) + upperWick).toFixed(precision));
-    const low = Number(Math.max(minMove * 5, Math.min(open, close, Math.min(open, close) - lowerWick)).toFixed(precision));
-    const volume = Math.max(100, Math.round(1200 * (0.55 + rand() * 0.9 + (body / Math.max(avgRange, minMove)) * 0.65)));
-    bars.push({ time: t, open, high, low, close, volume });
-  }
-  return bars;
+  const bars = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+  return bars.length >= 10 ? bars : null;
 }
 
-/**
- * Subdivides a small slice of real historical daily bars into realistic intraday bars
- * bounded strictly within each day's true [low, high] and anchored at [open -> close].
- */
-export function subdivideDailyBarsToIntraday(params: {
-  dailyBars: OhlcBar[];
-  tfSec: number;
-  beforeSec?: number;
-  limit: number;
-  precision: number;
-  seedPrefix: string;
-}): { candles: OhlcBar[]; hasMore: boolean } {
-  const { dailyBars, tfSec, beforeSec, limit, precision, seedPrefix } = params;
-  if (dailyBars.length === 0 || tfSec >= 86400) {
-    const eligible = beforeSec ? dailyBars.filter((b) => b.time < beforeSec) : dailyBars;
-    const startIdx = Math.max(0, eligible.length - limit);
-    return { candles: eligible.slice(startIdx), hasMore: startIdx > 0 };
+async function fetchFinnhubForexBars(
+  sym: string,
+  iv: string,
+  precision: number,
+  beforeSec?: number
+): Promise<OhlcBar[] | null> {
+  const apiKey = resolveApiKey('FINNHUB_API_KEY');
+  const fhSym = FH_SYMBOL_MAP[sym];
+  const fhSpec = FH_RES_MAP[iv];
+  if (!apiKey || !fhSym || !fhSpec) return null;
+  const tfSec = INTERVAL_SECONDS[iv] ?? 900;
+  const toSec = beforeSec ? Math.max(0, beforeSec - 1) : Math.floor(Date.now() / 1000);
+  const fromSec = toSec - fhSpec.lookbackSec;
+  const url = `https://finnhub.io/api/v1/forex/candle?symbol=${encodeURIComponent(fhSym)}&resolution=${encodeURIComponent(fhSpec.res)}&from=${fromSec}&to=${toSec}&token=${encodeURIComponent(apiKey)}`;
+  const data = await fetchJsonTimeout<{
+    s?: string;
+    t?: number[];
+    o?: number[];
+    h?: number[];
+    l?: number[];
+    c?: number[];
+  }>(url, 4800);
+  if (data?.s !== 'ok' || !Array.isArray(data.t) || data.t.length < 10) return null;
+
+  const byTime = new Map<number, OhlcBar>();
+  for (let i = 0; i < data.t.length; i += 1) {
+    const t = data.t[i];
+    const o = data.o?.[i];
+    const h = data.h?.[i];
+    const l = data.l?.[i];
+    const c = data.c?.[i];
+    if (typeof t !== 'number' || typeof o !== 'number' || typeof h !== 'number' || typeof l !== 'number' || typeof c !== 'number') continue;
+    const bucket = Math.floor(t / tfSec) * tfSec;
+    if (beforeSec && bucket >= beforeSec) continue;
+    byTime.set(bucket, {
+      time: bucket,
+      open: Number(o.toFixed(precision)),
+      high: Number(Math.max(h, o, c).toFixed(precision)),
+      low: Number(Math.min(l, o, c).toFixed(precision)),
+      close: Number(c.toFixed(precision)),
+    });
   }
-
-  const barsPerDay = Math.max(1, Math.floor(86400 / tfSec));
-  const eligibleDays = beforeSec
-    ? dailyBars.filter((d) => Math.floor(d.time / 86400) * 86400 < beforeSec)
-    : dailyBars;
-
-  if (eligibleDays.length === 0) {
-    return { candles: [], hasMore: false };
-  }
-
-  const daysNeeded = Math.min(eligibleDays.length, Math.ceil(limit / barsPerDay) + 2);
-  const startDayIdx = eligibleDays.length - daysNeeded;
-  const targetDays = eligibleDays.slice(startDayIdx);
-  const minMove = Math.pow(10, -Math.max(0, precision));
-
-  const out: OhlcBar[] = [];
-  for (let dIdx = 0; dIdx < targetDays.length; dIdx += 1) {
-    const day = targetDays[dIdx];
-    const dayStart = Math.floor(day.time / 86400) * 86400;
-    const dOpen = day.open;
-    const dClose = day.close;
-    const dLow = Math.min(day.low, dOpen, dClose);
-    const dHigh = Math.max(day.high, dOpen, dClose);
-    const daySpan = Math.max(minMove * 2, dHigh - dLow);
-
-    const rand = createMulberry32(hashSeed(`${seedPrefix}:${dayStart}:${tfSec}`));
-    const hiSlot = Math.max(1, Math.min(barsPerDay - 2, Math.floor(rand() * barsPerDay)));
-    let loSlot = Math.max(1, Math.min(barsPerDay - 2, Math.floor(rand() * barsPerDay)));
-    if (loSlot === hiSlot && barsPerDay > 3) {
-      loSlot = (hiSlot + Math.max(1, Math.floor(barsPerDay / 3))) % (barsPerDay - 1);
-      if (loSlot === 0) loSlot = 1;
-    }
-
-    const pathCloses: number[] = new Array(barsPerDay + 1);
-    pathCloses[0] = dOpen;
-    pathCloses[barsPerDay] = dClose;
-
-    let cursor = dOpen;
-    for (let s = 1; s < barsPerDay; s += 1) {
-      const remaining = barsPerDay - s;
-      const pullToClose = (dClose - cursor) / (remaining + 1);
-      const jitter = (rand() + rand() - 1) * daySpan * 0.22;
-      let nextVal = cursor + pullToClose + jitter;
-      if (s === hiSlot) nextVal = dLow + daySpan * (0.78 + rand() * 0.18);
-      if (s === loSlot) nextVal = dLow + daySpan * (0.04 + rand() * 0.18);
-      nextVal = Math.max(dLow + daySpan * 0.02, Math.min(dHigh - daySpan * 0.02, nextVal));
-      pathCloses[s] = nextVal;
-      cursor = nextVal;
-    }
-
-    for (let s = 0; s < barsPerDay; s += 1) {
-      const t = dayStart + s * tfSec;
-      if (beforeSec && t >= beforeSec) break;
-      const prevBarClose = out.length > 0 ? out[out.length - 1].close : Number(dOpen.toFixed(precision));
-      const open = s === 0 && out.length === 0 ? Number(dOpen.toFixed(precision)) : prevBarClose;
-      const close =
-        s === barsPerDay - 1
-          ? Number(dClose.toFixed(precision))
-          : Number(pathCloses[s + 1].toFixed(precision));
-
-      const bodyHi = Math.max(open, close);
-      const bodyLo = Math.min(open, close);
-      const wickUp = daySpan * (0.05 + rand() * 0.18);
-      const wickDown = daySpan * (0.05 + rand() * 0.18);
-      let high = Math.min(dHigh, bodyHi + wickUp);
-      let low = Math.max(dLow, bodyLo - wickDown);
-      if (s === hiSlot) high = dHigh;
-      if (s === loSlot) low = dLow;
-
-      const barHigh = Number(Math.max(high, open, close).toFixed(precision));
-      const barLow = Number(Math.max(minMove, Math.min(low, open, close)).toFixed(precision));
-      const baseVol = typeof day.volume === 'number' && day.volume > 0 ? day.volume / barsPerDay : 800;
-      const volume = Math.max(10, Math.round(baseVol * (0.55 + rand() * 0.95)));
-
-      out.push({
-        time: t,
-        open,
-        high: barHigh,
-        low: barLow,
-        close,
-        volume,
-      });
-    }
-  }
-
-  const sliced = out.length > limit ? out.slice(-limit) : out;
-  const earliestReturnedTime = sliced[0]?.time ?? Number.MAX_SAFE_INTEGER;
-  const earliestArchiveDay = Math.floor(dailyBars[0].time / 86400) * 86400;
-  const hasMore = startDayIdx > 0 || earliestReturnedTime > earliestArchiveDay + tfSec;
-  return { candles: sliced, hasMore };
+  const bars = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+  return bars.length >= 10 ? bars : null;
 }
 
 export function aggregateDailyToWeekly(dailyBars: OhlcBar[], precision: number): OhlcBar[] {
@@ -472,12 +434,23 @@ export async function fetchYahooBars(
   return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
 }
 
-async function fetchSwissquoteMidPrice(instrument: 'XAU' | 'XAG' | 'EUR', precision = 2): Promise<number | null> {
+async function fetchSwissquoteMidPrice(
+  instrument: 'XAU' | 'XAG' | 'EUR' | 'GBP' | 'USD' | 'AUD',
+  precision = 2,
+  quoteCurrency: 'USD' | 'JPY' | 'CAD' = 'USD'
+): Promise<number | null> {
   const data = await fetchJsonTimeout<
     Array<{ spreadProfilePrices?: Array<{ bid?: number; ask?: number }> }>
-  >(`https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/${instrument}/USD`, 2600);
+  >(`https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/${instrument}/${quoteCurrency}`, 2600);
   const quote = data?.[0]?.spreadProfilePrices?.[0];
-  const minBound = instrument === 'XAU' ? 500 : instrument === 'XAG' ? 5 : 0.2;
+  const minBound =
+    instrument === 'XAU'
+      ? 500
+      : instrument === 'XAG'
+        ? 5
+        : quoteCurrency === 'JPY'
+          ? 40
+          : 0.2;
   if (
     typeof quote?.bid === 'number' &&
     typeof quote?.ask === 'number' &&
@@ -525,14 +498,49 @@ async function fetchTradingViewCfdGoldSpot(): Promise<number | null> {
   return null;
 }
 
+export interface GoldBidAskQuote {
+  bid: number;
+  ask: number;
+  mid: number;
+  spread: number;
+  provider: string;
+}
+
+async function fetchSwissquoteXauBidAsk(): Promise<GoldBidAskQuote | null> {
+  const data = await fetchJsonTimeout<
+    Array<{ spreadProfilePrices?: Array<{ bid?: number; ask?: number }> }>
+  >('https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD', 2600);
+  const quote = data?.[0]?.spreadProfilePrices?.[0];
+  if (
+    typeof quote?.bid === 'number' &&
+    typeof quote?.ask === 'number' &&
+    quote.bid > 500 &&
+    quote.ask > 500 &&
+    quote.ask >= quote.bid
+  ) {
+    const bid = Number(quote.bid.toFixed(2));
+    const ask = Number(quote.ask.toFixed(2));
+    const mid = Number(((bid + ask) / 2).toFixed(2));
+    const spread = Number((ask - bid).toFixed(2));
+    return { bid, ask, mid, spread, provider: 'swissquote' };
+  }
+  return null;
+}
+
 let liveGoldSpotCache: {
   expiresAt: number;
   staleUntil: number;
-  value: { price: number; provider: string };
+  value: { price: number; provider: string; bid?: number; ask?: number; spread?: number };
 } | null = null;
-let liveGoldSpotInFlight: Promise<{ price: number; provider: string } | null> | null = null;
+let liveGoldSpotInFlight: Promise<{ price: number; provider: string; bid?: number; ask?: number; spread?: number } | null> | null = null;
 
-export async function fetchLiveGoldCfdPriceWithProvider(): Promise<{ price: number; provider: string } | null> {
+export async function fetchLiveGoldCfdPriceWithProvider(): Promise<{
+  price: number;
+  provider: string;
+  bid?: number;
+  ask?: number;
+  spread?: number;
+} | null> {
   const now = Date.now();
   if (liveGoldSpotCache && liveGoldSpotCache.expiresAt > now) {
     return liveGoldSpotCache.value;
@@ -541,10 +549,16 @@ export async function fetchLiveGoldCfdPriceWithProvider(): Promise<{ price: numb
 
   liveGoldSpotInFlight = (async () => {
     try {
-      let resolved: { price: number; provider: string } | null = null;
-      const sq = await fetchSwissquoteMidPrice('XAU', 2);
-      if (typeof sq === 'number' && Number.isFinite(sq) && sq > 500) {
-        resolved = { price: sq, provider: 'swissquote' };
+      let resolved: { price: number; provider: string; bid?: number; ask?: number; spread?: number } | null = null;
+      const sq = await fetchSwissquoteXauBidAsk();
+      if (sq && Number.isFinite(sq.mid) && sq.mid > 500) {
+        resolved = {
+          price: sq.mid,
+          provider: sq.provider,
+          bid: sq.bid,
+          ask: sq.ask,
+          spread: sq.spread,
+        };
       }
       if (!resolved) {
         const oanda = await fetchTradingViewCfdGoldSpot();
@@ -583,9 +597,25 @@ export async function fetchSpotForKlineSymbol(rawSym: string): Promise<number | 
     return spotInfo?.price ?? null;
   }
   if (spec.spotAnchor === 'EURUSD') {
-    const sq = await fetchSwissquoteMidPrice('EUR', 4);
+    const sq = await fetchSwissquoteMidPrice('EUR', 4, 'USD');
     if (sq) return sq;
     return fetchYahooQuotePrice('EURUSD=X', 4);
+  }
+  if (rawSym === 'GBPUSD') {
+    const sq = await fetchSwissquoteMidPrice('GBP', 4, 'USD');
+    if (sq) return sq;
+  }
+  if (rawSym === 'USDJPY') {
+    const sq = await fetchSwissquoteMidPrice('USD', 2, 'JPY');
+    if (sq) return sq;
+  }
+  if (rawSym === 'AUDUSD') {
+    const sq = await fetchSwissquoteMidPrice('AUD', 4, 'USD');
+    if (sq) return sq;
+  }
+  if (rawSym === 'USDCAD') {
+    const sq = await fetchSwissquoteMidPrice('USD', 4, 'CAD');
+    if (sq) return sq;
   }
   if (spec.spotAnchor === 'XAG') {
     const sq = await fetchSwissquoteMidPrice('XAG', 2);
@@ -722,18 +752,12 @@ export async function getBtcAllTimeDailyArchive(): Promise<OhlcBar[]> {
         if (!Number.isFinite(tRaw) || !Number.isFinite(price) || price <= 0) continue;
         const dayT = Math.floor(tRaw / 86400) * 86400;
         const open = prevClose ?? price;
-        const move = Math.abs(price - open);
-        const spread = Math.max(price * 0.035, move * 0.55);
-        const rand = createMulberry32(dayT);
-        const high = Number((Math.max(open, price) + spread * (0.2 + rand() * 0.8)).toFixed(4));
-        const low = Number(Math.max(0.01, Math.min(open, price) - spread * (0.2 + rand() * 0.8)).toFixed(4));
         byDay.set(dayT, {
           time: dayT,
           open: Number(open.toFixed(4)),
-          high,
-          low,
+          high: Number(Math.max(open, price).toFixed(4)),
+          low: Number(Math.min(open, price).toFixed(4)),
           close: Number(price.toFixed(4)),
-          volume: Math.round(500 + rand() * 2500),
         });
         prevClose = price;
       }
@@ -893,7 +917,12 @@ function normalizeUtcGoldBars(rawBars: OhlcBar[], intervalSec: number, maxBars =
   for (let i = 1; i < out.length; i += 1) {
     const prev = out[i - 1];
     const curr = out[i];
-    if (curr.open !== prev.close) {
+    const gap = Math.abs(curr.open - prev.close);
+    if (
+      curr.open !== prev.close &&
+      curr.time - prev.time <= intervalSec * 2 &&
+      gap <= curr.close * 0.0025
+    ) {
       curr.open = prev.close;
       curr.high = Number(Math.max(curr.high, curr.open, curr.close).toFixed(2));
       curr.low = Number(Math.min(curr.low, curr.open, curr.close).toFixed(2));
@@ -918,14 +947,16 @@ const GOLD_INTERVAL_SPEC: Record<
 
 const paginatedKlineCache = new Map<
   string,
-  { expiresAt: number; source: string; candles: OhlcBar[]; hasMore: boolean; inceptionDate?: string }
+  { expiresAt: number; source: string; candles: OhlcBar[]; hasMore: boolean; inceptionDate?: string; paxgBasis?: number }
 >();
+
+let lastPaxgSpotBasisCache: { offset: number; updatedAt: number } = { offset: 0, updatedAt: 0 };
 
 export async function fetchAllTimePaginatedKlines(
   rawSym: string,
   rawIv: string,
   opts?: { before?: number; limit?: number }
-): Promise<{ source: string; candles: OhlcBar[]; hasMore: boolean; inceptionDate?: string }> {
+): Promise<{ source: string; candles: OhlcBar[]; hasMore: boolean; inceptionDate?: string; paxgBasis?: number }> {
   const sym = rawSym.trim().toUpperCase();
   const iv = rawIv.trim().toLowerCase() === '60m' ? '1h' : rawIv.trim().toLowerCase();
   const spec = KLINE_SYMBOL_MAP[sym];
@@ -944,6 +975,7 @@ export async function fetchAllTimePaginatedKlines(
       candles: cached.candles,
       hasMore: cached.hasMore,
       inceptionDate: cached.inceptionDate,
+      ...(cached.paxgBasis !== undefined ? { paxgBasis: cached.paxgBasis } : {}),
     };
   }
 
@@ -952,6 +984,7 @@ export async function fetchAllTimePaginatedKlines(
     candles: OhlcBar[];
     hasMore: boolean;
     inceptionDate?: string;
+    paxgBasis?: number;
   }) => {
     if (result.candles.length > 0) {
       paginatedKlineCache.set(cacheKey, {
@@ -1026,8 +1059,21 @@ export async function fetchAllTimePaginatedKlines(
                 rawBars.push({ time: tSec, open, high, low, close, volume });
               }
             }
-            const candles = normalizeUtcGoldBars(rawBars, goldSpec.sec, limit);
+            let candles = normalizeUtcGoldBars(rawBars, goldSpec.sec, limit);
             if (candles.length > 0) {
+              if (
+                lastPaxgSpotBasisCache.updatedAt > Date.now() - 300_000 &&
+                Math.abs(lastPaxgSpotBasisCache.offset) > 0.01
+              ) {
+                const shift = lastPaxgSpotBasisCache.offset;
+                candles = candles.map((bar) => ({
+                  ...bar,
+                  open: Number((bar.open + shift).toFixed(2)),
+                  high: Number((bar.high + shift).toFixed(2)),
+                  low: Number((bar.low + shift).toFixed(2)),
+                  close: Number((bar.close + shift).toFixed(2)),
+                }));
+              }
               return storeAndReturn({
                 source: 'paxg-gold-archive',
                 candles,
@@ -1039,53 +1085,88 @@ export async function fetchAllTimePaginatedKlines(
         }
       }
 
-      // Beyond Aug 2020 (2000 -> Aug 2020): subdivide exact GC=F daily OHLC bars into bounded intraday candles
-      const gcDaily = await getYahooAllTimeDailyArchive('GC=F', 2);
-      if (gcDaily.length > 0) {
-        const sub = subdivideDailyBarsToIntraday({
-          dailyBars: gcDaily,
-          tfSec,
-          beforeSec: before,
-          limit,
-          precision: 2,
-          seedPrefix: 'XAUUSD',
+      const tdOlder = await fetchTwelveDataBars('XAUUSD', iv, 2, limit, before);
+      if (tdOlder && tdOlder.length > 0) {
+        return storeAndReturn({
+          source: 'twelvedata-xauusd',
+          candles: tdOlder,
+          hasMore: true,
+          inceptionDate: spec.inceptionLabel,
         });
-        if (sub.candles.length > 0) {
-          return storeAndReturn({
-            source: 'yahoo-gcf-archive',
-            candles: sub.candles,
-            hasMore: sub.hasMore,
-            inceptionDate: spec.inceptionLabel,
-          });
-        }
+      }
+      const fhOlder = await fetchFinnhubForexBars('XAUUSD', iv, 2, before);
+      if (fhOlder && fhOlder.length > 0) {
+        return storeAndReturn({
+          source: 'finnhub-oanda-xauusd',
+          candles: fhOlder,
+          hasMore: true,
+          inceptionDate: spec.inceptionLabel,
+        });
       }
 
       return { source: 'spot-cfd', candles: [], hasMore: false, inceptionDate: spec.inceptionLabel };
     }
 
-    // Initial live intraday chunk for XAUUSD: PAXGUSDT / Bybit XAUTUSDT aligned smoothly with live Swissquote/OANDA spot
+    // Check TwelveData / Finnhub real XAU/USD OHLC feeds first when API keys are configured
+    const tdLive = await fetchTwelveDataBars('XAUUSD', iv, 2, limit);
+    if (tdLive && tdLive.length >= 10) {
+      return storeAndReturn({
+        source: 'twelvedata-xauusd',
+        candles: tdLive.slice(-limit),
+        hasMore: true,
+        inceptionDate: spec.inceptionLabel,
+      });
+    }
+    const fhLive = await fetchFinnhubForexBars('XAUUSD', iv, 2);
+    if (fhLive && fhLive.length >= 10) {
+      return storeAndReturn({
+        source: 'finnhub-oanda-xauusd',
+        candles: fhLive.slice(-limit),
+        hasMore: true,
+        inceptionDate: spec.inceptionLabel,
+      });
+    }
+
+    // Initial live intraday chunk for XAUUSD: PAXGUSDT from Binance (primary) -> Bybit XAUTUSDT -> COMEX GC=F
     const fetchLimit = Math.min(1000, Math.max(limit + 30, 380));
-    const [spotInfo, paxgRes, bybitRes] = await Promise.all([
-      fetchLiveGoldCfdPriceWithProvider(),
-      fetchJsonTimeout<Array<[number, string, string, string, string, string?]>>(
+    const fetchPaxgLatest = async (): Promise<Array<[number, string, string, string, string, string?]> | null> => {
+      const paxgUrls = [
+        `https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=${encodeURIComponent(
+          goldSpec.binanceInterval
+        )}&limit=${fetchLimit}`,
         `https://data-api.binance.vision/api/v3/klines?symbol=PAXGUSDT&interval=${encodeURIComponent(
           goldSpec.binanceInterval
         )}&limit=${fetchLimit}`,
-        4800
-      ),
-      fetchJsonTimeout<{
-        retCode?: number;
-        result?: { list?: Array<[string, string, string, string, string, string?]> };
-      }>(
-        `https://api.bybit.com/v5/market/kline?category=spot&symbol=XAUTUSDT&interval=${encodeURIComponent(
-          goldSpec.bybitInterval
-        )}&limit=${fetchLimit}`,
-        4200
-      ),
+      ];
+      for (const u of paxgUrls) {
+        const rows = await fetchJsonTimeout<Array<[number, string, string, string, string, string?]>>(u, 5200);
+        if (Array.isArray(rows) && rows.length >= 10) return rows;
+      }
+      return null;
+    };
+
+    const [spotInfo, paxgRes] = await Promise.all([
+      fetchLiveGoldCfdPriceWithProvider(),
+      fetchPaxgLatest(),
     ]);
 
+    const bybitRes =
+      !paxgRes
+        ? await fetchJsonTimeout<{
+            retCode?: number;
+            result?: { list?: Array<[string, string, string, string, string, string?]> };
+          }>(
+            `https://api.bybit.com/v5/market/kline?category=spot&symbol=XAUTUSDT&interval=${encodeURIComponent(
+              goldSpec.bybitInterval
+            )}&limit=${fetchLimit}`,
+            4200
+          )
+        : null;
+
     const rawBars: OhlcBar[] = [];
+    let usedPaxg = false;
     if (Array.isArray(paxgRes) && paxgRes.length >= 10) {
+      usedPaxg = true;
       for (const row of paxgRes) {
         const tMs = Number(row[0]);
         const open = Number(row[1]);
@@ -1112,49 +1193,33 @@ export async function fetchAllTimePaginatedKlines(
     }
 
     let candles = normalizeUtcGoldBars(rawBars, goldSpec.sec, limit);
+    const rawLatestClose = candles.length > 0 ? candles[candles.length - 1].close : null;
     if (candles.length === 0) {
       const yahooFallback = await fetchYahooBars('GC=F', iv, 2);
       candles = yahooFallback.slice(-limit);
     }
     if (candles.length === 0) {
-      const anchor = spotInfo?.price ?? spec.defaultAnchor ?? 3650.0;
-      const nowBucket = Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec;
-      candles = buildRealisticSynthBars({
-        count: limit,
-        endPrice: anchor,
-        endTimeSec: nowBucket,
-        tfSec,
-        precision: 2,
-        seedKey: `XAUUSD:${iv}`,
-      });
-    } else if (spotInfo) {
+      return { source: 'spot-cfd', candles: [], hasMore: false, inceptionDate: spec.inceptionLabel };
+    } else if (spotInfo && candles.length > 0) {
       const latest = candles[candles.length - 1];
-      const basis = spotInfo.price - latest.close;
+      const basis = Number((spotInfo.price - latest.close).toFixed(2));
       if (Math.abs(basis) > 0.01 && Math.abs(basis) < spotInfo.price * 0.05) {
-        const taperWindow = Math.min(24, candles.length);
-        const startTaperIdx = candles.length - taperWindow;
-        candles = candles.map((bar, idx) => {
-          if (idx < startTaperIdx) return bar;
-          const weight = (idx - startTaperIdx + 1) / taperWindow;
-          const shift = basis * weight;
-          const sOpen = Number((bar.open + shift).toFixed(2));
-          const sClose = Number((bar.close + shift).toFixed(2));
-          return {
-            ...bar,
-            open: sOpen,
-            high: Number(Math.max(bar.high + shift, sOpen, sClose).toFixed(2)),
-            low: Number(Math.min(bar.low + shift, sOpen, sClose).toFixed(2)),
-            close: sClose,
-          };
-        });
-        for (let i = Math.max(1, startTaperIdx); i < candles.length; i += 1) {
-          const prev = candles[i - 1];
-          const curr = candles[i];
-          curr.open = prev.close;
-          curr.high = Number(Math.max(curr.high, curr.open, curr.close).toFixed(2));
-          curr.low = Number(Math.min(curr.low, curr.open, curr.close).toFixed(2));
-        }
+        candles = candles.map((bar) => ({
+          ...bar,
+          open: Number((bar.open + basis).toFixed(2)),
+          high: Number((bar.high + basis).toFixed(2)),
+          low: Number((bar.low + basis).toFixed(2)),
+          close: Number((bar.close + basis).toFixed(2)),
+        }));
       }
+    }
+
+    const paxgBasis =
+      usedPaxg && rawLatestClose !== null && candles.length > 0
+        ? Number((candles[candles.length - 1].close - rawLatestClose).toFixed(2))
+        : undefined;
+    if (paxgBasis !== undefined) {
+      lastPaxgSpotBasisCache = { offset: paxgBasis, updatedAt: Date.now() };
     }
 
     return storeAndReturn({
@@ -1162,6 +1227,7 @@ export async function fetchAllTimePaginatedKlines(
       candles,
       hasMore: true,
       inceptionDate: spec.inceptionLabel,
+      ...(paxgBasis !== undefined ? { paxgBasis } : {}),
     });
   }
 
@@ -1244,29 +1310,6 @@ export async function fetchAllTimePaginatedKlines(
       });
     }
 
-    // Beyond Binance 2017 inception -> Bitstamp / Blockchain.info / Yahoo crypto daily archive subdivided seamlessly
-    if (before) {
-      const dailyArchive = await getCryptoAllTimeDailyArchive(spec.ticker);
-      if (dailyArchive.length > 0) {
-        const sub = subdivideDailyBarsToIntraday({
-          dailyBars: dailyArchive,
-          tfSec,
-          beforeSec: before,
-          limit,
-          precision: spec.precision,
-          seedPrefix: sym,
-        });
-        if (sub.candles.length > 0) {
-          return storeAndReturn({
-            source: sym === 'BTCUSDT' ? 'btc-prebinance-archive' : 'crypto-prebinance-archive',
-            candles: sub.candles,
-            hasMore: sub.hasMore,
-            inceptionDate: spec.inceptionLabel,
-          });
-        }
-      }
-    }
-
     return { source: 'binance', candles: [], hasMore: false, inceptionDate: spec.inceptionLabel };
   }
 
@@ -1302,41 +1345,49 @@ export async function fetchAllTimePaginatedKlines(
     }
   }
 
+  // Real Finnhub / TwelveData intraday Forex & Silver OHLC when API keys are set
+  if (!before && (TD_SYMBOL_MAP[sym] || FH_SYMBOL_MAP[sym])) {
+    const tdForex = await fetchTwelveDataBars(sym, iv, spec.precision, limit);
+    if (tdForex && tdForex.length >= 10) {
+      return storeAndReturn({
+        source: 'twelvedata-fx',
+        candles: tdForex.slice(-limit),
+        hasMore: true,
+        inceptionDate: spec.inceptionLabel,
+      });
+    }
+    const fhForex = await fetchFinnhubForexBars(sym, iv, spec.precision);
+    if (fhForex && fhForex.length >= 10) {
+      return storeAndReturn({
+        source: 'finnhub-oanda-fx',
+        candles: fhForex.slice(-limit),
+        hasMore: true,
+        inceptionDate: spec.inceptionLabel,
+      });
+    }
+  }
+
   // Intraday Yahoo window (cached)
   const fullIntradayKey = `${sym}:${iv}:yahoo-intraday`;
   let cachedIntraday = paginatedKlineCache.get(fullIntradayKey);
   if (!cachedIntraday || cachedIntraday.expiresAt <= Date.now()) {
-    const [bars, liveSpot] = await Promise.all([
+    const [rawBars, liveSpot] = await Promise.all([
       fetchYahooBars(spec.ticker, iv, spec.precision),
       fetchSpotForKlineSymbol(sym),
     ]);
+    let bars = rawBars;
     if (typeof liveSpot === 'number' && bars.length > 0) {
       const latest = bars[bars.length - 1];
       const diff = Math.abs(liveSpot - latest.close);
-      if (diff < liveSpot * 0.05) {
-        const basis = liveSpot - latest.close;
-        const taperWindow = Math.min(24, bars.length);
-        const startTaperIdx = bars.length - taperWindow;
-        for (let idx = startTaperIdx; idx < bars.length; idx += 1) {
-          const weight = (idx - startTaperIdx + 1) / taperWindow;
-          const shift = basis * weight;
-          const sOpen = Number((bars[idx].open + shift).toFixed(spec.precision));
-          const sClose = Number((bars[idx].close + shift).toFixed(spec.precision));
-          bars[idx] = {
-            ...bars[idx],
-            open: sOpen,
-            high: Number(Math.max(bars[idx].high + shift, sOpen, sClose).toFixed(spec.precision)),
-            low: Number(Math.min(bars[idx].low + shift, sOpen, sClose).toFixed(spec.precision)),
-            close: sClose,
-          };
-        }
-        for (let i = Math.max(1, startTaperIdx); i < bars.length; i += 1) {
-          const prev = bars[i - 1];
-          const curr = bars[i];
-          curr.open = prev.close;
-          curr.high = Number(Math.max(curr.high, curr.open, curr.close).toFixed(spec.precision));
-          curr.low = Number(Math.min(curr.low, curr.open, curr.close).toFixed(spec.precision));
-        }
+      if (diff > 0 && diff < liveSpot * 0.05) {
+        const basis = Number((liveSpot - latest.close).toFixed(spec.precision));
+        bars = bars.map((b) => ({
+          ...b,
+          open: Number((b.open + basis).toFixed(spec.precision)),
+          high: Number((b.high + basis).toFixed(spec.precision)),
+          low: Number((b.low + basis).toFixed(spec.precision)),
+          close: Number((b.close + basis).toFixed(spec.precision)),
+        }));
       }
     }
     if (bars.length > 0) {
@@ -1358,49 +1409,31 @@ export async function fetchAllTimePaginatedKlines(
     return storeAndReturn({
       source: 'yahoo',
       candles: eligibleIntraday.slice(startIdx),
-      hasMore: true, // Scrolls cleanly beyond Yahoo intraday limit into full daily inception archive
+      hasMore: Boolean(TD_SYMBOL_MAP[sym] || FH_SYMBOL_MAP[sym]),
       inceptionDate: spec.inceptionLabel,
     });
   }
 
-  // Older than Yahoo intraday lookback -> subdivide full inception daily bars cleanly back to 1927/1980/2003
-  if (before) {
-    const dailyArchive = await getYahooAllTimeDailyArchive(dailyTicker, spec.precision);
-    if (dailyArchive.length > 0) {
-      const sub = subdivideDailyBarsToIntraday({
-        dailyBars: dailyArchive,
-        tfSec,
-        beforeSec: before,
-        limit,
-        precision: spec.precision,
-        seedPrefix: sym,
+  if (before && (TD_SYMBOL_MAP[sym] || FH_SYMBOL_MAP[sym])) {
+    const tdOlder = await fetchTwelveDataBars(sym, iv, spec.precision, limit, before);
+    if (tdOlder && tdOlder.length > 0) {
+      return storeAndReturn({
+        source: 'twelvedata-fx',
+        candles: tdOlder,
+        hasMore: true,
+        inceptionDate: spec.inceptionLabel,
       });
-      if (sub.candles.length > 0) {
-        return storeAndReturn({
-          source: 'yahoo-daily-archive',
-          candles: sub.candles,
-          hasMore: sub.hasMore,
-          inceptionDate: spec.inceptionLabel,
-        });
-      }
     }
-    return { source: 'yahoo', candles: [], hasMore: false, inceptionDate: spec.inceptionLabel };
+    const fhOlder = await fetchFinnhubForexBars(sym, iv, spec.precision, before);
+    if (fhOlder && fhOlder.length > 0) {
+      return storeAndReturn({
+        source: 'finnhub-oanda-fx',
+        candles: fhOlder,
+        hasMore: true,
+        inceptionDate: spec.inceptionLabel,
+      });
+    }
   }
 
-  // Final synthetic safeguard if upstream Yahoo is temporarily unreachable on initial load
-  const anchor = (await fetchSpotForKlineSymbol(sym)) ?? spec.defaultAnchor ?? 100.0;
-  const nowBucket = Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec;
-  return {
-    source: 'fallback',
-    candles: buildRealisticSynthBars({
-      count: limit,
-      endPrice: anchor,
-      endTimeSec: nowBucket,
-      tfSec,
-      precision: spec.precision,
-      seedKey: `${sym}:${iv}`,
-    }),
-    hasMore: false,
-    inceptionDate: spec.inceptionLabel,
-  };
+  return { source: 'none', candles: [], hasMore: false, inceptionDate: spec.inceptionLabel };
 }
