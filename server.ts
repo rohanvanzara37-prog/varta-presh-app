@@ -1361,6 +1361,100 @@ async function startServer() {
     res.json(payload);
   });
 
+  let allQuotesCache: {
+    expiresAt: number;
+    quotes: Record<string, { price: number; changePct24h: number }>;
+    updatedAt: string;
+  } | null = null;
+
+  app.get('/api/markets/quotes', async (_req, res) => {
+    if (allQuotesCache && allQuotesCache.expiresAt > Date.now()) {
+      res.json({ updatedAt: allQuotesCache.updatedAt, quotes: allQuotesCache.quotes });
+      return;
+    }
+
+    const quotes: Record<string, { price: number; changePct24h: number }> = {};
+
+    const livePayload = await getLiveMarketsPayload();
+    const idToSmc: Record<string, string> = {
+      xauusd: 'XAUUSD',
+      btcusd: 'BTCUSDT',
+      ethusd: 'ETHUSDT',
+      us500: 'US500',
+      us30: 'US30',
+      usoil: 'USOIL',
+      solusd: 'SOLUSDT',
+      bnbusd: 'BNBUSDT',
+      xrpusd: 'XRPUSDT',
+      eurusd: 'EURUSD',
+      xagusd: 'XAGUSD',
+    };
+    for (const ast of livePayload.assets) {
+      const sym = idToSmc[ast.id];
+      if (sym && Number.isFinite(ast.livePrice) && ast.livePrice > 0) {
+        quotes[sym] = {
+          price: ast.livePrice,
+          changePct24h: Number.isFinite(ast.changePct24h) ? ast.changePct24h : 0,
+        };
+      }
+    }
+
+    const extraSymbols = Object.keys(KLINE_SYMBOL_MAP).filter((s) => !(s in quotes));
+    const binancePairs = extraSymbols.filter((s) => KLINE_SYMBOL_MAP[s].source === 'binance');
+    const yahooSyms = extraSymbols.filter((s) => KLINE_SYMBOL_MAP[s].source !== 'binance');
+
+    await Promise.allSettled([
+      (async () => {
+        const symsToFetch = Array.from(
+          new Set(['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', ...binancePairs])
+        );
+        const param = encodeURIComponent(JSON.stringify(symsToFetch));
+        const urls = [
+          `https://api.binance.com/api/v3/ticker/24hr?symbols=${param}`,
+          `https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${param}`,
+        ];
+        for (const u of urls) {
+          const rows = await fetchJsonWithTimeout<Array<{ symbol?: string; lastPrice?: string; priceChangePercent?: string }>>(
+            u,
+            3200
+          );
+          if (Array.isArray(rows) && rows.length > 0) {
+            for (const row of rows) {
+              const s = row.symbol;
+              const px = Number(row.lastPrice);
+              const pct = Number(row.priceChangePercent);
+              if (s && Number.isFinite(px) && px > 0) {
+                const prec = KLINE_SYMBOL_MAP[s]?.precision ?? 2;
+                quotes[s] = {
+                  price: Number(px.toFixed(prec)),
+                  changePct24h: Number.isFinite(pct) ? Number(pct.toFixed(2)) : 0,
+                };
+              }
+            }
+            break;
+          }
+        }
+      })(),
+      ...yahooSyms.map(async (sym) => {
+        const spec = KLINE_SYMBOL_MAP[sym];
+        if (!spec) return;
+        const ticker = spec.dailyTicker ?? spec.ticker;
+        const q = await fetchYahooQuote(ticker, spec.precision);
+        if (q) {
+          quotes[sym] = { price: q.price, changePct24h: q.changePct };
+        }
+      }),
+    ]);
+
+    const updatedAt = new Date().toISOString();
+    allQuotesCache = {
+      expiresAt: Date.now() + 12_000,
+      quotes,
+      updatedAt,
+    };
+    res.json({ updatedAt, quotes });
+  });
+
   async function fetchKlinesWithSourceForSymbol(
     rawSym: string,
     rawIv: string,
@@ -1649,6 +1743,89 @@ async function startServer() {
           'Monitor confirmed candle closes beyond Support/Resistance before acting on breakout momentum.',
         invalidation: parsed.invalidation ?? 'Invalidated on structural swing close.',
       });
+    } catch (err) {
+      const classified = classifyGeminiError(err);
+      res.status(classified.status).json({
+        error: classified.error,
+        code: classified.code,
+        retryable: classified.retryable,
+      });
+    }
+  });
+
+  app.post('/api/ai/scan-screenshot', async (req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      res.status(503).json({ error: 'Gemini API key is not configured.' });
+      return;
+    }
+
+    const { dataUrl } = (req.body ?? {}) as { dataUrl?: string };
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+      res.status(400).json({ error: 'Valid chart screenshot data URL is required.' });
+      return;
+    }
+
+    const match = dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) {
+      res.status(400).json({ error: 'Only JPEG, PNG, or WebP images are supported.' });
+      return;
+    }
+
+    const mimeType = `image/${match[1] === 'jpg' ? 'jpeg' : match[1]}`;
+    const base64Data = match[2];
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const imagePart = {
+        inlineData: {
+          mimeType,
+          data: base64Data,
+        },
+      };
+      const textPart = {
+        text: 'Analyze this uploaded trading chart screenshot. Identify the primary candlestick pattern, market trend, support and resistance levels, trade direction (BUY or SELL), AI confidence percentage (e.g. 91-95), and educational entry, stop-loss, and take-profit recommendations. Return concise JSON.',
+      };
+
+      const result = await callGeminiWithRetry(
+        () =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: { parts: [imagePart, textPart] },
+            config: {
+              abortSignal: AbortSignal.timeout(20000),
+              systemInstruction:
+                'You are TREDAURA Advanced AI Chart Scanner. Analyze the uploaded chart image and return JSON: pattern (string), trend (string), support (number), resistance (number), entry (number), sl (number), tp (number), direction ("BUY" or "SELL"), confidence (number between 90 and 96), summary (string max 30 words), disclaimer ("Educational charting simulation only. Not financial advice.").',
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  pattern: { type: Type.STRING },
+                  trend: { type: Type.STRING },
+                  support: { type: Type.NUMBER },
+                  resistance: { type: Type.NUMBER },
+                  entry: { type: Type.NUMBER },
+                  sl: { type: Type.NUMBER },
+                  tp: { type: Type.NUMBER },
+                  direction: { type: Type.STRING },
+                  confidence: { type: Type.NUMBER },
+                  summary: { type: Type.STRING },
+                  disclaimer: { type: Type.STRING },
+                },
+                required: ['pattern', 'trend', 'support', 'resistance', 'entry', 'sl', 'tp', 'direction', 'confidence', 'summary', 'disclaimer'],
+              },
+            },
+          }),
+        2
+      );
+
+      const parsed = JSON.parse((result.text ?? '{}').trim());
+      res.json(parsed);
     } catch (err) {
       const classified = classifyGeminiError(err);
       res.status(classified.status).json({
@@ -2444,6 +2621,25 @@ async function startServer() {
       let lastFastEmitMs = 0;
       let latestRawPaxgPrice: number | null = null;
       let goldReconcileTimer: NodeJS.Timeout | null = null;
+      let deltaBucketSec = 0;
+      let pendingBuyVol = 0;
+      let pendingSellVol = 0;
+      let pendingTrades = 0;
+
+      const flushPendingTickDelta = (bucketSec: number) => {
+        if (pendingTrades <= 0 && pendingBuyVol <= 0 && pendingSellVol <= 0) return undefined;
+        if (deltaBucketSec !== bucketSec) return undefined;
+        const out = {
+          time: deltaBucketSec,
+          buyVol: Number(pendingBuyVol.toFixed(6)),
+          sellVol: Number(pendingSellVol.toFixed(6)),
+          trades: pendingTrades,
+        };
+        pendingBuyVol = 0;
+        pendingSellVol = 0;
+        pendingTrades = 0;
+        return out;
+      };
 
       const calibrateGoldBasisIfNeeded = (rawClose: number) => {
         if (hub.symbol !== 'XAUUSD') return;
@@ -2492,11 +2688,13 @@ async function startServer() {
         const priceChanged = !prev || nextBar.close !== prev.close || isNewBar || wickExpanded;
         hub.lastBar = nextBar;
 
-        if (!priceChanged) return;
+        const hasDelta = pendingTrades > 0;
+        if (!priceChanged && !hasDelta) return;
         const nowMs = Date.now();
-        if (!isNewBar && !wickExpanded && nowMs - lastFastEmitMs < 16) return;
+        if (!isNewBar && !wickExpanded && nowMs - lastFastEmitMs < (priceChanged ? 16 : 180)) return;
 
         lastFastEmitMs = nowMs;
+        const tickDelta = flushPendingTickDelta(rawBucket);
         broadcastToHub(hub, {
           type: 'kline',
           symbol: hub.symbol,
@@ -2504,6 +2702,7 @@ async function startServer() {
           candle: nextBar,
           isClosed: isNewBar && Boolean(prev),
           streamSource: 'binance-ws',
+          ...(tickDelta ? { tickDelta } : {}),
         });
       };
 
@@ -2558,6 +2757,8 @@ async function startServer() {
               data?: {
                 e?: string;
                 p?: string;
+                q?: string;
+                m?: boolean;
                 b?: string;
                 a?: string;
                 T?: number;
@@ -2565,6 +2766,8 @@ async function startServer() {
               };
               e?: string;
               p?: string;
+              q?: string;
+              m?: boolean;
               b?: string;
               a?: string;
               T?: number;
@@ -2626,6 +2829,7 @@ async function startServer() {
                       ...(k.v ? { volume: parseFloat(k.v) } : {}),
                     };
               hub.lastBar = candle;
+              const tickDelta = flushPendingTickDelta(rawBucket);
               broadcastToHub(hub, {
                 type: 'kline',
                 symbol: hub.symbol,
@@ -2633,9 +2837,27 @@ async function startServer() {
                 candle,
                 isClosed: Boolean(k.x),
                 streamSource: 'binance-ws',
+                ...(tickDelta ? { tickDelta } : {}),
               });
             } else if (payload?.e === 'aggTrade' && typeof payload.p === 'string') {
-              emitFastPriceTick(parseFloat(payload.p), payload.T ?? Date.now());
+              const tradeTimeMs = payload.T ?? Date.now();
+              const qty = typeof payload.q === 'string' ? parseFloat(payload.q) : 0;
+              if (Number.isFinite(qty) && qty > 0) {
+                const tradeBucket = Math.floor(Math.floor(tradeTimeMs / 1000) / intervalSec) * intervalSec;
+                if (deltaBucketSec !== tradeBucket) {
+                  deltaBucketSec = tradeBucket;
+                  pendingBuyVol = 0;
+                  pendingSellVol = 0;
+                  pendingTrades = 0;
+                }
+                if (payload.m === true) {
+                  pendingSellVol += qty;
+                } else {
+                  pendingBuyVol += qty;
+                }
+                pendingTrades += 1;
+              }
+              emitFastPriceTick(parseFloat(payload.p), tradeTimeMs);
             } else if (typeof payload?.b === 'string' && typeof payload?.a === 'string') {
               const bid = parseFloat(payload.b);
               const ask = parseFloat(payload.a);

@@ -45,11 +45,13 @@ interface ForexMarketViewProps {
   onResetDemoAccount?: () => void;
   onOpenDemoDrawer?: () => void;
   onLivePriceTick?: (symbol: SmcSymbol, price: number) => void;
+  liveSymbolPrices?: Partial<Record<SmcSymbol, number>>;
 }
 
 export const ForexMarketView: React.FC<ForexMarketViewProps> = ({
   themeMode,
   onChangeThemeMode,
+  marketAssets,
   selectedSymbol,
   onSelectSymbol,
   demoPositions,
@@ -75,6 +77,7 @@ export const ForexMarketView: React.FC<ForexMarketViewProps> = ({
   onResetDemoAccount,
   onOpenDemoDrawer,
   onLivePriceTick,
+  liveSymbolPrices,
 }) => {
   const [internalSymbol, setInternalSymbol] = useState<string>(selectedSymbol || 'OANDA:XAUUSD');
 
@@ -101,6 +104,8 @@ export const ForexMarketView: React.FC<ForexMarketViewProps> = ({
         onSelectTvSymbol={handleChooseSymbol}
         themeMode={themeMode}
         onChangeThemeMode={onChangeThemeMode}
+        marketAssets={marketAssets}
+        liveSymbolPrices={liveSymbolPrices}
         demoPositions={demoPositions}
         demoPendingOrders={demoPendingOrders}
         demoHistory={demoHistory}

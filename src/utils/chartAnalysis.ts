@@ -1604,10 +1604,11 @@ export function computeMultiTimeframeTrend(
 }
 
 export interface AiConfluenceRule {
-  id: 'htf' | 'ema' | 'smc' | 'rsi' | 'candle';
+  id: 'structure' | 'ob_fvg' | 'rsi' | 'ema' | 'volume_liquidity' | 'htf' | 'smc' | 'candle';
   label: string;
   passed: boolean;
   detail: string;
+  shortReason: string;
 }
 
 export interface TwoStageConfirmation {
@@ -1632,6 +1633,11 @@ export interface AiScalpAnalysisState {
   grade: 'A+ High Probability' | 'B Moderate' | 'WAIT — Low Probability';
   actionable: boolean;
   direction: 'BUY' | 'SELL' | 'WAIT';
+  verdictLabel: string;
+  confluenceCount: number;
+  maxConfluence: number;
+  atr14: number;
+  swingAnchor: number | null;
   entry: number | null;
   sl: number | null;
   tp1: number | null;
@@ -1639,10 +1645,12 @@ export interface AiScalpAnalysisState {
   rsi14: number;
   ema20: number;
   ema50: number;
+  ema200: number;
   htfBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   htfLabel: string;
   twoStage: TwoStageConfirmation;
   reason: string;
+  whySignals: Array<{ id: string; text: string; passed: boolean }>;
   rules: AiConfluenceRule[];
 }
 
@@ -1654,19 +1662,40 @@ export function computeAiScalpAnalysis(
   htfTrend?: HtfTrendSummary | null
 ): AiScalpAnalysisState | null {
   if (rawCandles.length < 25) return null;
-  const candles = rawCandles.length > 220 ? rawCandles.slice(-220) : rawCandles;
+  const candles = rawCandles.length > 260 ? rawCandles.slice(-260) : rawCandles;
   const last = candles[candles.length - 1];
   const lastClose = last.close;
 
-  // 1. Trend Filter: 20 EMA vs 50 EMA
+  // Dynamic True Range ATR (14)
+  let trSum = 0;
+  const trCount = Math.min(14, candles.length - 1);
+  for (let i = candles.length - trCount; i < candles.length; i += 1) {
+    const c = candles[i];
+    const p = candles[i - 1];
+    const tr = Math.max(
+      c.high - c.low,
+      Math.abs(c.high - p.close),
+      Math.abs(c.low - p.close)
+    );
+    trSum += tr;
+  }
+  const atr14 = Math.max(
+    lastClose * 0.0003,
+    trCount > 0 ? trSum / trCount : lastClose * 0.0012
+  );
+
+  // =========================================================================
+  // FACTOR 4 PRE-COMPUTE: EMA 20 / 50 / 200 Trend Alignment
+  // =========================================================================
   const ema20Arr = calcEmaSeries(candles, 20);
   const ema50Arr = calcEmaSeries(candles, 50);
+  const ema200Arr = calcEmaSeries(candles, 200);
   const ema20 = ema20Arr[ema20Arr.length - 1]?.value ?? lastClose;
   const ema20Prev = ema20Arr[Math.max(0, ema20Arr.length - 4)]?.value ?? ema20;
   const ema50 = ema50Arr[ema50Arr.length - 1]?.value ?? lastClose;
+  const ema200 = ema200Arr[ema200Arr.length - 1]?.value ?? ema50;
   const emaSpreadPct = Math.abs(ema20 - ema50) / Math.max(1e-6, lastClose);
 
-  // Detect frequent EMA20/50 whipsaws in last 10 bars (choppy market filter)
   let emaCrossCount = 0;
   const checkLen = Math.min(10, ema20Arr.length - 1, ema50Arr.length - 1);
   for (let i = 1; i <= checkLen; i += 1) {
@@ -1686,224 +1715,493 @@ export function computeAiScalpAnalysis(
     }
   }
 
-  let emaBias: 'BUY' | 'SELL' | 'NEUTRAL' = 'NEUTRAL';
-  if (emaSpreadPct >= 0.00012 && emaCrossCount <= 1) {
-    if (ema20 > ema50 && (lastClose >= ema20 * 0.9988 || ema20 >= ema20Prev)) {
-      emaBias = 'BUY';
-    } else if (ema20 < ema50 && (lastClose <= ema20 * 1.0012 || ema20 <= ema20Prev)) {
-      emaBias = 'SELL';
-    }
-  }
+  const fullBullStack = ema20 > ema50 && ema50 > ema200 && lastClose >= ema50;
+  const fullBearStack = ema20 < ema50 && ema50 < ema200 && lastClose <= ema50;
+  const bullEmaPass =
+    emaCrossCount <= 1 &&
+    emaSpreadPct >= 0.0001 &&
+    ema20 > ema50 &&
+    (ema50 > ema200 || lastClose > ema200) &&
+    (lastClose >= ema20 * 0.9985 || ema20 >= ema20Prev);
+  const bearEmaPass =
+    emaCrossCount <= 1 &&
+    emaSpreadPct >= 0.0001 &&
+    ema20 < ema50 &&
+    (ema50 < ema200 || lastClose < ema200) &&
+    (lastClose <= ema20 * 1.0015 || ema20 <= ema20Prev);
 
-  // 2. SMC Structure + Support/Resistance Proximity
-  const smcTrend: 'BUY' | 'SELL' =
-    structure?.smc.trend === -1 ? 'SELL' : structure?.smc.trend === 1 ? 'BUY' : emaBias === 'SELL' ? 'SELL' : 'BUY';
+  // =========================================================================
+  // FACTOR 1: Market Structure (BOS / CHoCH & Swing High/Low)
+  // =========================================================================
+  const breaks = structure?.breaks ?? [];
+  const latestBreak = breaks[breaks.length - 1] ?? null;
+  const recentWindowStartTs = candles[Math.max(0, candles.length - 12)].time;
+  const recentBreaks = breaks.filter((b) => b.t2 >= recentWindowStartTs);
+  const hasWhipsawBreaks =
+    recentBreaks.some((b) => b.direction === 'bull') &&
+    recentBreaks.some((b) => b.direction === 'bear') &&
+    recentBreaks.length >= 3;
 
-  const htfBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = htfTrend?.bias ?? 'NEUTRAL';
-  const htfLabel = htfTrend?.label ?? '15m / 1H';
-  const isScalpTf = timeframe === '1m' || timeframe === '5m';
+  const bullStructSignal =
+    !hasWhipsawBreaks &&
+    Boolean(structure) &&
+    (latestBreak?.direction === 'bull' ||
+      (structure!.smc.trend === 1 &&
+        (structure!.smc.lastLowLabel === 'HL' || structure!.smc.lastHighLabel === 'HH')));
+  const bearStructSignal =
+    !hasWhipsawBreaks &&
+    Boolean(structure) &&
+    (latestBreak?.direction === 'bear' ||
+      (structure!.smc.trend === -1 &&
+        (structure!.smc.lastHighLabel === 'LH' || structure!.smc.lastLowLabel === 'LL')));
+
+  const bullStructReason =
+    latestBreak?.direction === 'bull'
+      ? latestBreak.kind === 'CHoCH'
+        ? 'Bullish CHoCH Confirmed'
+        : 'Bullish BOS Confirmed'
+      : 'Bullish HH / HL Structure';
+  const bearStructReason =
+    latestBreak?.direction === 'bear'
+      ? latestBreak.kind === 'CHoCH'
+        ? 'Bearish CHoCH Confirmed'
+        : 'Bearish BOS Confirmed'
+      : 'Bearish LH / LL Structure';
+
+  // =========================================================================
+  // FACTOR 2: Order Block / Fair Value Gap (FVG) Proximity
+  // =========================================================================
+  const recentBars = candles.slice(-6);
+  const zonePad = Math.max(atr14 * 0.9, lastClose * 0.0025);
+
+  const bullOb = structure?.orderBlocks.find((ob) => ob.type === 'Bullish' && !ob.mitigated);
+  const bearOb = structure?.orderBlocks.find((ob) => ob.type === 'Bearish' && !ob.mitigated);
+  const bullFvg = structure?.fvgs.find((f) => f.type === 'Bullish' && !f.mitigated);
+  const bearFvg = structure?.fvgs.find((f) => f.type === 'Bearish' && !f.mitigated);
+
+  const isNearBullZone = (z: { low: number; high: number } | undefined) =>
+    Boolean(
+      z &&
+        recentBars.some((b) => b.low <= z.high + zonePad && b.high >= z.low - zonePad * 0.45) &&
+        lastClose >= z.low - zonePad * 0.55 &&
+        lastClose <= z.high + zonePad * 1.6
+    );
+  const isNearBearZone = (z: { low: number; high: number } | undefined) =>
+    Boolean(
+      z &&
+        recentBars.some((b) => b.high >= z.low - zonePad && b.low <= z.high + zonePad * 0.45) &&
+        lastClose <= z.high + zonePad * 0.55 &&
+        lastClose >= z.low - zonePad * 1.6
+    );
+
+  const bullObTap = isNearBullZone(bullOb);
+  const bullFvgTap = isNearBullZone(bullFvg);
+  const bearObTap = isNearBearZone(bearOb);
+  const bearFvgTap = isNearBearZone(bearFvg);
 
   const supportPrice = structure?.smc.supportPrice ?? null;
   const resistancePrice = structure?.smc.resistancePrice ?? null;
   const nearSupport =
-    supportPrice !== null && Math.abs(lastClose - supportPrice) / Math.max(1e-6, lastClose) <= 0.0032;
+    supportPrice !== null &&
+    Math.abs(lastClose - supportPrice) <= zonePad * 1.1 &&
+    lastClose >= supportPrice - zonePad * 0.5;
   const nearResistance =
-    resistancePrice !== null && Math.abs(lastClose - resistancePrice) / Math.max(1e-6, lastClose) <= 0.0032;
+    resistancePrice !== null &&
+    Math.abs(lastClose - resistancePrice) <= zonePad * 1.1 &&
+    lastClose <= resistancePrice + zonePad * 0.5;
 
-  let targetDir: 'BUY' | 'SELL' = emaBias !== 'NEUTRAL' ? emaBias : smcTrend;
-  if (htfBias === 'BULLISH' && nearSupport && emaBias === 'NEUTRAL') {
-    targetDir = 'BUY';
-  } else if (htfBias === 'BEARISH' && nearResistance && emaBias === 'NEUTRAL') {
-    targetDir = 'SELL';
-  }
+  const bullZonePass = bullObTap || bullFvgTap || nearSupport;
+  const bearZonePass = bearObTap || bearFvgTap || nearResistance;
 
-  const recentBars = candles.slice(-4);
-  const matchingOb = structure?.orderBlocks.find(
-    (ob) => ob.type === (targetDir === 'BUY' ? 'Bullish' : 'Bearish') && !ob.mitigated
-  );
-  const matchingFvg = structure?.fvgs.find(
-    (f) => f.type === (targetDir === 'BUY' ? 'Bullish' : 'Bearish') && !f.mitigated
-  );
-  const obBounce = Boolean(
-    matchingOb &&
-      recentBars.some(
-        (b) =>
-          b.low <= matchingOb.high * 1.0015 &&
-          b.high >= matchingOb.low * 0.9985
-      )
-  );
-  const fvgBounce = Boolean(
-    matchingFvg &&
-      recentBars.some(
-        (b) =>
-          b.low <= matchingFvg.high * 1.0015 &&
-          b.high >= matchingFvg.low * 0.9985
-      )
-  );
-  const smcEvent = structure?.smc.lastEvent ?? 'Structure';
-  const smcAligned =
-    Boolean(structure) &&
-    ((targetDir === 'BUY' && structure!.smc.trend === 1) ||
-      (targetDir === 'SELL' && structure!.smc.trend === -1));
-  const keyLevelBonus = (targetDir === 'BUY' && nearSupport) || (targetDir === 'SELL' && nearResistance);
-  const smcStrongPass = smcAligned || obBounce || fvgBounce || keyLevelBonus;
+  const bullZoneReason = bullFvgTap
+    ? 'Price inside Demand FVG'
+    : bullObTap
+      ? 'Bullish Order Block Tap'
+      : 'Price at Support Zone';
+  const bearZoneReason = bearFvgTap
+    ? 'Price inside Supply FVG'
+    : bearObTap
+      ? 'Bearish Order Block Tap'
+      : 'Price at Resistance Zone';
 
-  // 3. RSI Momentum (14) — filter out overbought (>72) or oversold (<28) traps
+  // =========================================================================
+  // FACTOR 3: RSI (14) Overbought/Oversold & Divergence Check
+  // =========================================================================
   const rsiArr = calcRsiSeries(candles, 14);
+  const rsiByTime = new Map(rsiArr.map((r) => [r.time, r.value]));
   const rsi14 = rsiArr[rsiArr.length - 1]?.value ?? 50;
-  let rsiPassed = false;
-  let rsiDetail = `RSI ${rsi14.toFixed(1)}`;
-  if (targetDir === 'BUY') {
-    if (rsi14 > 72) {
-      rsiPassed = false;
-      rsiDetail = `Overbought (${rsi14.toFixed(1)} > 72)`;
-    } else if (rsi14 >= 45) {
-      rsiPassed = true;
-      rsiDetail = `Bullish (${rsi14.toFixed(1)})`;
-    } else {
-      rsiPassed = false;
-      rsiDetail = `Weak (${rsi14.toFixed(1)} < 45)`;
+  const rsiPrev = rsiArr[Math.max(0, rsiArr.length - 4)]?.value ?? rsi14;
+
+  // Scan recent 40 bars for Bullish / Bearish RSI Divergence
+  let bullishDiv = false;
+  let bearishDiv = false;
+  const divStart = Math.max(2, candles.length - 40);
+  const localLows: Array<{ idx: number; price: number; rsi: number }> = [];
+  const localHighs: Array<{ idx: number; price: number; rsi: number }> = [];
+  for (let i = divStart; i < candles.length - 1; i += 1) {
+    const r = rsiByTime.get(candles[i].time);
+    if (r === undefined) continue;
+    if (candles[i].low <= candles[i - 1].low && candles[i].low <= candles[i + 1].low) {
+      localLows.push({ idx: i, price: candles[i].low, rsi: r });
     }
-  } else {
-    if (rsi14 < 28) {
-      rsiPassed = false;
-      rsiDetail = `Oversold (${rsi14.toFixed(1)} < 28)`;
-    } else if (rsi14 <= 55) {
-      rsiPassed = true;
-      rsiDetail = `Bearish (${rsi14.toFixed(1)})`;
-    } else {
-      rsiPassed = false;
-      rsiDetail = `Weak (${rsi14.toFixed(1)} > 55)`;
+    if (candles[i].high >= candles[i - 1].high && candles[i].high >= candles[i + 1].high) {
+      localHighs.push({ idx: i, price: candles[i].high, rsi: r });
+    }
+  }
+  if (localLows.length >= 2) {
+    const l2 = localLows[localLows.length - 1];
+    const l1 = localLows[localLows.length - 2];
+    if (
+      l2.idx >= candles.length - 14 &&
+      l2.idx - l1.idx >= 4 &&
+      l2.price <= l1.price + atr14 * 0.15 &&
+      l2.rsi > l1.rsi + 2.2 &&
+      l1.rsi <= 46 &&
+      rsi14 < 66
+    ) {
+      bullishDiv = true;
+    }
+  }
+  if (localHighs.length >= 2) {
+    const h2 = localHighs[localHighs.length - 1];
+    const h1 = localHighs[localHighs.length - 2];
+    if (
+      h2.idx >= candles.length - 14 &&
+      h2.idx - h1.idx >= 4 &&
+      h2.price >= h1.price - atr14 * 0.15 &&
+      h2.rsi < h1.rsi - 2.2 &&
+      h1.rsi >= 54 &&
+      rsi14 > 34
+    ) {
+      bearishDiv = true;
     }
   }
 
-  // 4. Candle Strength — strong body close without long opposing rejection wick
-  const candleRange = Math.max(1e-6, last.high - last.low);
-  const bodySize = Math.abs(last.close - last.open);
-  const bodyRatio = bodySize / candleRange;
-  const upperWickRatio = (last.high - Math.max(last.open, last.close)) / candleRange;
-  const lowerWickRatio = (Math.min(last.open, last.close) - last.low) / candleRange;
+  const bullRsiPass =
+    rsi14 <= 70 &&
+    (bullishDiv || (rsi14 <= 38 && rsi14 > rsiPrev) || (rsi14 >= 48 && rsi14 <= 69));
+  const bearRsiPass =
+    rsi14 >= 30 &&
+    (bearishDiv || (rsi14 >= 62 && rsi14 < rsiPrev) || (rsi14 <= 52 && rsi14 >= 31));
 
-  const isBullCandle = last.close >= last.open;
-  const isBearCandle = last.close <= last.open;
-  const strongCandlePass =
-    targetDir === 'BUY'
-      ? isBullCandle && bodyRatio >= 0.44 && upperWickRatio <= 0.36
-      : isBearCandle && bodyRatio >= 0.44 && lowerWickRatio <= 0.36;
+  const bullRsiReason = bullishDiv
+    ? 'RSI Bullish Divergence'
+    : rsi14 <= 38
+      ? `RSI Oversold Bounce (${rsi14.toFixed(0)})`
+      : `RSI Bullish Momentum (${rsi14.toFixed(0)})`;
+  const bearRsiReason = bearishDiv
+    ? 'RSI Bearish Divergence'
+    : rsi14 >= 62
+      ? `RSI Overbought Reversal (${rsi14.toFixed(0)})`
+      : `RSI Bearish Momentum (${rsi14.toFixed(0)})`;
 
-  // 5. Higher Timeframe (15m / 1H) Confirmation
-  const htfAligned =
-    (targetDir === 'BUY' && htfBias === 'BULLISH') ||
-    (targetDir === 'SELL' && htfBias === 'BEARISH');
-  const htfCounterTrend =
-    (targetDir === 'BUY' && htfBias === 'BEARISH') ||
-    (targetDir === 'SELL' && htfBias === 'BULLISH');
+  // =========================================================================
+  // FACTOR 5: Volume Spike & Liquidity Sweep Confirmation
+  // =========================================================================
+  const sweepWindowStart = candles[Math.max(0, candles.length - 16)].time;
+  const recentSweeps = (structure?.liquiditySweeps ?? []).filter((s) => s.time >= sweepWindowStart);
+  const bullSweep = recentSweeps.some((s) => s.direction === 'bull');
+  const bearSweep = recentSweeps.some((s) => s.direction === 'bear');
 
-  const htfAvailable = Boolean(htfTrend) && htfBias !== 'NEUTRAL';
-  const emaScore = emaBias === targetDir ? 20 : 0;
-  const smcScore = smcAligned && (obBounce || fvgBounce || keyLevelBonus) ? 20 : smcStrongPass ? 20 : 0;
-  const rsiScore = rsiPassed ? 20 : 0;
-  const candleScore = strongCandlePass
-    ? 20
-    : ((targetDir === 'BUY' && isBullCandle) || (targetDir === 'SELL' && isBearCandle)) && bodyRatio >= 0.32
-      ? 10
+  const volSlice = candles.slice(-22, -2);
+  const volSamples = volSlice.map((b) => b.volume ?? 0).filter((v) => v > 0);
+  const avgVol20 =
+    volSamples.length >= 6
+      ? volSamples.reduce((acc, v) => acc + v, 0) / volSamples.length
       : 0;
-  const htfScore = htfAligned ? 20 : !htfAvailable ? 15 : 0;
+  const avgBody20 =
+    volSlice.length > 0
+      ? volSlice.reduce((acc, b) => acc + Math.abs(b.close - b.open), 0) / volSlice.length
+      : atr14 * 0.5;
 
-  let totalScore = emaScore + smcScore + rsiScore + candleScore + htfScore;
-  if (emaCrossCount >= 2 || emaBias === 'NEUTRAL') {
-    totalScore = Math.min(totalScore, 65);
+  const latestImpulseBars = candles.slice(-4);
+  let bullVolSpike = false;
+  let bearVolSpike = false;
+  let peakVolRatio = 1;
+  for (const bar of latestImpulseBars) {
+    const volRatio = avgVol20 > 0 && (bar.volume ?? 0) > 0 ? (bar.volume ?? 0) / avgVol20 : 0;
+    const bodyRatio = avgBody20 > 0 ? Math.abs(bar.close - bar.open) / avgBody20 : 1;
+    const isSpike = avgVol20 > 0 ? volRatio >= 1.28 : bodyRatio >= 1.38;
+    if (isSpike) {
+      peakVolRatio = Math.max(peakVolRatio, avgVol20 > 0 ? volRatio : bodyRatio);
+      if (bar.close >= bar.open) bullVolSpike = true;
+      if (bar.close <= bar.open) bearVolSpike = true;
+    }
   }
-  if (isScalpTf && htfCounterTrend) {
-    totalScore = Math.min(totalScore, 60);
-  }
-  totalScore = Math.max(0, Math.min(100, Math.round(totalScore)));
 
-  const actionable = totalScore >= 75 && emaBias !== 'NEUTRAL' && !(isScalpTf && htfCounterTrend);
+  const bullVolLiqPass = bullSweep || bullVolSpike;
+  const bearVolLiqPass = bearSweep || bearVolSpike;
+
+  const bullVolLiqReason =
+    bullSweep && bullVolSpike
+      ? 'Liquidity Sweep + Vol Spike'
+      : bullSweep
+        ? 'Sell-Side Liquidity Swept'
+        : `Bullish Volume Spike (${peakVolRatio.toFixed(1)}x)`;
+  const bearVolLiqReason =
+    bearSweep && bearVolSpike
+      ? 'Liquidity Sweep + Vol Spike'
+      : bearSweep
+        ? 'Buy-Side Liquidity Swept'
+        : `Bearish Volume Spike (${peakVolRatio.toFixed(1)}x)`;
+
+  // =========================================================================
+  // 5-LAYER CONFLUENCE SCORING & DIRECTION SELECTION
+  // =========================================================================
+  const buyFactors = [
+    bullStructSignal,
+    bullEmaPass,
+    bullZonePass,
+    bullRsiPass,
+    bullVolLiqPass,
+  ];
+  const sellFactors = [
+    bearStructSignal,
+    bearEmaPass,
+    bearZonePass,
+    bearRsiPass,
+    bearVolLiqPass,
+  ];
+
+  const buyCount = buyFactors.filter(Boolean).length;
+  const sellCount = sellFactors.filter(Boolean).length;
+
+  const htfBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = htfTrend?.bias ?? 'NEUTRAL';
+  const htfLabel = htfTrend?.label ?? '15m / 1H';
+
+  let dominantSide: 'BUY' | 'SELL' = buyCount >= sellCount ? 'BUY' : 'SELL';
+  if (buyCount === sellCount) {
+    dominantSide = htfBias === 'BEARISH' || bearStructSignal ? 'SELL' : 'BUY';
+  }
+  const matchedCount = dominantSide === 'BUY' ? buyCount : sellCount;
+  const opposingCount = dominantSide === 'BUY' ? sellCount : buyCount;
+
+  // Require >= 3 of 5 factors aligned AND clear directional edge (not tied)
+  const actionable = matchedCount >= 3 && matchedCount > opposingCount;
+
+  const confidenceByCount: Record<number, number> = {
+    5: 95,
+    4: 85,
+    3: 72,
+    2: 48,
+    1: 30,
+    0: 15,
+  };
+  let totalScore = confidenceByCount[matchedCount] ?? 15;
+  if (!actionable && matchedCount >= 3 && matchedCount === opposingCount) {
+    totalScore = 50;
+  }
+
+  const direction: 'BUY' | 'SELL' | 'WAIT' = actionable ? dominantSide : 'WAIT';
   const grade: AiScalpAnalysisState['grade'] =
-    totalScore >= 75
+    matchedCount >= 4 && actionable
       ? 'A+ High Probability'
-      : totalScore >= 50
+      : matchedCount >= 3 && actionable
         ? 'B Moderate'
         : 'WAIT — Low Probability';
 
-  const atrBars = candles.slice(-14);
-  const atr =
-    atrBars.reduce((sum, b) => sum + Math.max(b.high - b.low, lastClose * 0.0003), 0) /
-    atrBars.length;
-  const slDist = Math.max(lastClose * 0.0008, Math.min(lastClose * 0.0055, atr * 1.25));
+  const verdictLabel = !actionable
+    ? 'NO CLEAR SETUP — WAIT'
+    : dominantSide === 'BUY'
+      ? matchedCount >= 4
+        ? 'STRONG BUY'
+        : 'BUY SETUP'
+      : matchedCount >= 4
+        ? 'STRONG SELL'
+        : 'SELL SETUP';
 
-  const entry = actionable ? Number(lastClose.toFixed(precision)) : null;
-  const sl = actionable
-    ? Number(
-        (targetDir === 'BUY' ? Math.max(1e-4, lastClose - slDist) : lastClose + slDist).toFixed(
-          precision
-        )
-      )
-    : null;
-  const tp1 = actionable
-    ? Number(
-        (targetDir === 'BUY' ? lastClose + slDist * 1.5 : Math.max(1e-4, lastClose - slDist * 1.5)).toFixed(
-          precision
-        )
-      )
-    : null;
-  const tp2 = actionable
-    ? Number(
-        (targetDir === 'BUY' ? lastClose + slDist * 2.5 : Math.max(1e-4, lastClose - slDist * 2.5)).toFixed(
-          precision
-        )
-      )
-    : null;
+  // Build ordered 5 rules (preserving index order expected by applyCustomStrategyScore:
+  // 0: Structure, 1: EMA 20/50/200, 2: OB/FVG, 3: RSI(14), 4: Volume/Liquidity Sweep)
+  const isBuyTarget = dominantSide === 'BUY';
+  const rules: AiConfluenceRule[] = [
+    {
+      id: 'structure',
+      label: 'Market Structure',
+      passed: isBuyTarget ? bullStructSignal : bearStructSignal,
+      detail: isBuyTarget
+        ? bullStructSignal
+          ? bullStructReason
+          : 'No Bullish BOS / CHoCH'
+        : bearStructSignal
+          ? bearStructReason
+          : 'No Bearish BOS / CHoCH',
+      shortReason: isBuyTarget
+        ? bullStructSignal
+          ? bullStructReason
+          : 'No Bullish BOS / CHoCH'
+        : bearStructSignal
+          ? bearStructReason
+          : 'No Bearish BOS / CHoCH',
+    },
+    {
+      id: 'ema',
+      label: 'EMA 20/50/200',
+      passed: isBuyTarget ? bullEmaPass : bearEmaPass,
+      detail: isBuyTarget
+        ? bullEmaPass
+          ? fullBullStack
+            ? 'EMA 20/50/200 Bullish Stack'
+            : 'EMA 20/50 Bullish Trend'
+          : 'EMA 20/50/200 Mixed / Chop'
+        : bearEmaPass
+          ? fullBearStack
+            ? 'EMA 20/50/200 Bearish Stack'
+            : 'EMA 20/50 Bearish Trend'
+          : 'EMA 20/50/200 Mixed / Chop',
+      shortReason: isBuyTarget
+        ? bullEmaPass
+          ? fullBullStack
+            ? 'EMA 20/50/200 Bullish Stack'
+            : 'EMA 20/50 Bullish Trend'
+          : 'EMA 20/50/200 Mixed'
+        : bearEmaPass
+          ? fullBearStack
+            ? 'EMA 20/50/200 Bearish Stack'
+            : 'EMA 20/50 Bearish Trend'
+          : 'EMA 20/50/200 Mixed',
+    },
+    {
+      id: 'ob_fvg',
+      label: 'OB / FVG Zone',
+      passed: isBuyTarget ? bullZonePass : bearZonePass,
+      detail: isBuyTarget
+        ? bullZonePass
+          ? bullZoneReason
+          : 'No Demand OB / FVG Tap'
+        : bearZonePass
+          ? bearZoneReason
+          : 'No Supply OB / FVG Tap',
+      shortReason: isBuyTarget
+        ? bullZonePass
+          ? bullZoneReason
+          : 'No Demand OB / FVG Zone'
+        : bearZonePass
+          ? bearZoneReason
+          : 'No Supply OB / FVG Zone',
+    },
+    {
+      id: 'rsi',
+      label: 'RSI (14)',
+      passed: isBuyTarget ? bullRsiPass : bearRsiPass,
+      detail: isBuyTarget
+        ? bullRsiPass
+          ? bullRsiReason
+          : rsi14 > 70
+            ? `RSI Overbought (${rsi14.toFixed(0)} > 70)`
+            : `RSI Weak (${rsi14.toFixed(0)})`
+        : bearRsiPass
+          ? bearRsiReason
+          : rsi14 < 30
+            ? `RSI Oversold (${rsi14.toFixed(0)} < 30)`
+            : `RSI Weak (${rsi14.toFixed(0)})`,
+      shortReason: isBuyTarget
+        ? bullRsiPass
+          ? bullRsiReason
+          : rsi14 > 70
+            ? `RSI Overbought (${rsi14.toFixed(0)})`
+            : `RSI Neutral (${rsi14.toFixed(0)})`
+        : bearRsiPass
+          ? bearRsiReason
+          : rsi14 < 30
+            ? `RSI Oversold (${rsi14.toFixed(0)})`
+            : `RSI Neutral (${rsi14.toFixed(0)})`,
+    },
+    {
+      id: 'volume_liquidity',
+      label: 'Volume & Sweep',
+      passed: isBuyTarget ? bullVolLiqPass : bearVolLiqPass,
+      detail: isBuyTarget
+        ? bullVolLiqPass
+          ? bullVolLiqReason
+          : 'No Bullish Sweep / Vol Spike'
+        : bearVolLiqPass
+          ? bearVolLiqReason
+          : 'No Bearish Sweep / Vol Spike',
+      shortReason: isBuyTarget
+        ? bullVolLiqPass
+          ? bullVolLiqReason
+          : 'No Vol Spike / Sweep'
+        : bearVolLiqPass
+          ? bearVolLiqReason
+          : 'No Vol Spike / Sweep',
+    },
+  ];
 
-  const reasonParts: string[] = [];
-  if (htfAligned) {
-    reasonParts.push(`${htfLabel} ${htfBias === 'BULLISH' ? 'Bullish' : 'Bearish'}`);
+  // Pick 4 concise "Why This Signal?" items (passed reasons first, then missed checks)
+  const orderedForWhy = [
+    ...rules.filter((r) => r.passed),
+    ...rules.filter((r) => !r.passed),
+  ].slice(0, 4);
+  const whySignals = orderedForWhy.map((r) => ({
+    id: r.id,
+    text: r.shortReason,
+    passed: r.passed,
+  }));
+
+  // =========================================================================
+  // DYNAMIC 1.5x ATR BEYOND SWING HIGH/LOW SL, 1:1.5 TP1, 1:3 TP2
+  // =========================================================================
+  let swingAnchor: number | null = null;
+  let entry: number | null = null;
+  let sl: number | null = null;
+  let tp1: number | null = null;
+  let tp2: number | null = null;
+
+  if (actionable) {
+    entry = Number(lastClose.toFixed(precision));
+    if (dominantSide === 'BUY') {
+      const swingLowsBelow = (structure?.swings ?? [])
+        .filter((s) => (s.label === 'HL' || s.label === 'LL') && s.price <= lastClose)
+        .map((s) => s.price);
+      const fallbackLow = Math.min(...candles.slice(-18).map((b) => b.low));
+      const nearestSwingLow =
+        swingLowsBelow.length > 0 ? swingLowsBelow[swingLowsBelow.length - 1] : fallbackLow;
+      const clampedSwing = Math.max(
+        lastClose - atr14 * 2.5,
+        Math.min(lastClose - atr14 * 0.15, nearestSwingLow)
+      );
+      swingAnchor = Number(clampedSwing.toFixed(precision));
+      const rawSl = clampedSwing - atr14 * 1.5;
+      sl = Number(Math.max(1e-4, rawSl).toFixed(precision));
+      const risk = Math.max(atr14 * 1.5, entry - sl);
+      tp1 = Number((entry + risk * 1.5).toFixed(precision));
+      tp2 = Number((entry + risk * 3.0).toFixed(precision));
+    } else {
+      const swingHighsAbove = (structure?.swings ?? [])
+        .filter((s) => (s.label === 'LH' || s.label === 'HH') && s.price >= lastClose)
+        .map((s) => s.price);
+      const fallbackHigh = Math.max(...candles.slice(-18).map((b) => b.high));
+      const nearestSwingHigh =
+        swingHighsAbove.length > 0 ? swingHighsAbove[swingHighsAbove.length - 1] : fallbackHigh;
+      const clampedSwing = Math.min(
+        lastClose + atr14 * 2.5,
+        Math.max(lastClose + atr14 * 0.15, nearestSwingHigh)
+      );
+      swingAnchor = Number(clampedSwing.toFixed(precision));
+      const rawSl = clampedSwing + atr14 * 1.5;
+      sl = Number(rawSl.toFixed(precision));
+      const risk = Math.max(atr14 * 1.5, sl - entry);
+      tp1 = Number(Math.max(1e-4, entry - risk * 1.5).toFixed(precision));
+      tp2 = Number(Math.max(1e-4, entry - risk * 3.0).toFixed(precision));
+    }
   }
-  if (keyLevelBonus) {
-    reasonParts.push(targetDir === 'BUY' ? 'at Support' : 'at Resistance');
-  } else if (smcStrongPass) {
-    reasonParts.push(
-      obBounce
-        ? `${targetDir === 'BUY' ? 'Bullish' : 'Bearish'} OB bounce`
-        : fvgBounce
-          ? `${targetDir === 'BUY' ? 'Bullish' : 'Bearish'} FVG tap`
-          : smcEvent
-    );
-  }
-  if (emaScore === 20) reasonParts.push('20/50 EMA trend');
-  if (candleScore === 20) reasonParts.push('strong body close');
-  if (rsiPassed) reasonParts.push(`RSI ${rsi14.toFixed(0)}`);
 
+  const passedReasons = rules.filter((r) => r.passed).map((r) => r.shortReason);
   const reason = actionable
-    ? reasonParts.join(' + ')
-    : isScalpTf && htfCounterTrend
-      ? `Blocked: ${timeframe} ${targetDir} fights ${htfLabel} ${htfBias} trend`
-      : emaCrossCount >= 2 || emaBias === 'NEUTRAL'
-        ? '20/50 EMA flat or crossing — choppy range detected'
-        : `Low confluence (${totalScore}%) — wait for cleaner confirmation`;
+    ? passedReasons.join(' + ')
+    : `Only ${matchedCount}/5 confluence factors aligned — wait for 3/5+ confirmation`;
 
-  // 2-Stage Candle-Close Confirmation at Support/Resistance or OB/FVG/Sweep
-  const stage1Passed =
-    nearSupport ||
-    nearResistance ||
-    obBounce ||
-    fvgBounce ||
-    Boolean(structure?.smc.latestLiquiditySweep);
-  const stage2Passed = stage1Passed && strongCandlePass && emaBias === targetDir;
+  const stage1Passed = isBuyTarget ? bullZonePass || bullSweep : bearZonePass || bearSweep;
+  const stage2Passed = actionable;
   const twoStage: TwoStageConfirmation = {
     stage1Passed,
     stage2Passed,
-    statusLabel: stage2Passed
-      ? '2-Stage Confirmed'
+    statusLabel: actionable
+      ? `${matchedCount}/5 Confluence Confirmed`
       : stage1Passed
-        ? 'Stage 1: Zone Tap (Wait Close)'
-        : 'Scanning S/R Zones',
-    detail: stage2Passed
-      ? `S/R & liquidity zone respected + ${targetDir} candle close confirmed`
-      : stage1Passed
-        ? 'Price inside key S/R or liquidity zone — awaiting strong directional candle close'
-        : 'Price mid-range between Support S1 and Resistance R1',
+        ? 'Stage 1: Zone Tap (Awaiting 3/5 Confluence)'
+        : 'Scanning 5 Institutional Factors',
+    detail: reason,
   };
 
   return {
@@ -1911,7 +2209,12 @@ export function computeAiScalpAnalysis(
     score: totalScore,
     grade,
     actionable,
-    direction: actionable ? targetDir : 'WAIT',
+    direction,
+    verdictLabel,
+    confluenceCount: matchedCount,
+    maxConfluence: 5,
+    atr14,
+    swingAnchor,
     entry,
     sl,
     tp1,
@@ -1919,60 +2222,13 @@ export function computeAiScalpAnalysis(
     rsi14,
     ema20,
     ema50,
+    ema200,
     htfBias,
     htfLabel,
     twoStage,
     reason,
-    rules: [
-      {
-        id: 'htf',
-        label: `HTF ${htfLabel}`,
-        passed: htfAligned,
-        detail: htfCounterTrend
-          ? `Counter (${htfBias === 'BULLISH' ? 'Bull' : 'Bear'})`
-          : htfBias === 'BULLISH'
-            ? keyLevelBonus && targetDir === 'BUY'
-              ? 'Bull + Support'
-              : 'Bullish Trend'
-            : htfBias === 'BEARISH'
-              ? keyLevelBonus && targetDir === 'SELL'
-                ? 'Bear + Resist'
-                : 'Bearish Trend'
-              : 'Ranging',
-      },
-      {
-        id: 'ema',
-        label: '20/50 EMA',
-        passed: emaScore === 20,
-        detail: emaBias === 'NEUTRAL' ? 'Flat/Chop' : `${emaBias === 'BUY' ? 'Bull' : 'Bear'} Stack`,
-      },
-      {
-        id: 'smc',
-        label: 'SMC Struct',
-        passed: smcStrongPass,
-        detail: obBounce
-          ? 'OB Bounce'
-          : fvgBounce
-            ? 'FVG Tap'
-            : keyLevelBonus
-              ? targetDir === 'BUY'
-                ? 'At Support'
-                : 'At Resist'
-              : smcEvent.replace(' (Bull)', '').replace(' (Bear)', ''),
-      },
-      {
-        id: 'rsi',
-        label: 'RSI (14)',
-        passed: rsiPassed,
-        detail: rsiDetail,
-      },
-      {
-        id: 'candle',
-        label: 'Candle Close',
-        passed: candleScore === 20,
-        detail: strongCandlePass ? `${Math.round(bodyRatio * 100)}% Body` : 'Weak / Wick',
-      },
-    ],
+    whySignals,
+    rules,
   };
 }
 
@@ -2180,7 +2436,7 @@ export function calcRiskBasedLotSize(params: {
       : Math.max(1e-4, params.entryPrice * (params.fallbackSlPct ?? 0.0025));
   const dollarPerLot = Math.max(1e-4, slDist * params.contractSize);
   const rawLots = riskUsd / dollarPerLot;
-  const clampedLots = Math.max(0.01, Math.min(10, Number(rawLots.toFixed(2))));
+  const clampedLots = Math.max(0.01, Number(rawLots.toFixed(2)));
   return {
     lots: Number.isFinite(clampedLots) ? clampedLots : 0.01,
     riskUsd,
@@ -2250,6 +2506,818 @@ export function analyzeDemoTradeHistory(
     tips: [tip1, tip2],
   };
 }
+
+export interface SupertrendPoint {
+  time: UTCTimestamp;
+  value: number;
+  trend: 1 | -1;
+  signal?: 'BUY' | 'SELL';
+}
+
+export function calcSupertrendSeries(
+  candles: TerminalCandle[],
+  period = 10,
+  multiplier = 3
+): SupertrendPoint[] {
+  const n = candles.length;
+  if (n < period + 2) return [];
+
+  const tr: number[] = new Array(n).fill(0);
+  tr[0] = Math.max(0, candles[0].high - candles[0].low);
+  for (let i = 1; i < n; i += 1) {
+    const h = candles[i].high;
+    const l = candles[i].low;
+    const pc = candles[i - 1].close;
+    tr[i] = Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
+  }
+
+  // Wilder ATR
+  const atr: number[] = new Array(n).fill(0);
+  let initSum = 0;
+  for (let i = 0; i < period; i += 1) initSum += tr[i];
+  atr[period - 1] = initSum / period;
+  for (let i = period; i < n; i += 1) {
+    atr[i] = (atr[i - 1] * (period - 1) + tr[i]) / period;
+  }
+
+  const out: SupertrendPoint[] = [];
+  let finalUpper = 0;
+  let finalLower = 0;
+  let trend: 1 | -1 = 1;
+
+  for (let i = period - 1; i < n; i += 1) {
+    const c = candles[i];
+    const hl2 = (c.high + c.low) * 0.5;
+    const basicUpper = hl2 + multiplier * atr[i];
+    const basicLower = hl2 - multiplier * atr[i];
+
+    if (i === period - 1) {
+      finalUpper = basicUpper;
+      finalLower = basicLower;
+      trend = c.close >= hl2 ? 1 : -1;
+      out.push({
+        time: c.time,
+        value: trend === 1 ? finalLower : finalUpper,
+        trend,
+      });
+      continue;
+    }
+
+    const prevClose = candles[i - 1].close;
+    finalUpper = basicUpper < finalUpper || prevClose > finalUpper ? basicUpper : finalUpper;
+    finalLower = basicLower > finalLower || prevClose < finalLower ? basicLower : finalLower;
+
+    const prevTrend = trend;
+    if (prevTrend === 1) {
+      trend = c.close < finalLower ? -1 : 1;
+    } else {
+      trend = c.close > finalUpper ? 1 : -1;
+    }
+
+    const signal: 'BUY' | 'SELL' | undefined =
+      trend !== prevTrend ? (trend === 1 ? 'BUY' : 'SELL') : undefined;
+
+    out.push({
+      time: c.time,
+      value: trend === 1 ? finalLower : finalUpper,
+      trend,
+      signal,
+    });
+  }
+
+  return out;
+}
+
+export interface IchimokuPoint {
+  time: UTCTimestamp;
+  tenkan: number | null;
+  kijun: number | null;
+  spanA: number | null;
+  spanB: number | null;
+  chikou: number | null;
+}
+
+export function calcIchimokuSeries(
+  candles: TerminalCandle[],
+  tenkanPeriod = 9,
+  kijunPeriod = 26,
+  spanBPeriod = 52
+): IchimokuPoint[] {
+  const n = candles.length;
+  if (n < 10) return [];
+
+  const donchianMid = (endIdx: number, len: number): number | null => {
+    if (endIdx < len - 1) return null;
+    let hi = -Infinity;
+    let lo = Infinity;
+    for (let k = endIdx - len + 1; k <= endIdx; k += 1) {
+      if (candles[k].high > hi) hi = candles[k].high;
+      if (candles[k].low < lo) lo = candles[k].low;
+    }
+    return Number.isFinite(hi) && Number.isFinite(lo) ? (hi + lo) * 0.5 : null;
+  };
+
+  const rawTenkan: Array<number | null> = new Array(n).fill(null);
+  const rawKijun: Array<number | null> = new Array(n).fill(null);
+  const rawSpanB: Array<number | null> = new Array(n).fill(null);
+
+  for (let i = 0; i < n; i += 1) {
+    rawTenkan[i] = donchianMid(i, tenkanPeriod);
+    rawKijun[i] = donchianMid(i, kijunPeriod);
+    rawSpanB[i] = donchianMid(i, spanBPeriod);
+  }
+
+  // Standard +26 bar displacement for Senkou Span A & B and -26 for Chikou
+  const displacement = kijunPeriod;
+  const out: IchimokuPoint[] = [];
+
+  for (let i = 0; i < n; i += 1) {
+    const srcIdx = i - displacement;
+    const srcT = srcIdx >= 0 ? rawTenkan[srcIdx] : null;
+    const srcK = srcIdx >= 0 ? rawKijun[srcIdx] : null;
+    const spanA = srcT !== null && srcK !== null ? (srcT + srcK) * 0.5 : null;
+    const spanB = srcIdx >= 0 ? rawSpanB[srcIdx] : null;
+    const chikou = i + displacement < n ? candles[i + displacement].close : null;
+
+    out.push({
+      time: candles[i].time,
+      tenkan: rawTenkan[i],
+      kijun: rawKijun[i],
+      spanA,
+      spanB,
+      chikou,
+    });
+  }
+
+  return out;
+}
+
+export function calcBollingerSqueezeTimes(
+  candles: TerminalCandle[],
+  period = 20,
+  bbMult = 2,
+  kcMult = 1.5
+): Map<number, boolean> {
+  const squeezeMap = new Map<number, boolean>();
+  const n = candles.length;
+  if (n < period) return squeezeMap;
+
+  const tr: number[] = new Array(n).fill(0);
+  tr[0] = Math.max(0, candles[0].high - candles[0].low);
+  for (let i = 1; i < n; i += 1) {
+    tr[i] = Math.max(
+      candles[i].high - candles[i].low,
+      Math.abs(candles[i].high - candles[i - 1].close),
+      Math.abs(candles[i].low - candles[i - 1].close)
+    );
+  }
+
+  let sumClose = 0;
+  let sumCloseSq = 0;
+  let sumTr = 0;
+  for (let i = 0; i < n; i += 1) {
+    const c = candles[i].close;
+    sumClose += c;
+    sumCloseSq += c * c;
+    sumTr += tr[i];
+    if (i >= period) {
+      const dropC = candles[i - period].close;
+      sumClose -= dropC;
+      sumCloseSq -= dropC * dropC;
+      sumTr -= tr[i - period];
+    }
+    if (i >= period - 1) {
+      const mean = sumClose / period;
+      const variance = Math.max(0, sumCloseSq / period - mean * mean);
+      const std = Math.sqrt(variance);
+      const atr = sumTr / period;
+      const bbHalf = bbMult * std;
+      const kcHalf = kcMult * atr;
+      // Bollinger Squeeze: BB bands compressed inside Keltner Channels
+      squeezeMap.set(Number(candles[i].time), bbHalf > 0 && bbHalf <= kcHalf);
+    }
+  }
+  return squeezeMap;
+}
+
+export interface VwapBandPoint {
+  time: UTCTimestamp;
+  vwap: number;
+  sd1Upper: number;
+  sd1Lower: number;
+  sd2Upper: number;
+  sd2Lower: number;
+}
+
+export function calcVwapBandsSeries(candles: TerminalCandle[]): VwapBandPoint[] {
+  const n = candles.length;
+  if (n < 2) return [];
+
+  const out: VwapBandPoint[] = [];
+  let currentDay = '';
+  let cumPV = 0;
+  let cumV = 0;
+  let cumPV2 = 0;
+
+  // Detect if candles span <= 1 bar per day (daily/weekly); if so use rolling 30-bar anchor
+  const avgStep = n >= 3 ? (Number(candles[n - 1].time) - Number(candles[0].time)) / (n - 1) : 900;
+  const useSessionReset = avgStep < 43_200;
+
+  for (let i = 0; i < n; i += 1) {
+    const c = candles[i];
+    const tp = (c.high + c.low + c.close) / 3;
+    const vol = Math.max(1, c.volume && Number.isFinite(c.volume) && c.volume > 0 ? c.volume : Math.abs(c.high - c.low) * 100 + 1);
+    const dayKey = new Date(Number(c.time) * 1000).toISOString().slice(0, 10);
+
+    if (useSessionReset && dayKey !== currentDay) {
+      currentDay = dayKey;
+      cumPV = 0;
+      cumV = 0;
+      cumPV2 = 0;
+    }
+
+    cumPV += tp * vol;
+    cumV += vol;
+    cumPV2 += tp * tp * vol;
+
+    const vwap = cumPV / Math.max(1e-9, cumV);
+    const variance = Math.max(0, cumPV2 / Math.max(1e-9, cumV) - vwap * vwap);
+    const sd = Math.sqrt(variance);
+
+    out.push({
+      time: c.time,
+      vwap,
+      sd1Upper: vwap + sd,
+      sd1Lower: vwap - sd,
+      sd2Upper: vwap + sd * 2,
+      sd2Lower: vwap - sd * 2,
+    });
+  }
+
+  return out;
+}
+
+export interface MacdDataPoint {
+  time: UTCTimestamp;
+  macd: number;
+  signal: number;
+  histogram: number;
+}
+
+export function calcMacdSeries(
+  candles: TerminalCandle[],
+  fastPeriod = 12,
+  slowPeriod = 26,
+  signalPeriod = 9
+): MacdDataPoint[] {
+  if (candles.length < slowPeriod + 2) return [];
+  const emaFast = calcEmaSeries(candles, fastPeriod);
+  const emaSlow = calcEmaSeries(candles, slowPeriod);
+  const fastMap = new Map<number, number>(emaFast.map((p) => [Number(p.time), p.value]));
+
+  const macdLine: Array<{ time: UTCTimestamp; value: number }> = [];
+  for (const sPt of emaSlow) {
+    const fVal = fastMap.get(Number(sPt.time));
+    if (fVal !== undefined) {
+      macdLine.push({ time: sPt.time, value: fVal - sPt.value });
+    }
+  }
+  if (macdLine.length < signalPeriod) return [];
+
+  const kSig = 2 / (signalPeriod + 1);
+  let sigSum = 0;
+  for (let i = 0; i < signalPeriod; i += 1) sigSum += macdLine[i].value;
+  let sig = sigSum / signalPeriod;
+
+  const out: MacdDataPoint[] = [
+    {
+      time: macdLine[signalPeriod - 1].time,
+      macd: macdLine[signalPeriod - 1].value,
+      signal: sig,
+      histogram: macdLine[signalPeriod - 1].value - sig,
+    },
+  ];
+
+  for (let i = signalPeriod; i < macdLine.length; i += 1) {
+    const m = macdLine[i].value;
+    sig = m * kSig + sig * (1 - kSig);
+    out.push({
+      time: macdLine[i].time,
+      macd: m,
+      signal: sig,
+      histogram: m - sig,
+    });
+  }
+  return out;
+}
+
+export interface StochRsiPoint {
+  time: UTCTimestamp;
+  k: number;
+  d: number;
+}
+
+export function calcStochRsiSeries(
+  candles: TerminalCandle[],
+  rsiPeriod = 14,
+  stochPeriod = 14,
+  kSmooth = 3,
+  dSmooth = 3
+): StochRsiPoint[] {
+  const rsi = calcRsiSeries(candles, rsiPeriod);
+  if (rsi.length < stochPeriod + kSmooth + dSmooth) return [];
+
+  const rawK: Array<{ time: UTCTimestamp; val: number }> = [];
+  for (let i = stochPeriod - 1; i < rsi.length; i += 1) {
+    let minR = Infinity;
+    let maxR = -Infinity;
+    for (let j = i - stochPeriod + 1; j <= i; j += 1) {
+      if (rsi[j].value < minR) minR = rsi[j].value;
+      if (rsi[j].value > maxR) maxR = rsi[j].value;
+    }
+    const span = maxR - minR;
+    const pctK = span > 1e-6 ? ((rsi[i].value - minR) / span) * 100 : 50;
+    rawK.push({ time: rsi[i].time, val: Math.max(0, Math.min(100, pctK)) });
+  }
+
+  const smoothK: Array<{ time: UTCTimestamp; val: number }> = [];
+  for (let i = kSmooth - 1; i < rawK.length; i += 1) {
+    let sum = 0;
+    for (let j = i - kSmooth + 1; j <= i; j += 1) sum += rawK[j].val;
+    smoothK.push({ time: rawK[i].time, val: sum / kSmooth });
+  }
+
+  const out: StochRsiPoint[] = [];
+  for (let i = dSmooth - 1; i < smoothK.length; i += 1) {
+    let sum = 0;
+    for (let j = i - dSmooth + 1; j <= i; j += 1) sum += smoothK[j].val;
+    out.push({
+      time: smoothK[i].time,
+      k: smoothK[i].val,
+      d: sum / dSmooth,
+    });
+  }
+  return out;
+}
+
+// ============================================================================
+// 1. LuxAlgo-Style Smart Signal & Dynamic Volatility Cloud Engine
+// ============================================================================
+
+export interface LuxAlgoCloudPoint {
+  time: UTCTimestamp;
+  fast: number;
+  slow: number;
+  upper: number;
+  lower: number;
+  trend: 1 | -1;
+}
+
+export interface LuxAlgoSignalMarker {
+  time: UTCTimestamp;
+  price: number;
+  side: 'BUY' | 'SELL';
+  confidence: number;
+}
+
+export interface LuxAlgoTradeLevels {
+  side: 'BUY' | 'SELL';
+  signalTime: UTCTimestamp;
+  entry: number;
+  sl: number;
+  tp1: number;
+  tp2: number;
+}
+
+export interface LuxAlgoEngineOutput {
+  cloud: LuxAlgoCloudPoint[];
+  signals: LuxAlgoSignalMarker[];
+  activeLevels: LuxAlgoTradeLevels | null;
+}
+
+export function calcLuxAlgoEngine(
+  candles: TerminalCandle[],
+  precision = 2
+): LuxAlgoEngineOutput {
+  const n = candles.length;
+  if (n < 28) {
+    return { cloud: [], signals: [], activeLevels: null };
+  }
+
+  const tr: number[] = new Array(n).fill(0);
+  tr[0] = Math.max(0, candles[0].high - candles[0].low);
+  for (let i = 1; i < n; i += 1) {
+    const h = candles[i].high;
+    const l = candles[i].low;
+    const pc = candles[i - 1].close;
+    tr[i] = Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
+  }
+
+  const atrLen = 14;
+  const atr: number[] = new Array(n).fill(0);
+  let trSum = 0;
+  for (let i = 0; i < atrLen; i += 1) trSum += tr[i];
+  atr[atrLen - 1] = trSum / atrLen;
+  for (let i = 0; i < atrLen - 1; i += 1) atr[i] = atr[atrLen - 1];
+  for (let i = atrLen; i < n; i += 1) {
+    atr[i] = (atr[i - 1] * (atrLen - 1) + tr[i]) / atrLen;
+  }
+
+  const kFast = 2 / (10 + 1);
+  const kSlow = 2 / (26 + 1);
+  const emaFast: number[] = new Array(n).fill(candles[0].close);
+  const emaSlow: number[] = new Array(n).fill(candles[0].close);
+  for (let i = 1; i < n; i += 1) {
+    const c = candles[i].close;
+    emaFast[i] = c * kFast + emaFast[i - 1] * (1 - kFast);
+    emaSlow[i] = c * kSlow + emaSlow[i - 1] * (1 - kSlow);
+  }
+
+  // Momentum filter (EMA-smoothed ROC + WaveTrend direction)
+  const cipher = calcMarketCipherEngine(candles);
+  const wtMap = new Map<number, { wt1: number; wt2: number }>();
+  for (const pt of cipher.points) {
+    wtMap.set(Number(pt.time), { wt1: pt.wt1, wt2: pt.wt2 });
+  }
+
+  const rsiList = calcRsiSeries(candles, 14);
+  const rsiMap = new Map<number, number>(rsiList.map((r) => [Number(r.time), r.value]));
+
+  const vols = candles.map((c) =>
+    typeof c.volume === 'number' && Number.isFinite(c.volume) && c.volume > 0 ? c.volume : 0
+  );
+  const hasRealVolume = vols.some((v) => v > 0);
+
+  const cloud: LuxAlgoCloudPoint[] = [];
+  const signals: LuxAlgoSignalMarker[] = [];
+  let trend: 1 | -1 = candles[14].close >= emaSlow[14] ? 1 : -1;
+  let lastSignalIdx = -99;
+
+  for (let i = 14; i < n; i += 1) {
+    const c = candles[i];
+    const fast = emaFast[i];
+    const slow = emaSlow[i];
+    const curAtr = Math.max(atr[i], c.close * 0.0004);
+    const bandHalf = curAtr * 0.52;
+    const upper = Math.max(fast, slow) + bandHalf;
+    const lower = Math.min(fast, slow) - bandHalf;
+    const mid = (fast + slow) * 0.5;
+
+    const prevTrend = trend;
+    const hyster = curAtr * 0.22;
+    if (prevTrend === 1) {
+      if (c.close < slow - hyster && fast <= slow) {
+        trend = -1;
+      }
+    } else if (c.close > slow + hyster && fast >= slow) {
+      trend = 1;
+    }
+
+    cloud.push({
+      time: c.time,
+      fast,
+      slow,
+      upper,
+      lower,
+      trend,
+    });
+
+    if (i < 26 || i - lastSignalIdx < 6) continue;
+
+    // 3-Pillar Institutional Confirmation: Trend Flip + Momentum + Volume/Expansion
+    const wt = wtMap.get(Number(c.time));
+    const rsi = rsiMap.get(Number(c.time)) ?? 50;
+    const range = Math.max(1e-9, c.high - c.low);
+    const body = Math.abs(c.close - c.open);
+    const bodyRatio = body / range;
+
+    let volOk = true;
+    if (hasRealVolume && i >= 20) {
+      let vSum = 0;
+      for (let j = i - 20; j < i; j += 1) vSum += vols[j];
+      const avgV = vSum / 20;
+      volOk = avgV <= 0 || vols[i] >= avgV * 0.92;
+    } else {
+      volOk = range >= curAtr * 0.58;
+    }
+
+    const bullCross =
+      (prevTrend === -1 && trend === 1) ||
+      (trend === 1 && candles[i - 1].close <= mid && c.close > mid && fast > emaFast[i - 1]);
+    const bearCross =
+      (prevTrend === 1 && trend === -1) ||
+      (trend === -1 && candles[i - 1].close >= mid && c.close < mid && fast < emaFast[i - 1]);
+
+    const bullMomentum = (wt ? wt.wt1 >= wt.wt2 - 1.5 : true) && rsi >= 47;
+    const bearMomentum = (wt ? wt.wt1 <= wt.wt2 + 1.5 : true) && rsi <= 53;
+
+    if (bullCross && bullMomentum && volOk && c.close > c.open && bodyRatio >= 0.28) {
+      lastSignalIdx = i;
+      const conf = Math.min(96, Math.round(74 + Math.min(14, (rsi - 47) * 0.8) + bodyRatio * 8));
+      signals.push({
+        time: c.time,
+        price: c.low,
+        side: 'BUY',
+        confidence: conf,
+      });
+    } else if (bearCross && bearMomentum && volOk && c.close < c.open && bodyRatio >= 0.28) {
+      lastSignalIdx = i;
+      const conf = Math.min(96, Math.round(74 + Math.min(14, (53 - rsi) * 0.8) + bodyRatio * 8));
+      signals.push({
+        time: c.time,
+        price: c.high,
+        side: 'SELL',
+        confidence: conf,
+      });
+    }
+  }
+
+  let activeLevels: LuxAlgoTradeLevels | null = null;
+  const lastSig = signals[signals.length - 1];
+  if (lastSig) {
+    const sigIdx = candles.findIndex((c) => c.time === lastSig.time);
+    const curCandle = candles[n - 1];
+    const sigCandle = sigIdx >= 0 ? candles[sigIdx] : curCandle;
+    const refAtr = Math.max(atr[sigIdx >= 0 ? sigIdx : n - 1], curCandle.close * 0.0008);
+    const entry = Number(sigCandle.close.toFixed(precision));
+    const cloudAtSig = cloud.find((cl) => cl.time === lastSig.time);
+
+    if (lastSig.side === 'BUY') {
+      const rawSl = Math.min(sigCandle.low - refAtr * 0.35, cloudAtSig?.lower ?? entry - refAtr * 1.4);
+      const minRisk = Math.max(refAtr * 1.0, entry * 0.0012);
+      const risk = Math.max(minRisk, Math.min(refAtr * 2.6, entry - rawSl));
+      activeLevels = {
+        side: 'BUY',
+        signalTime: lastSig.time,
+        entry,
+        sl: Number((entry - risk).toFixed(precision)),
+        tp1: Number((entry + risk * 1.5).toFixed(precision)),
+        tp2: Number((entry + risk * 2.8).toFixed(precision)),
+      };
+    } else {
+      const rawSl = Math.max(sigCandle.high + refAtr * 0.35, cloudAtSig?.upper ?? entry + refAtr * 1.4);
+      const minRisk = Math.max(refAtr * 1.0, entry * 0.0012);
+      const risk = Math.max(minRisk, Math.min(refAtr * 2.6, rawSl - entry));
+      activeLevels = {
+        side: 'SELL',
+        signalTime: lastSig.time,
+        entry,
+        sl: Number((entry + risk).toFixed(precision)),
+        tp1: Number((entry - risk * 1.5).toFixed(precision)),
+        tp2: Number((entry - risk * 2.8).toFixed(precision)),
+      };
+    }
+  }
+
+  return { cloud, signals, activeLevels };
+}
+
+// ============================================================================
+// 2. Market Cipher-Style Money Flow & WaveTrend Momentum Engine
+// ============================================================================
+
+export interface MarketCipherPoint {
+  time: UTCTimestamp;
+  wt1: number;
+  wt2: number;
+  moneyFlow: number;
+  dot: 'GREEN' | 'RED' | null;
+}
+
+export interface MarketCipherOutput {
+  points: MarketCipherPoint[];
+  latestWt1: number;
+  latestWt2: number;
+  latestMoneyFlow: number;
+}
+
+export function calcMarketCipherEngine(
+  candles: TerminalCandle[],
+  n1 = 9,
+  n2 = 12
+): MarketCipherOutput {
+  const n = candles.length;
+  if (n < 12) {
+    return { points: [], latestWt1: 0, latestWt2: 0, latestMoneyFlow: 0 };
+  }
+
+  const hlc3: number[] = candles.map((c) => (c.high + c.low + c.close) / 3);
+  const k1 = 2 / (n1 + 1);
+  const k2 = 2 / (n2 + 1);
+  const kMf = 2 / (22 + 1);
+
+  const esa: number[] = new Array(n).fill(hlc3[0]);
+  for (let i = 1; i < n; i += 1) {
+    esa[i] = hlc3[i] * k1 + esa[i - 1] * (1 - k1);
+  }
+
+  const absDiff: number[] = hlc3.map((v, i) => Math.abs(v - esa[i]));
+  const de: number[] = new Array(n).fill(absDiff[0]);
+  for (let i = 1; i < n; i += 1) {
+    de[i] = absDiff[i] * k1 + de[i - 1] * (1 - k1);
+  }
+
+  const ci: number[] = hlc3.map((v, i) => {
+    const denom = 0.015 * de[i];
+    if (denom <= 1e-9) return 0;
+    return Math.max(-110, Math.min(110, (v - esa[i]) / denom));
+  });
+
+  const wt1Arr: number[] = new Array(n).fill(ci[0]);
+  const mfArr: number[] = new Array(n).fill(0);
+  for (let i = 1; i < n; i += 1) {
+    wt1Arr[i] = ci[i] * k2 + wt1Arr[i - 1] * (1 - k2);
+    const c = candles[i];
+    const span = Math.max(1e-9, c.high - c.low);
+    const rawMf = ((c.close - c.open) / span) * 115;
+    mfArr[i] = Math.max(-65, Math.min(65, rawMf * kMf + mfArr[i - 1] * (1 - kMf)));
+  }
+
+  const points: MarketCipherPoint[] = [];
+  for (let i = 3; i < n; i += 1) {
+    const wt2 = (wt1Arr[i] + wt1Arr[i - 1] + wt1Arr[i - 2]) / 3;
+    const prevWt2 = (wt1Arr[i - 1] + wt1Arr[i - 2] + wt1Arr[i - 3]) / 3;
+    const wt1 = wt1Arr[i];
+    const prevWt1 = wt1Arr[i - 1];
+
+    const crossUp = prevWt1 <= prevWt2 && wt1 > wt2;
+    const crossDown = prevWt1 >= prevWt2 && wt1 < wt2;
+
+    let dot: 'GREEN' | 'RED' | null = null;
+    if (crossUp && wt2 <= -26) {
+      dot = 'GREEN';
+    } else if (crossDown && wt2 >= 26) {
+      dot = 'RED';
+    }
+
+    points.push({
+      time: candles[i].time,
+      wt1: Number(wt1.toFixed(2)),
+      wt2: Number(wt2.toFixed(2)),
+      moneyFlow: Number(mfArr[i].toFixed(2)),
+      dot,
+    });
+  }
+
+  const lastPt = points[points.length - 1];
+  return {
+    points,
+    latestWt1: lastPt?.wt1 ?? 0,
+    latestWt2: lastPt?.wt2 ?? 0,
+    latestMoneyFlow: lastPt?.moneyFlow ?? 0,
+  };
+}
+
+// ============================================================================
+// 3. Cumulative Volume Delta (CVD) & Institutional Footprint Imbalance Engine
+// ============================================================================
+
+export interface LiveTickDeltaEntry {
+  buyVol: number;
+  sellVol: number;
+  trades: number;
+}
+
+export interface CvdFootprintBarPoint {
+  time: UTCTimestamp;
+  buyVol: number;
+  sellVol: number;
+  delta: number;
+  cvd: number;
+  imbalance: 'BUY' | 'SELL' | null;
+  imbalancePct: number;
+}
+
+export interface CvdFootprintSummary {
+  points: CvdFootprintBarPoint[];
+  imbalanceByTime: Map<number, 'BUY' | 'SELL'>;
+  netCvd: number;
+  latestDelta: number;
+  buyPressurePct: number;
+  sellPressurePct: number;
+  statusLabel: string;
+  liveTickCount: number;
+}
+
+export function calcCvdFootprintEngine(
+  candles: TerminalCandle[],
+  liveDeltaMap?: Map<number, LiveTickDeltaEntry>
+): CvdFootprintSummary {
+  const n = candles.length;
+  const imbalanceByTime = new Map<number, 'BUY' | 'SELL'>();
+  if (n === 0) {
+    return {
+      points: [],
+      imbalanceByTime,
+      netCvd: 0,
+      latestDelta: 0,
+      buyPressurePct: 50,
+      sellPressurePct: 50,
+      statusLabel: 'Balanced Flow',
+      liveTickCount: 0,
+    };
+  }
+
+  const vols = candles.map((c) => {
+    const live = liveDeltaMap?.get(Number(c.time));
+    const baseVol =
+      typeof c.volume === 'number' && Number.isFinite(c.volume) && c.volume > 0
+        ? c.volume
+        : Math.max(1, (c.high - c.low) * 100);
+    return live ? Math.max(baseVol, live.buyVol + live.sellVol) : baseVol;
+  });
+
+  const avgVol = vols.slice(-40).reduce((s, v) => s + v, 0) / Math.max(1, Math.min(40, vols.length));
+
+  const points: CvdFootprintBarPoint[] = [];
+  let runningCvd = 0;
+  let totalTickCount = 0;
+
+  for (let i = 0; i < n; i += 1) {
+    const c = candles[i];
+    const tKey = Number(c.time);
+    const live = liveDeltaMap?.get(tKey);
+
+    let buyVol: number;
+    let sellVol: number;
+
+    if (live && live.buyVol + live.sellVol > 0) {
+      totalTickCount += live.trades;
+      const liveSum = live.buyVol + live.sellVol;
+      // Blend live WebSocket tick delta cleanly with bar volume scale
+      const barBase =
+        typeof c.volume === 'number' && Number.isFinite(c.volume) && c.volume > liveSum
+          ? c.volume - liveSum
+          : 0;
+      const span = Math.max(1e-9, c.high - c.low);
+      const barBuyBias = Math.max(0.1, Math.min(0.9, (c.close - c.low) / span));
+      buyVol = live.buyVol + barBase * barBuyBias;
+      sellVol = live.sellVol + barBase * (1 - barBuyBias);
+    } else {
+      const span = Math.max(1e-9, c.high - c.low);
+      const closePos = (c.close - c.low) / span; // 0..1
+      const bodyBias = (c.close - c.open) / span; // -1..1
+      const buyRatio = Math.max(0.08, Math.min(0.92, closePos * 0.65 + (bodyBias * 0.5 + 0.5) * 0.35));
+      const v = vols[i];
+      buyVol = v * buyRatio;
+      sellVol = v * (1 - buyRatio);
+    }
+
+    const total = Math.max(1e-9, buyVol + sellVol);
+    const delta = buyVol - sellVol;
+    runningCvd += delta;
+    const imbalancePct = Math.abs(delta) / total;
+
+    let imbalance: 'BUY' | 'SELL' | null = null;
+    if (imbalancePct >= 0.36 && total >= avgVol * 1.15) {
+      imbalance = delta >= 0 ? 'BUY' : 'SELL';
+      imbalanceByTime.set(tKey, imbalance);
+    }
+
+    points.push({
+      time: c.time,
+      buyVol,
+      sellVol,
+      delta,
+      cvd: runningCvd,
+      imbalance,
+      imbalancePct: Number((imbalancePct * 100).toFixed(1)),
+    });
+  }
+
+  // Recent 12-bar institutional aggression balance
+  const recent = points.slice(-12);
+  const sumBuy = recent.reduce((s, p) => s + p.buyVol, 0);
+  const sumSell = recent.reduce((s, p) => s + p.sellVol, 0);
+  const sumAll = Math.max(1e-9, sumBuy + sumSell);
+  const buyPressurePct = Math.round((sumBuy / sumAll) * 100);
+  const sellPressurePct = 100 - buyPressurePct;
+  const lastPt = points[points.length - 1];
+
+  const statusLabel =
+    lastPt?.imbalance === 'BUY'
+      ? 'Buy Imbalance'
+      : lastPt?.imbalance === 'SELL'
+        ? 'Sell Imbalance'
+        : buyPressurePct >= 58
+          ? 'Buy Absorption'
+          : sellPressurePct >= 58
+            ? 'Sell Pressure'
+            : 'Balanced Flow';
+
+  return {
+    points,
+    imbalanceByTime,
+    netCvd: runningCvd,
+    latestDelta: lastPt?.delta ?? 0,
+    buyPressurePct,
+    sellPressurePct,
+    statusLabel,
+    liveTickCount: totalTickCount,
+  };
+}
+
+
 
 
 

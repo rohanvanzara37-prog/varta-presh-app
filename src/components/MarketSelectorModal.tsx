@@ -1,5 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Search, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Search, Star, X } from 'lucide-react';
+import type { MarketAsset } from '../types/news';
+import { apiUrl } from '../utils/apiConfig';
+import { DEMO_SYMBOL_SPECS } from '../utils/demoAccount';
 import type { SmcSymbol } from './ProSmcTerminal';
 
 export type MarketCategoryRaw =
@@ -17,18 +20,84 @@ export interface MarketSelectorAsset {
   category: MarketCategoryRaw;
 }
 
-type FilterTab = 'All' | 'Metals' | 'Forex' | 'Indices' | 'Stocks' | 'Crypto';
+type FilterTab = 'Favorites' | 'All' | 'Metals' | 'Forex' | 'Indices' | 'Stocks' | 'Crypto';
 
-const FILTER_TABS: FilterTab[] = ['All', 'Metals', 'Forex', 'Indices', 'Stocks', 'Crypto'];
+const FILTER_TABS: FilterTab[] = ['Favorites', 'All', 'Metals', 'Forex', 'Indices', 'Stocks', 'Crypto'];
+const FAVORITES_STORAGE_KEY = 'tredaura_favorite_markets_v1';
+const DEFAULT_FAVORITES: SmcSymbol[] = ['XAUUSD', 'BTCUSDT', 'EURUSD'];
 
-function matchesTab(category: MarketCategoryRaw, tab: FilterTab): boolean {
+function loadFavoriteSymbols(): SmcSymbol[] {
+  try {
+    const raw = localStorage.getItem(FAVORITES_STORAGE_KEY);
+    if (!raw) return DEFAULT_FAVORITES;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((s): s is SmcSymbol => typeof s === 'string' && s in DEMO_SYMBOL_SPECS);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_FAVORITES;
+}
+
+function saveFavoriteSymbols(list: SmcSymbol[]) {
+  try {
+    localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function matchesTab(
+  asset: MarketSelectorAsset,
+  tab: FilterTab,
+  favoritesSet: Set<SmcSymbol>
+): boolean {
+  if (tab === 'Favorites') return favoritesSet.has(asset.value);
   if (tab === 'All') return true;
-  if (tab === 'Metals') return category === 'Metals & Oil';
-  if (tab === 'Forex') return category === 'Forex';
-  if (tab === 'Indices') return category === 'Indices';
-  if (tab === 'Stocks') return category === 'US Stocks' || category === 'Indian Stocks';
-  if (tab === 'Crypto') return category === 'Crypto';
+  if (tab === 'Metals') return asset.category === 'Metals & Oil';
+  if (tab === 'Forex') return asset.category === 'Forex';
+  if (tab === 'Indices') return asset.category === 'Indices';
+  if (tab === 'Stocks') return asset.category === 'US Stocks' || asset.category === 'Indian Stocks';
+  if (tab === 'Crypto') return asset.category === 'Crypto';
   return true;
+}
+
+function isAssetMarketOpen(asset: MarketSelectorAsset, nowMs = Date.now()): boolean {
+  if (asset.category === 'Crypto') return true;
+  const d = new Date(nowMs);
+  const day = d.getUTCDay(); // 0=Sun .. 6=Sat
+  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+
+  if (asset.category === 'Indian Stocks' || asset.value === 'NIFTY50' || asset.value === 'BANKNIFTY') {
+    if (day === 0 || day === 6) return false;
+    // NSE 09:15 - 15:30 IST === 03:45 - 10:00 UTC
+    return mins >= 225 && mins <= 600;
+  }
+
+  if (asset.category === 'US Stocks') {
+    if (day === 0 || day === 6) return false;
+    // NYSE regular session 13:30 - 20:00 UTC
+    return mins >= 810 && mins <= 1200;
+  }
+
+  // Forex, Metals & Oil, US Indices (24/5: Sun 22:00 UTC -> Fri 22:00 UTC)
+  if (day === 6) return false;
+  if (day === 0) return mins >= 22 * 60;
+  if (day === 5) return mins < 22 * 60;
+  return true;
+}
+
+function formatMarketPrice(price: number, symbol: SmcSymbol): string {
+  const prec = DEMO_SYMBOL_SPECS[symbol]?.precision ?? 2;
+  if (prec >= 4) return price.toFixed(4);
+  if (price >= 1000) {
+    return price.toLocaleString('en-US', {
+      minimumFractionDigits: prec,
+      maximumFractionDigits: prec,
+    });
+  }
+  return price.toFixed(prec);
 }
 
 function getAssetBadgeStyle(asset: MarketSelectorAsset): {
@@ -71,7 +140,6 @@ function getAssetBadgeStyle(asset: MarketSelectorAsset): {
     const code = sym === 'HDFCBANK' ? 'HDFC' : sym === 'TATAMOTORS' ? 'TATA' : sym.slice(0, 4);
     return { code, bg: 'bg-indigo-50', text: 'text-indigo-700', border: 'border-indigo-200' };
   }
-  // Crypto
   if (sym === 'BTCUSDT') {
     return { code: '₿', bg: 'bg-orange-50', text: 'text-orange-600', border: 'border-orange-200' };
   }
@@ -94,10 +162,17 @@ function getDisplaySubtitle(asset: MarketSelectorAsset): string {
   return asset.category;
 }
 
+interface LiveQuoteEntry {
+  price: number;
+  changePct24h: number | null;
+}
+
 interface MarketSelectorModalProps {
   open: boolean;
   selectedSymbol: SmcSymbol;
   assets: MarketSelectorAsset[];
+  livePrices?: Partial<Record<SmcSymbol, number>>;
+  marketAssets?: MarketAsset[];
   onSelect: (symbol: SmcSymbol) => void;
   onClose: () => void;
 }
@@ -106,18 +181,37 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
   open,
   selectedSymbol,
   assets,
+  livePrices,
+  marketAssets,
   onSelect,
   onClose,
 }) => {
   const [query, setQuery] = useState('');
   const [activeTab, setActiveTab] = useState<FilterTab>('All');
+  const [favorites, setFavorites] = useState<SmcSymbol[]>(() => loadFavoriteSymbols());
+  const [fetchedQuotes, setFetchedQuotes] = useState<Partial<Record<SmcSymbol, LiveQuoteEntry>>>({});
+  const [wsQuotes, setWsQuotes] = useState<Partial<Record<SmcSymbol, LiveQuoteEntry>>>({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const favoritesSet = useMemo(() => new Set(favorites), [favorites]);
+
+  const toggleFavorite = useCallback((sym: SmcSymbol, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setFavorites((prev) => {
+      const exists = prev.includes(sym);
+      const next = exists ? prev.filter((item) => item !== sym) : [sym, ...prev];
+      saveFavoriteSymbols(next);
+      return next;
+    });
+  }, []);
 
   const prevOpenRef = useRef(open);
   useEffect(() => {
     if (open && !prevOpenRef.current) {
       setQuery('');
       setActiveTab('All');
+      setNowMs(Date.now());
       const tid = window.setTimeout(() => {
         if (window.innerWidth >= 768) {
           searchInputRef.current?.focus();
@@ -126,6 +220,89 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
       return () => window.clearTimeout(tid);
     }
     prevOpenRef.current = open;
+  }, [open]);
+
+  // Fetch real live prices & 24h % changes when modal opens + subscribe to Binance real-time miniTicker WS
+  useEffect(() => {
+    if (!open) return;
+    let disposed = false;
+
+    const loadQuotes = async () => {
+      try {
+        const res = await fetch(apiUrl('/api/markets/quotes'), { cache: 'no-store' });
+        if (!res.ok || disposed) return;
+        const json = (await res.json()) as {
+          quotes?: Record<string, { price?: number; changePct24h?: number }>;
+        };
+        if (json?.quotes && !disposed) {
+          const nextMap: Partial<Record<SmcSymbol, LiveQuoteEntry>> = {};
+          for (const [k, v] of Object.entries(json.quotes)) {
+            if (typeof v?.price === 'number' && Number.isFinite(v.price) && v.price > 0) {
+              nextMap[k as SmcSymbol] = {
+                price: v.price,
+                changePct24h:
+                  typeof v.changePct24h === 'number' && Number.isFinite(v.changePct24h)
+                    ? v.changePct24h
+                    : null,
+              };
+            }
+          }
+          setFetchedQuotes(nextMap);
+          setNowMs(Date.now());
+        }
+      } catch {
+        // retain latest quotes
+      }
+    };
+
+    void loadQuotes();
+    const pollId = window.setInterval(() => {
+      void loadQuotes();
+    }, 8_000);
+
+    // Real-time Binance miniTicker WebSocket for instant sub-second Crypto ticking inside modal
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(
+        'wss://stream.binance.com:9443/stream?streams=btcusdt@miniTicker/ethusdt@miniTicker/solusdt@miniTicker/bnbusdt@miniTicker/xrpusdt@miniTicker'
+      );
+      ws.onmessage = (evt) => {
+        if (disposed) return;
+        try {
+          const msg = JSON.parse(evt.data as string) as {
+            data?: { s?: string; c?: string; o?: string };
+          };
+          const d = msg?.data;
+          if (!d?.s || !d.c) return;
+          const sym = d.s.toUpperCase() as SmcSymbol;
+          const close = Number.parseFloat(d.c);
+          const open24 = d.o ? Number.parseFloat(d.o) : NaN;
+          if (!Number.isFinite(close) || close <= 0) return;
+          const pct =
+            Number.isFinite(open24) && open24 > 0
+              ? Number((((close - open24) / open24) * 100).toFixed(2))
+              : null;
+          setWsQuotes((prev) => ({
+            ...prev,
+            [sym]: { price: close, changePct24h: pct },
+          }));
+        } catch {
+          // ignore malformed WS frame
+        }
+      };
+    } catch {
+      // fallback polling already active
+    }
+
+    return () => {
+      disposed = true;
+      window.clearInterval(pollId);
+      try {
+        ws?.close();
+      } catch {
+        // ignore close error
+      }
+    };
   }, [open]);
 
   useEffect(() => {
@@ -139,10 +316,60 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
     };
   }, [open, onClose]);
 
+  // Merge marketAssets prop + fetchedQuotes + livePrices prop + wsQuotes
+  const mergedQuotes = useMemo(() => {
+    const map: Partial<Record<SmcSymbol, LiveQuoteEntry>> = {};
+
+    const idToSmc: Record<string, SmcSymbol> = {
+      xauusd: 'XAUUSD',
+      btcusd: 'BTCUSDT',
+      ethusd: 'ETHUSDT',
+      us500: 'US500',
+      us30: 'US30',
+      usoil: 'USOIL',
+      solusd: 'SOLUSDT',
+      bnbusd: 'BNBUSDT',
+      xrpusd: 'XRPUSDT',
+      eurusd: 'EURUSD',
+      xagusd: 'XAGUSD',
+    };
+
+    if (marketAssets) {
+      for (const ma of marketAssets) {
+        const smcSym = idToSmc[ma.id];
+        if (smcSym && Number.isFinite(ma.livePrice) && ma.livePrice > 0) {
+          map[smcSym] = {
+            price: ma.livePrice,
+            changePct24h: Number.isFinite(ma.changePct24h) ? ma.changePct24h : null,
+          };
+        }
+      }
+    }
+
+    for (const [k, v] of Object.entries(fetchedQuotes)) {
+      if (v) map[k as SmcSymbol] = v;
+    }
+
+    if (livePrices) {
+      for (const [k, px] of Object.entries(livePrices)) {
+        if (typeof px === 'number' && Number.isFinite(px) && px > 0) {
+          const prevPct = map[k as SmcSymbol]?.changePct24h ?? null;
+          map[k as SmcSymbol] = { price: px, changePct24h: prevPct };
+        }
+      }
+    }
+
+    for (const [k, v] of Object.entries(wsQuotes)) {
+      if (v) map[k as SmcSymbol] = v;
+    }
+
+    return map;
+  }, [marketAssets, fetchedQuotes, livePrices, wsQuotes]);
+
   const filteredAssets = useMemo(() => {
     const q = query.trim().toLowerCase();
     return assets.filter((asset) => {
-      if (!matchesTab(asset.category, activeTab)) return false;
+      if (!matchesTab(asset, activeTab, favoritesSet)) return false;
       if (!q) return true;
       return (
         asset.shortLabel.toLowerCase().includes(q) ||
@@ -151,7 +378,13 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
         asset.category.toLowerCase().includes(q)
       );
     });
-  }, [assets, activeTab, query]);
+  }, [assets, activeTab, favoritesSet, query]);
+
+  const selectedAssetObj = useMemo(
+    () => assets.find((a) => a.value === selectedSymbol) ?? assets[0],
+    [assets, selectedSymbol]
+  );
+  const selectedMarketOpen = selectedAssetObj ? isAssetMarketOpen(selectedAssetObj, nowMs) : true;
 
   if (!open) return null;
 
@@ -165,25 +398,45 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="vp-modal-in w-full max-w-md rounded-2xl border border-slate-200 dark:border-white/15 bg-[#FFFFFF] dark:bg-[#0F1626] shadow-[0_24px_60px_-14px_rgba(15,23,42,0.22)] text-slate-900 dark:text-white overflow-hidden flex flex-col max-h-[82vh]"
+        className="vp-modal-in w-full max-w-md rounded-2xl border border-slate-200 dark:border-white/15 bg-[#FFFFFF] dark:bg-[#0F1626] shadow-[0_24px_60px_-14px_rgba(15,23,42,0.22)] text-slate-900 dark:text-white overflow-hidden flex flex-col max-h-[84vh]"
       >
         {/* Top Header + Search Bar */}
         <div className="px-3.5 pt-3.5 pb-2.5 border-b border-slate-100 dark:border-white/10 space-y-2.5 bg-[#FFFFFF] dark:bg-[#0F1626]">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex h-2 w-2 rounded-full bg-[#10B981] shadow-[0_0_8px_rgba(16,185,129,0.65)]" />
-              <h3 className="text-sm font-extrabold tracking-tight text-slate-900 dark:text-white">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`inline-flex h-2 w-2 shrink-0 rounded-full ${
+                  selectedMarketOpen
+                    ? 'bg-[#10B981] shadow-[0_0_8px_rgba(16,185,129,0.65)] animate-pulse'
+                    : 'bg-[#F43F5E]'
+                }`}
+              />
+              <h3 className="text-sm font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
                 Select Market
               </h3>
               <span className="rounded-md bg-slate-100 dark:bg-white/10 px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-slate-500 dark:text-slate-300">
                 {filteredAssets.length}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[9.5px] font-bold whitespace-nowrap ${
+                  selectedMarketOpen
+                    ? 'border-emerald-500/25 bg-emerald-500/10 text-[#059669] dark:text-[#10B981]'
+                    : 'border-rose-500/25 bg-rose-500/10 text-[#E11D48] dark:text-[#F43F5E]'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    selectedMarketOpen ? 'bg-[#10B981]' : 'bg-[#F43F5E]'
+                  }`}
+                />
+                <span>{selectedMarketOpen ? 'Market Open' : 'Market Closed'}</span>
               </span>
             </div>
             <button
               type="button"
               onClick={onClose}
               aria-label="Close market selector"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/5 text-slate-500 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/5 text-slate-500 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -213,14 +466,15 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
             )}
           </div>
 
-          {/* Category Filter Tabs */}
+          {/* Category Filter Tabs (Smooth Horizontal Scroll, No Right-Edge Cutoff) */}
           <div
             role="tablist"
             aria-label="Market categories"
-            className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5"
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar scroll-smooth pb-0.5 pr-4 -mx-0.5 px-0.5"
           >
             {FILTER_TABS.map((tab) => {
               const active = activeTab === tab;
+              const isFav = tab === 'Favorites';
               return (
                 <button
                   key={tab}
@@ -228,13 +482,30 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setActiveTab(tab)}
-                  className={`rounded-lg px-2.5 py-1 text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
                     active
-                      ? 'bg-[#10B981] text-[#FFFFFF] shadow-[0_3px_10px_rgba(16,185,129,0.28)]'
-                      : 'bg-slate-100 dark:bg-white/8 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/12'
+                      ? 'border-[#10B981] bg-[#10B981] text-[#FFFFFF] shadow-[0_3px_10px_rgba(16,185,129,0.28)]'
+                      : 'border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/6 text-slate-600 dark:text-slate-300 hover:border-slate-300 hover:bg-slate-100 dark:hover:bg-white/12'
                   }`}
                 >
-                  {tab}
+                  {isFav ? (
+                    <>
+                      <span>★ Favorites</span>
+                      {favorites.length > 0 && (
+                        <span
+                          className={`rounded px-1 font-mono-tabular text-[9px] ${
+                            active
+                              ? 'bg-white/25 text-white'
+                              : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {favorites.length}
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span>{tab}</span>
+                  )}
                 </button>
               );
             })}
@@ -242,43 +513,70 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
         </div>
 
         {/* Scrollable Market List */}
-        <div className="flex-1 overflow-y-auto p-2 space-y-1 bg-[#FFFFFF] dark:bg-[#0F1626] max-h-[52vh]">
+        <div className="flex-1 overflow-y-auto p-2 space-y-1 bg-[#FFFFFF] dark:bg-[#0F1626] max-h-[54vh]">
           {filteredAssets.length === 0 ? (
             <div className="py-10 text-center space-y-1">
-              <p className="text-xs font-bold text-slate-600 dark:text-slate-300">No markets found</p>
-              <p className="text-[11px] text-slate-400">Try searching another symbol or switching category.</p>
+              <p className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                {activeTab === 'Favorites' ? 'No favorite markets yet' : 'No markets found'}
+              </p>
+              <p className="text-[11px] text-slate-400">
+                {activeTab === 'Favorites'
+                  ? 'Tap the star icon on any market row to pin it here.'
+                  : 'Try searching another symbol or switching category.'}
+              </p>
             </div>
           ) : (
             filteredAssets.map((asset) => {
               const isSelected = asset.value === selectedSymbol;
+              const isFav = favoritesSet.has(asset.value);
               const badge = getAssetBadgeStyle(asset);
               const subtitle = getDisplaySubtitle(asset);
+              const quote = mergedQuotes[asset.value];
+              const rowOpen = isAssetMarketOpen(asset, nowMs);
+              const pct = quote?.changePct24h ?? null;
+              const hasPct = pct !== null && Number.isFinite(pct);
+              const isPositive = (pct ?? 0) >= 0;
+
               return (
-                <button
+                <div
                   key={asset.value}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => {
                     onSelect(asset.value);
                     onClose();
                   }}
-                  className={`w-full flex items-center justify-between gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-all cursor-pointer ${
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelect(asset.value);
+                      onClose();
+                    }
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left transition-all cursor-pointer ${
                     isSelected
                       ? 'border-[#10B981]/70 bg-emerald-500/8 dark:bg-emerald-500/12 shadow-[0_2px_10px_rgba(16,185,129,0.1)]'
-                      : 'border-transparent hover:border-slate-200 dark:hover:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5'
+                      : 'border-slate-100 dark:border-white/5 hover:border-slate-200 dark:hover:border-white/15 hover:bg-slate-50 dark:hover:bg-white/5'
                   }`}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
                     <span
                       className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border font-mono-tabular text-[10px] font-extrabold ${badge.bg} ${badge.text} ${badge.border}`}
                     >
                       {badge.code}
                     </span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span className="text-xs font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
                           {asset.shortLabel}
                         </span>
-                        <span className="rounded-md bg-slate-100 dark:bg-white/10 px-1.5 py-0.2 text-[9px] font-semibold text-slate-500 dark:text-slate-300 whitespace-nowrap">
+                        <span
+                          title={rowOpen ? 'Market Open' : 'Market Closed'}
+                          className={`inline-flex h-1.5 w-1.5 shrink-0 rounded-full ${
+                            rowOpen ? 'bg-[#10B981]' : 'bg-slate-300 dark:bg-slate-600'
+                          }`}
+                        />
+                        <span className="hidden min-[380px]:inline-block rounded-md bg-slate-100 dark:bg-white/10 px-1.5 py-0.2 text-[9px] font-semibold text-slate-500 dark:text-slate-300 whitespace-nowrap">
                           {asset.category}
                         </span>
                       </div>
@@ -288,12 +586,53 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                     </div>
                   </div>
 
-                  {isSelected && (
-                    <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#10B981] text-[#FFFFFF] shadow-[0_2px_8px_rgba(16,185,129,0.35)]">
-                      <Check className="h-3.5 w-3.5 stroke-[2.75]" />
-                    </span>
-                  )}
-                </button>
+                  {/* Right Side: Live Ticking Price + 24h % Pill + Star + Selected Badge */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="text-right font-mono-tabular">
+                      <span className="block text-[11.5px] font-extrabold text-slate-900 dark:text-white leading-tight">
+                        {quote?.price !== undefined
+                          ? formatMarketPrice(quote.price, asset.value)
+                          : '—'}
+                      </span>
+                      {hasPct ? (
+                        <span
+                          className={`mt-0.5 inline-flex items-center rounded-md border px-1.5 py-0.2 text-[9.5px] font-extrabold leading-tight ${
+                            isPositive
+                              ? 'border-emerald-500/25 bg-emerald-500/12 text-[#059669] dark:text-[#10B981]'
+                              : 'border-rose-500/25 bg-rose-500/12 text-[#E11D48] dark:text-[#F43F5E]'
+                          }`}
+                        >
+                          {isPositive ? '+' : ''}
+                          {pct.toFixed(2)}%
+                        </span>
+                      ) : (
+                        <span className="mt-0.5 inline-block text-[9px] font-semibold text-slate-400">
+                          {rowOpen ? 'LIVE' : 'CLOSED'}
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={(e) => toggleFavorite(asset.value, e)}
+                      aria-label={isFav ? `Remove ${asset.shortLabel} from favorites` : `Add ${asset.shortLabel} to favorites`}
+                      aria-pressed={isFav}
+                      className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                        isFav
+                          ? 'border-amber-300 bg-amber-50 dark:border-amber-500/40 dark:bg-amber-500/15 text-amber-500'
+                          : 'border-transparent text-slate-300 dark:text-slate-600 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-white/10'
+                      }`}
+                    >
+                      <Star className={`h-3.5 w-3.5 ${isFav ? 'fill-amber-400 text-amber-500' : ''}`} />
+                    </button>
+
+                    {isSelected && (
+                      <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#10B981] text-[#FFFFFF] shadow-[0_2px_8px_rgba(16,185,129,0.35)]">
+                        <Check className="h-3 w-3 stroke-[2.75]" />
+                      </span>
+                    )}
+                  </div>
+                </div>
               );
             })
           )}

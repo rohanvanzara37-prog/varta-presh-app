@@ -621,13 +621,33 @@ export function buildGhostCandles(
   analysis: AiScalpAnalysisState | null,
   precision: number
 ): GhostPath | null {
-  if (candles.length < 5 || !analysis || analysis.entry === null) return null;
+  if (candles.length < 5) return null;
   const last = candles[candles.length - 1];
-  const dt = candles.length >= 2 ? candles[candles.length - 1].time - candles[candles.length - 2].time : 900;
-  const isBuy = analysis.direction !== 'SELL';
-  const target = analysis.tp1 ?? (isBuy ? last.close * 1.006 : last.close * 0.994);
-  const invalid = analysis.sl ?? (isBuy ? last.close * 0.996 : last.close * 1.004);
-  const pullback = analysis.entry;
+  const dt = candles.length >= 2 ? Math.max(1, candles[candles.length - 1].time - candles[candles.length - 2].time) : 900;
+  const recent = candles.slice(-Math.min(14, candles.length));
+  const avgRange =
+    recent.reduce((sum, c) => sum + Math.max(c.high - c.low, last.close * 0.0005), 0) /
+    Math.max(1, recent.length);
+  const lookbackIdx = Math.max(0, candles.length - 6);
+  const momentumBull = last.close >= candles[lookbackIdx].close;
+  const isBuy =
+    analysis?.direction === 'SELL'
+      ? false
+      : analysis?.direction === 'BUY'
+        ? true
+        : momentumBull;
+
+  const pullback = analysis?.entry ?? Number(last.close.toFixed(precision));
+  const target =
+    analysis?.tp1 ??
+    (isBuy
+      ? Number((pullback + avgRange * 2.4).toFixed(precision))
+      : Number(Math.max(0.0001, pullback - avgRange * 2.4).toFixed(precision)));
+  const invalid =
+    analysis?.sl ??
+    (isBuy
+      ? Number(Math.max(0.0001, pullback - avgRange * 1.3).toFixed(precision))
+      : Number((pullback + avgRange * 1.3).toFixed(precision)));
 
   const primary = [
     { time: last.time, price: last.close },

@@ -1,9 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Minus, Plus, X } from 'lucide-react';
 
-const QUICK_LOT_PRESETS = [0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0] as const;
+const QUICK_LOT_PRESETS = [0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0] as const;
 const MIN_LOT = 0.01;
-const MAX_LOT = 100;
 
 interface LotSizePopupProps {
   open: boolean;
@@ -13,7 +12,14 @@ interface LotSizePopupProps {
 }
 
 function clampLot(n: number): number {
-  return Math.max(MIN_LOT, Math.min(MAX_LOT, Number(n.toFixed(2))));
+  if (!Number.isFinite(n)) return MIN_LOT;
+  return Math.max(MIN_LOT, Number(n.toFixed(2)));
+}
+
+function formatLotLabel(lot: number): string {
+  return lot >= 1000
+    ? lot.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : lot.toFixed(2);
 }
 
 export const LotSizePopup: React.FC<LotSizePopupProps> = ({
@@ -24,11 +30,13 @@ export const LotSizePopup: React.FC<LotSizePopupProps> = ({
 }) => {
   const [draft, setDraft] = useState<string>(() => value.toFixed(2));
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef<boolean>(false);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setDraft(value.toFixed(2));
     }
+    wasOpenRef.current = open;
   }, [open, value]);
 
   useEffect(() => {
@@ -72,20 +80,20 @@ export const LotSizePopup: React.FC<LotSizePopupProps> = ({
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-white/10">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex h-2 w-2 rounded-full bg-[#10B981] shadow-[0_0_8px_rgba(16,185,129,0.65)]" />
-            <h3 className="text-xs font-extrabold tracking-tight text-slate-900 dark:text-white">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-[#10B981] shadow-[0_0_8px_rgba(16,185,129,0.65)]" />
+            <h3 className="text-xs font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
               Select Lot Size
             </h3>
-            <span className="rounded-md bg-emerald-500/12 border border-emerald-500/25 px-1.5 py-0.5 font-mono-tabular text-[10px] font-extrabold text-[#10B981]">
-              {effectiveDraft.toFixed(2)}
+            <span className="rounded-md bg-emerald-500/12 border border-emerald-500/25 px-1.5 py-0.5 font-mono-tabular text-[10px] font-extrabold text-[#10B981] truncate max-w-[110px]">
+              {formatLotLabel(effectiveDraft)}
             </span>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close lot selector"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/5 text-slate-500 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/5 text-slate-500 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -128,7 +136,7 @@ export const LotSizePopup: React.FC<LotSizePopupProps> = ({
               Custom Lot
             </span>
             <span className="text-[9.5px] font-medium text-slate-400">
-              Range 0.01 – 100.00
+              Min 0.01 (Unlimited)
             </span>
           </div>
 
@@ -155,8 +163,8 @@ export const LotSizePopup: React.FC<LotSizePopupProps> = ({
                 const sanitized = parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : raw;
                 setDraft(sanitized);
                 const val = Number.parseFloat(sanitized);
-                if (Number.isFinite(val) && val >= MIN_LOT && val <= MAX_LOT) {
-                  onSelectLot(Number(val.toFixed(2)));
+                if (Number.isFinite(val) && val >= MIN_LOT) {
+                  onSelectLot(clampLot(val));
                 }
               }}
               onKeyDown={(e) => {
@@ -184,9 +192,9 @@ export const LotSizePopup: React.FC<LotSizePopupProps> = ({
         <button
           type="button"
           onClick={handleApply}
-          className="w-full h-9 rounded-xl bg-[#10B981] hover:brightness-105 text-[#FFFFFF] text-xs font-extrabold tracking-wide shadow-[0_6px_16px_rgba(16,185,129,0.28)] cursor-pointer transition-all"
+          className="w-full h-9 rounded-xl bg-[#10B981] hover:brightness-105 text-[#FFFFFF] text-xs font-extrabold tracking-wide shadow-[0_6px_16px_rgba(16,185,129,0.28)] cursor-pointer transition-all truncate px-3"
         >
-          Apply {effectiveDraft.toFixed(2)} Lots
+          Apply {formatLotLabel(effectiveDraft)} Lots
         </button>
       </div>
     </div>

@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Check,
   Download,
   Lock,
   Minus,
+  Pencil,
   Plus,
   RotateCcw,
   ShieldCheck,
@@ -72,9 +74,11 @@ interface DemoAccountDrawerProps {
   onResetAccount: () => void;
   onSetCustomBalance: (balance: number) => void;
   onOpenPrivacyPolicy?: () => void;
+  onOpenTerms?: () => void;
 }
 
 const LOT_PRESETS = [0.01, 0.05, 0.1, 0.5, 1.0];
+const LEVERAGE_PRESETS = [100, 500, 1000, 2000] as const;
 const EMOTION_TAGS: TradeEmotionTag[] = ['Plan', 'Disciplined', 'FOMO', 'Revenge', 'Greed'];
 
 export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
@@ -105,6 +109,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
   onResetAccount,
   onSetCustomBalance,
   onOpenPrivacyPolicy,
+  onOpenTerms,
 }) => {
   const [orderSymbol, setOrderSymbol] = useState<SmcSymbol>(activeSymbol);
   const [orderLots, setOrderLots] = useState<number>(account.defaultLot);
@@ -113,14 +118,25 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
   const [checklistVerified, setChecklistVerified] = useState<boolean>(true);
   const [orderNotice, setOrderNotice] = useState<string | null>(null);
   const [customBalanceInput, setCustomBalanceInput] = useState<string>(() => String(account.balance));
+  const [editingBalanceCard, setEditingBalanceCard] = useState<boolean>(false);
+  const [balanceCardDraft, setBalanceCardDraft] = useState<string>(() => String(account.balance));
+  const [customLeverageInput, setCustomLeverageInput] = useState<string>(() => String(account.leverage));
   const [activeTradeTab, setActiveTradeTab] = useState<'open' | 'limits' | 'history' | 'shield'>('open');
   const [manualEdits, setManualEdits] = useState<Record<string, { tp: string; sl: string }>>({});
   const [lotInputText, setLotInputText] = useState<string>(() => account.defaultLot.toFixed(2));
+  const isEditingLotRef = useRef<boolean>(false);
   const [confirmingReset, setConfirmingReset] = useState<boolean>(false);
 
   useEffect(() => {
     setCustomBalanceInput(String(account.balance));
-  }, [account.balance]);
+    if (!editingBalanceCard) {
+      setBalanceCardDraft(String(account.balance));
+    }
+  }, [account.balance, editingBalanceCard]);
+
+  useEffect(() => {
+    setCustomLeverageInput(String(account.leverage));
+  }, [account.leverage]);
 
   useEffect(() => {
     setOrderSymbol(activeSymbol);
@@ -128,7 +144,9 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
 
   useEffect(() => {
     setOrderLots(account.defaultLot);
-    setLotInputText(account.defaultLot.toFixed(2));
+    if (!isEditingLotRef.current) {
+      setLotInputText(account.defaultLot.toFixed(2));
+    }
   }, [account.defaultLot]);
 
   useEffect(() => {
@@ -246,7 +264,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
   };
 
   const adjustLots = (delta: number) => {
-    const next = Math.max(0.01, Math.min(10, Number((orderLots + delta).toFixed(2))));
+    const next = Math.max(0.01, Number((orderLots + delta).toFixed(2)));
     setOrderLots(next);
     setLotInputText(next.toFixed(2));
     onChangeDefaultLot(next);
@@ -357,14 +375,21 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
           )}
 
           {(marginCallActive || metrics.balance <= 0 || metrics.equity <= 0) && (
-            <div className="rounded-xl border border-[#F23645]/40 bg-[#F23645]/10 px-3 py-2.5 flex items-center justify-between gap-2">
+            <div
+              role="alert"
+              className="rounded-xl border border-[#F23645]/45 bg-[#F23645]/10 px-3 py-2.5 flex items-center justify-between gap-2"
+            >
               <div className="min-w-0">
-                <p className="text-xs font-bold text-[#F23645]">Margin Call: Balance Depleted</p>
-                <p className="text-[11px] text-[var(--vp-muted)]">Reset demo funds to continue trading.</p>
+                <p className="text-xs font-extrabold text-[#F23645]">Margin Call / Account Liquidated</p>
+                <p className="text-[11px] text-[var(--vp-muted)]">Click Reset to $1,000 to restore demo funds.</p>
               </div>
               <button
                 type="button"
-                onClick={() => setConfirmingReset(true)}
+                onClick={() => {
+                  onResetAccount();
+                  setConfirmingReset(false);
+                  setOrderNotice('Demo account reset to $1,000.00');
+                }}
                 className="shrink-0 rounded-lg bg-[#089981] hover:brightness-110 px-2.5 py-1.5 text-[11px] font-bold text-[#FFFFFF] cursor-pointer whitespace-nowrap"
               >
                 Reset to $1,000
@@ -381,16 +406,99 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
 
           {/* Account Metrics 2x2 */}
           <div className="grid grid-cols-2 gap-2">
-            <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] px-3 py-2">
-              <span className="block text-[10px] font-bold uppercase text-[var(--vp-text)]">Balance</span>
-              <span className="block font-mono-tabular text-sm font-bold text-[var(--vp-text)] mt-0.5">
-                {formatUsd(metrics.balance)}
-              </span>
+            <div
+              onClick={() => {
+                if (!editingBalanceCard) {
+                  setBalanceCardDraft(String(metrics.balance));
+                  setEditingBalanceCard(true);
+                }
+              }}
+              role={editingBalanceCard ? undefined : 'button'}
+              tabIndex={editingBalanceCard ? undefined : 0}
+              onKeyDown={(e) => {
+                if (!editingBalanceCard && (e.key === 'Enter' || e.key === ' ')) {
+                  e.preventDefault();
+                  setBalanceCardDraft(String(metrics.balance));
+                  setEditingBalanceCard(true);
+                }
+              }}
+              aria-label="Edit demo balance"
+              className="rounded-xl border border-[var(--vp-border)] hover:border-[#10B981]/60 bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] px-3 py-2 cursor-pointer transition-colors"
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="block text-[10px] font-bold uppercase text-[var(--vp-text)]">Balance</span>
+                {!editingBalanceCard && (
+                  <span className="inline-flex items-center gap-0.5 text-[9.5px] font-bold text-[#10B981]">
+                    <Pencil className="h-2.5 w-2.5" />
+                    <span>Edit</span>
+                  </span>
+                )}
+              </div>
+              {editingBalanceCard ? (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="mt-1 flex items-center gap-1"
+                >
+                  <span className="font-mono-tabular text-xs font-bold text-[var(--vp-muted)]">$</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    autoFocus
+                    aria-label="Custom starting balance"
+                    value={balanceCardDraft}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => {
+                      const raw = e.target.value.replace(/[^0-9.]/g, '');
+                      const parts = raw.split('.');
+                      setBalanceCardDraft(parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : raw);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const val = Number.parseFloat(balanceCardDraft);
+                        if (Number.isFinite(val) && val >= 1) {
+                          const clean = Number(val.toFixed(2));
+                          onSetCustomBalance(clean);
+                          setOrderNotice(`Demo balance set to $${clean.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+                          setEditingBalanceCard(false);
+                        }
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setEditingBalanceCard(false);
+                      }
+                    }}
+                    placeholder="1000"
+                    className="w-full min-w-0 h-6 rounded border border-[#10B981] bg-[var(--vp-elevated)] px-1.5 font-mono-tabular text-xs font-bold text-[var(--vp-text)] outline-none"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Apply balance"
+                    onClick={() => {
+                      const val = Number.parseFloat(balanceCardDraft);
+                      if (Number.isFinite(val) && val >= 1) {
+                        const clean = Number(val.toFixed(2));
+                        onSetCustomBalance(clean);
+                        setOrderNotice(`Demo balance set to $${clean.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+                        setEditingBalanceCard(false);
+                      } else {
+                        setOrderNotice('Minimum custom balance is $1.00');
+                      }
+                    }}
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded bg-[#10B981] text-[#FFFFFF] cursor-pointer"
+                  >
+                    <Check className="h-3 w-3" />
+                  </button>
+                </div>
+              ) : (
+                <span className="block font-mono-tabular text-sm font-bold text-[var(--vp-text)] mt-0.5 truncate">
+                  {formatUsd(metrics.balance)}
+                </span>
+              )}
             </div>
             <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] px-3 py-2">
               <span className="block text-[10px] font-bold uppercase text-[var(--vp-text)]">Equity (Live)</span>
               <span
-                className="block font-mono-tabular text-sm font-bold mt-0.5"
+                className="block font-mono-tabular text-sm font-bold mt-0.5 truncate"
                 style={{
                   color: metrics.floatingPnl > 0.005 ? '#10B981' : metrics.floatingPnl < -0.005 ? '#F43F5E' : 'var(--vp-text)',
                 }}
@@ -400,7 +508,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
             </div>
             <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] px-3 py-2">
               <span className="block text-[10px] font-bold uppercase text-[var(--vp-text)]">Used / Free Margin</span>
-              <span className="block font-mono-tabular text-xs font-bold text-[var(--vp-text)] mt-0.5">
+              <span className="block font-mono-tabular text-xs font-bold text-[var(--vp-text)] mt-0.5 truncate">
                 {formatUsd(metrics.usedMargin)} / {formatUsd(metrics.freeMargin)}
               </span>
             </div>
@@ -415,8 +523,8 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
             </div>
           </div>
 
-          {/* Broker Simulation Mode & Leverage */}
-          <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2.5 space-y-2">
+          {/* Broker Simulation Mode & Unlocked Custom Leverage */}
+          <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-bold text-[var(--vp-muted)]">Execution Mode</span>
               <div className="inline-flex rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] p-0.5 text-[10px] font-bold">
@@ -441,11 +549,71 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-[var(--vp-muted)]">Leverage (Default)</span>
-              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/15 px-2.5 py-1 text-[10.5px] font-mono-tabular font-extrabold text-[var(--vp-text)]">
-                <Lock className="h-3 w-3 text-[#F59E0B]" />
-                <span>1:1000 Locked</span>
+            <div className="space-y-1.5 pt-1 border-t border-[var(--vp-border)]/70">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-[var(--vp-muted)]">Leverage (Default)</span>
+                <span className="rounded-md bg-emerald-500/12 border border-emerald-500/25 px-1.5 py-0.5 font-mono-tabular text-[10px] font-extrabold text-[#10B981]">
+                  1:{account.leverage.toLocaleString('en-US')}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {LEVERAGE_PRESETS.map((lev) => {
+                  const active = account.leverage === lev;
+                  return (
+                    <button
+                      key={lev}
+                      type="button"
+                      onClick={() => {
+                        onChangeLeverage(lev);
+                        setCustomLeverageInput(String(lev));
+                        setOrderNotice(`Leverage updated to 1:${lev.toLocaleString('en-US')}`);
+                      }}
+                      className={`h-7 rounded-lg border font-mono-tabular text-[10px] font-bold cursor-pointer transition-all ${
+                        active
+                          ? 'border-[#10B981] bg-[#10B981] text-[#FFFFFF] shadow-[0_2px_8px_rgba(16,185,129,0.25)]'
+                          : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#10B981]/60'
+                      }`}
+                    >
+                      1:{lev}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="flex flex-1 items-center gap-1 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-2 h-7 focus-within:border-[#10B981]">
+                  <span className="font-mono-tabular text-[11px] font-bold text-[var(--vp-muted)]">1:</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label="Custom leverage ratio"
+                    value={customLeverageInput}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => {
+                      const raw = e.target.value.replace(/[^0-9]/g, '');
+                      setCustomLeverageInput(raw);
+                      const val = Number.parseInt(raw, 10);
+                      if (Number.isFinite(val) && val >= 1) {
+                        onChangeLeverage(val);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const val = Number.parseInt(customLeverageInput, 10);
+                        if (Number.isFinite(val) && val >= 1) {
+                          onChangeLeverage(val);
+                          setOrderNotice(`Leverage updated to 1:${val.toLocaleString('en-US')}`);
+                        }
+                      }
+                    }}
+                    onBlur={() => setCustomLeverageInput(String(account.leverage))}
+                    placeholder="1000"
+                    className="w-full min-w-0 bg-transparent font-mono-tabular text-xs font-extrabold text-[var(--vp-text)] outline-none"
+                  />
+                </div>
+                <span className="text-[9.5px] font-medium text-[var(--vp-muted)] whitespace-nowrap">
+                  1:1 – Unlimited
+                </span>
               </div>
             </div>
           </div>
@@ -520,22 +688,30 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                   <Minus className="h-3.5 w-3.5" />
                 </button>
                 <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  max="10"
+                  type="text"
+                  inputMode="decimal"
                   aria-label="Lot size"
                   value={lotInputText}
+                  onFocus={(e) => {
+                    isEditingLotRef.current = true;
+                    e.currentTarget.select();
+                  }}
                   onChange={(e) => {
-                    setLotInputText(e.target.value);
-                    const val = Number.parseFloat(e.target.value);
+                    const raw = e.target.value.replace(/[^0-9.]/g, '');
+                    const parts = raw.split('.');
+                    const sanitized = parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : raw;
+                    setLotInputText(sanitized);
+                    const val = Number.parseFloat(sanitized);
                     if (Number.isFinite(val) && val >= 0.01) {
-                      const clamped = Math.max(0.01, Math.min(10, Number(val.toFixed(2))));
-                      setOrderLots(clamped);
-                      onChangeDefaultLot(clamped);
+                      const clean = Math.max(0.01, Number(val.toFixed(2)));
+                      setOrderLots(clean);
+                      onChangeDefaultLot(clean);
                     }
                   }}
-                  onBlur={() => setLotInputText(orderLots.toFixed(2))}
+                  onBlur={() => {
+                    isEditingLotRef.current = false;
+                    setLotInputText(orderLots.toFixed(2));
+                  }}
                   className="h-8 flex-1 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 text-center font-mono-tabular text-xs font-bold text-[var(--vp-text)] outline-none"
                 />
                 <button
@@ -619,7 +795,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
               >
                 <span className="inline-flex items-center gap-1 text-xs font-bold">
                   <TrendingDown className="h-3.5 w-3.5" />
-                  SELL {orderLots.toFixed(2)}
+                  SELL {orderLots >= 1000 ? orderLots.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : orderLots.toFixed(2)}
                 </span>
                 <span className="font-mono-tabular font-bold text-[10px]">Bid ${bid.toFixed(spec.precision)}</span>
               </button>
@@ -632,7 +808,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
               >
                 <span className="inline-flex items-center gap-1 text-xs font-bold">
                   <TrendingUp className="h-3.5 w-3.5" />
-                  BUY {orderLots.toFixed(2)}
+                  BUY {orderLots >= 1000 ? orderLots.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : orderLots.toFixed(2)}
                 </span>
                 <span className="font-mono-tabular font-bold text-[10px]">Ask ${ask.toFixed(spec.precision)}</span>
               </button>
@@ -1064,7 +1240,10 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
 
                 {/* Custom Demo Balance */}
                 <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-3 space-y-2">
-                  <span className="text-xs font-bold">Custom Demo Balance</span>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold">Custom Demo Balance</span>
+                    <span className="text-[9.5px] font-medium text-[var(--vp-muted)]">$1 – Unlimited</span>
+                  </div>
                   <div className="grid grid-cols-5 gap-1">
                     {[100, 500, 1000, 5000, 10000].map((preset) => (
                       <button
@@ -1084,9 +1263,8 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                   <div className="flex items-center gap-1.5">
                     <input
                       type="number"
-                      step="50"
-                      min="10"
-                      max="1000000"
+                      step="1"
+                      min="1"
                       aria-label="Custom demo balance amount"
                       value={customBalanceInput}
                       onChange={(e) => setCustomBalanceInput(e.target.value)}
@@ -1096,9 +1274,12 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                       type="button"
                       onClick={() => {
                         const val = Number.parseFloat(customBalanceInput);
-                        if (Number.isFinite(val) && val > 0) {
-                          onSetCustomBalance(val);
-                          setOrderNotice(`Demo balance set to $${val.toLocaleString()}`);
+                        if (Number.isFinite(val) && val >= 1) {
+                          const clean = Number(val.toFixed(2));
+                          onSetCustomBalance(clean);
+                          setOrderNotice(`Demo balance set to $${clean.toLocaleString()}`);
+                        } else {
+                          setOrderNotice('Minimum custom balance is $1.00');
                         }
                       }}
                       className="rounded-lg bg-[#089981] px-3 py-1.5 text-xs font-bold text-[#FFFFFF] cursor-pointer"
@@ -1125,6 +1306,18 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
               >
                 Privacy Policy
               </button>
+            )}
+            {onOpenTerms && (
+              <>
+                <span className="text-[var(--vp-border)]">•</span>
+                <button
+                  type="button"
+                  onClick={onOpenTerms}
+                  className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+                >
+                  Terms &amp; Conditions
+                </button>
+              </>
             )}
           </div>
           <p className="text-[9.5px] leading-tight text-[var(--vp-muted)]">

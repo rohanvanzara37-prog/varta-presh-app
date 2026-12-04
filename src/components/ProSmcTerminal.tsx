@@ -1,19 +1,25 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BaselineSeries,
   CandlestickSeries,
   ColorType,
   CrosshairMode,
+  HistogramSeries,
   LineSeries,
   LineStyle,
   TrackingModeExitMode,
   createChart,
+  createSeriesMarkers,
   type CandlestickData,
   type IChartApi,
   type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type SeriesMarker,
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Check,
   ChevronDown,
@@ -38,7 +44,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { ThemeMode } from '../types/news';
+import type { MarketAsset, ThemeMode } from '../types/news';
 import {
   DEMO_SYMBOL_SPECS,
   calcLotsForDollarRisk,
@@ -55,15 +61,21 @@ import {
 import {
   analyzeChartStructure,
   calcBollingerSeries,
+  calcCvdFootprintEngine,
   calcEmaSeries,
+  calcMacdSeries,
+  calcMarketCipherEngine,
   calcRsiSeries,
+  calcStochRsiSeries,
   computeAiScalpAnalysis,
   computeMultiTimeframeTrend,
   computeOmyeSnapshot,
   sanitizeCandles,
   type AiScalpAnalysisState,
   type ChartStructureOverlayData,
+  type CvdFootprintSummary,
   type HtfTrendSummary,
+  type LiveTickDeltaEntry,
   type OmyeEngineState,
   type SmcAnalysisState,
   type TerminalCandle,
@@ -195,6 +207,8 @@ interface ProSmcTerminalProps {
   onResetDemoAccount?: () => void;
   onOpenDemoDrawer?: () => void;
   onLivePriceTick?: (symbol: SmcSymbol, price: number) => void;
+  marketAssets?: MarketAsset[];
+  liveSymbolPrices?: Partial<Record<SmcSymbol, number>>;
 }
 
 function getMarketSessionBadge(nowMs = Date.now()): {
@@ -669,8 +683,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   onUpdateDemoPositionTpSl,
   onToggleDemoTrailingStop,
   onChangeDemoDefaultLot,
+  onResetDemoAccount,
   onOpenDemoDrawer,
   onLivePriceTick,
+  marketAssets,
+  liveSymbolPrices,
 }) => {
   const [symbol, setSymbol] = useState<SmcSymbol>(() => mapTvSymbolToSmc(externalTvSymbol) ?? 'XAUUSD');
   const [timeframe, setTimeframe] = useState<SmcTimeframe>(() => loadSavedTimeframe());
@@ -686,13 +703,25 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const [showGhostCandles, setShowGhostCandles] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  // On-Chart Technical Indicators & Expanded Drawing Suite (persisted in localStorage)
+  // On-Chart Technical Indicators & Expanded Drawing Suite
   const [showEma20, setShowEma20] = useState(false);
   const [showEma50, setShowEma50] = useState(false);
   const [showEma200, setShowEma200] = useState(false);
   const [showBollinger, setShowBollinger] = useState(false);
   const [showRsi, setShowRsi] = useState(false);
   const [showVolumeProfile, setShowVolumeProfile] = useState(false);
+  const [showSupertrend, setShowSupertrend] = useState(false);
+  const [showIchimoku, setShowIchimoku] = useState(false);
+  const [showVwapBands, setShowVwapBands] = useState(false);
+  const [showMacdStochRsi, setShowMacdStochRsi] = useState(false);
+  const [showKillzones, setShowKillzones] = useState(false);
+  const [showLuxAlgo, setShowLuxAlgo] = useState(false);
+  const [showMarketCipher, setShowMarketCipher] = useState(false);
+  const [showCvdFootprint, setShowCvdFootprint] = useState(false);
+  const [fxMenuOpen, setFxMenuOpen] = useState(false);
+  const [liveDeltaVersion, setLiveDeltaVersion] = useState(0);
+  const [cvdSummary, setCvdSummary] = useState<CvdFootprintSummary | null>(null);
+  const [cipherSnapshot, setCipherSnapshot] = useState<{ wt1: number; wt2: number; mf: number } | null>(null);
   const [activeDrawTool, setActiveDrawTool] = useState<DrawingToolType>('none');
   const [userDrawings, setUserDrawings] = useState<ChartDrawingItem[]>(() => loadSavedDrawings());
   const [pendingTrendPoint, setPendingTrendPoint] = useState<{ t1: UTCTimestamp; p1: number } | null>(null);
@@ -791,6 +820,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const terminalSectionRef = useRef<HTMLElement | null>(null);
   const layersBtnRef = useRef<HTMLButtonElement | null>(null);
   const layersMenuRef = useRef<HTMLDivElement | null>(null);
+  const fxBtnRef = useRef<HTMLButtonElement | null>(null);
+  const fxMenuRef = useRef<HTMLDivElement | null>(null);
   const htfTrendRef = useRef<HtfTrendSummary | null>(null);
   const savedScrollYRef = useRef<number>(0);
   const lastPriceLineBullRef = useRef<boolean | null>(null);
@@ -805,7 +836,23 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const bbUpperSeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
   const bbBasisSeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
   const bbLowerSeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
+  const mcPaneIdxRef = useRef<number | null>(null);
+  const mcFlowSeriesRef = useRef<ISeriesApi<'Baseline', Time> | null>(null);
+  const mcWt1SeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
+  const mcWt2SeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
+  const mcMarkersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const rsiPaneIdxRef = useRef<number | null>(null);
   const rsiSeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
+  const macdPaneIdxRef = useRef<number | null>(null);
+  const macdHistSeriesRef = useRef<ISeriesApi<'Histogram', Time> | null>(null);
+  const macdLineSeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
+  const macdSignalSeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
+  const stochKSeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
+  const stochDSeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
+  const liveDeltaMapRef = useRef<Map<number, LiveTickDeltaEntry>>(new Map());
+  const lastDeltaVersionBumpMsRef = useRef<number>(0);
+  const showCvdFootprintRef = useRef<boolean>(showCvdFootprint);
+  showCvdFootprintRef.current = showCvdFootprint;
 
   const bbUpperPointsRef = useRef<Array<{ time: UTCTimestamp; value: number }>>([]);
   const bbLowerPointsRef = useRef<Array<{ time: UTCTimestamp; value: number }>>([]);
@@ -920,6 +967,30 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [layersOpen]);
+
+  // Close fx Indicators popover on outside click or Escape
+  useEffect(() => {
+    if (!fxMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !fxMenuRef.current?.contains(target) &&
+        !fxBtnRef.current?.contains(target)
+      ) {
+        setFxMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFxMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [fxMenuOpen]);
 
   // Multi-Timeframe (15m & 1H) Higher Timeframe Trend Filter for AI Sniper Engine
   useEffect(() => {
@@ -1696,7 +1767,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       bbUpperSeriesRef.current = null;
       bbBasisSeriesRef.current = null;
       bbLowerSeriesRef.current = null;
+      mcMarkersPluginRef.current?.detach();
+      mcMarkersPluginRef.current = null;
+      mcPaneIdxRef.current = null;
+      mcFlowSeriesRef.current = null;
+      mcWt1SeriesRef.current = null;
+      mcWt2SeriesRef.current = null;
+      rsiPaneIdxRef.current = null;
       rsiSeriesRef.current = null;
+      macdPaneIdxRef.current = null;
+      macdHistSeriesRef.current = null;
+      macdLineSeriesRef.current = null;
+      macdSignalSeriesRef.current = null;
+      stochKSeriesRef.current = null;
+      stochDSeriesRef.current = null;
     };
   }, []);
 
@@ -2139,7 +2223,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const chart = chartApiRef.current;
       if (!chart || candles.length === 0) return;
 
-      // Fast O(1) incremental tick update for EMA & BB when only latest candle close moved
+      // Fast O(1) incremental tick update for EMA, BB, RSI & MACD/StochRSI when only latest candle close moved
       if (incrementalTickOnly && candles.length >= 200) {
         const tail = candles.slice(-220);
         if (showEma20 && ema20SeriesRef.current) {
@@ -2167,12 +2251,48 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             }
           }
         }
+        if (showMarketCipher && mcFlowSeriesRef.current && mcWt1SeriesRef.current && mcWt2SeriesRef.current) {
+          const mcTail = calcMarketCipherEngine(tail);
+          const lastMc = mcTail.points[mcTail.points.length - 1];
+          if (lastMc) {
+            mcFlowSeriesRef.current.update({ time: lastMc.time, value: lastMc.moneyFlow });
+            mcWt1SeriesRef.current.update({ time: lastMc.time, value: lastMc.wt1 });
+            mcWt2SeriesRef.current.update({ time: lastMc.time, value: lastMc.wt2 });
+            setCipherSnapshot({ wt1: lastMc.wt1, wt2: lastMc.wt2, mf: lastMc.moneyFlow });
+          }
+        }
         if (showRsi && rsiSeriesRef.current) {
           const rsiSlice = calcRsiSeries(candles.slice(-120), 14);
           const lastRsi = rsiSlice[rsiSlice.length - 1];
           if (lastRsi) {
             rsiSeriesRef.current.update(lastRsi);
             setLiveRsi(lastRsi.value);
+          }
+        }
+        if (
+          showMacdStochRsi &&
+          macdHistSeriesRef.current &&
+          macdLineSeriesRef.current &&
+          macdSignalSeriesRef.current &&
+          stochKSeriesRef.current &&
+          stochDSeriesRef.current
+        ) {
+          const macdTail = calcMacdSeries(tail);
+          const lastMacd = macdTail[macdTail.length - 1];
+          if (lastMacd) {
+            macdHistSeriesRef.current.update({
+              time: lastMacd.time,
+              value: lastMacd.histogram,
+              color: lastMacd.histogram >= 0 ? 'rgba(16, 185, 129, 0.55)' : 'rgba(244, 63, 94, 0.55)',
+            });
+            macdLineSeriesRef.current.update({ time: lastMacd.time, value: lastMacd.macd });
+            macdSignalSeriesRef.current.update({ time: lastMacd.time, value: lastMacd.signal });
+          }
+          const stochTail = calcStochRsiSeries(candles.slice(-140));
+          const lastStoch = stochTail[stochTail.length - 1];
+          if (lastStoch) {
+            stochKSeriesRef.current.update({ time: lastStoch.time, value: lastStoch.k });
+            stochDSeriesRef.current.update({ time: lastStoch.time, value: lastStoch.d });
           }
         }
         scheduleOverlayRafRef.current?.();
@@ -2212,7 +2332,174 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         }
       }
 
-      if (showRsi) {
+      // Deterministic sequential sub-pane allocation directly beneath Pane 0:
+      // 1st priority: Market Cipher Wave, 2nd: RSI(14), 3rd: MACD + StochRSI
+      let nextPaneIdx = 1;
+      const targetMcPane = showMarketCipher ? nextPaneIdx++ : null;
+      const targetRsiPane = showRsi ? nextPaneIdx++ : null;
+      const targetMacdPane = showMacdStochRsi ? nextPaneIdx++ : null;
+
+      const removeMarketCipherSeries = () => {
+        mcMarkersPluginRef.current?.detach();
+        mcMarkersPluginRef.current = null;
+        for (const r of [mcFlowSeriesRef, mcWt1SeriesRef, mcWt2SeriesRef] as const) {
+          if (r.current) {
+            try {
+              chart.removeSeries(r.current);
+            } catch {
+              // already removed
+            }
+            r.current = null;
+          }
+        }
+        mcPaneIdxRef.current = null;
+      };
+
+      const removeRsiPaneSeries = () => {
+        if (rsiSeriesRef.current) {
+          try {
+            chart.removeSeries(rsiSeriesRef.current);
+          } catch {
+            // already removed
+          }
+          rsiSeriesRef.current = null;
+        }
+        rsiPaneIdxRef.current = null;
+      };
+
+      const removeMacdPaneSeries = () => {
+        const refs = [
+          macdHistSeriesRef,
+          macdLineSeriesRef,
+          macdSignalSeriesRef,
+          stochKSeriesRef,
+          stochDSeriesRef,
+        ] as const;
+        for (const r of refs) {
+          if (r.current) {
+            try {
+              chart.removeSeries(r.current);
+            } catch {
+              // already removed
+            }
+            r.current = null;
+          }
+        }
+        macdPaneIdxRef.current = null;
+      };
+
+      // Remove any stale or shifted sub-panes BEFORE recreating on new target indices
+      if (!showMarketCipher || (mcPaneIdxRef.current !== null && mcPaneIdxRef.current !== targetMcPane)) {
+        removeMarketCipherSeries();
+      }
+      if (!showRsi || (rsiPaneIdxRef.current !== null && rsiPaneIdxRef.current !== targetRsiPane)) {
+        removeRsiPaneSeries();
+      }
+      if (!showMacdStochRsi || (macdPaneIdxRef.current !== null && macdPaneIdxRef.current !== targetMacdPane)) {
+        removeMacdPaneSeries();
+      }
+
+      if (showMarketCipher && targetMcPane !== null) {
+        if (!mcFlowSeriesRef.current || !mcWt1SeriesRef.current || !mcWt2SeriesRef.current) {
+          const flowSeries = chart.addSeries(
+            BaselineSeries,
+            {
+              baseValue: { type: 'price', price: 0 },
+              topFillColor1: 'rgba(16, 185, 129, 0.38)',
+              topFillColor2: 'rgba(16, 185, 129, 0.06)',
+              topLineColor: '#10B981',
+              bottomFillColor1: 'rgba(244, 63, 94, 0.06)',
+              bottomFillColor2: 'rgba(244, 63, 94, 0.38)',
+              bottomLineColor: '#F43F5E',
+              lineWidth: 1,
+              priceFormat: { type: 'price', precision: 1, minMove: 0.1 },
+              priceLineVisible: false,
+              lastValueVisible: false,
+              crosshairMarkerVisible: false,
+            },
+            targetMcPane
+          );
+          const wt1Series = chart.addSeries(
+            LineSeries,
+            {
+              color: '#0284C7',
+              lineWidth: 2,
+              title: 'WT1',
+              priceFormat: { type: 'price', precision: 1, minMove: 0.1 },
+              lastValueVisible: true,
+              priceLineVisible: false,
+            },
+            targetMcPane
+          );
+          const wt2Series = chart.addSeries(
+            LineSeries,
+            {
+              color: '#6366F1',
+              lineWidth: 1,
+              lineStyle: LineStyle.Dashed,
+              title: 'WT2',
+              priceFormat: { type: 'price', precision: 1, minMove: 0.1 },
+              lastValueVisible: false,
+              priceLineVisible: false,
+              crosshairMarkerVisible: false,
+            },
+            targetMcPane
+          );
+          wt1Series.createPriceLine({
+            price: 60,
+            color: 'rgba(244, 63, 94, 0.55)',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: '+60',
+          });
+          wt1Series.createPriceLine({
+            price: 0,
+            color: 'rgba(148, 163, 184, 0.45)',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: false,
+          });
+          wt1Series.createPriceLine({
+            price: -60,
+            color: 'rgba(16, 185, 129, 0.55)',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: '-60',
+          });
+          mcMarkersPluginRef.current = createSeriesMarkers(wt1Series, []);
+          mcFlowSeriesRef.current = flowSeries;
+          mcWt1SeriesRef.current = wt1Series;
+          mcWt2SeriesRef.current = wt2Series;
+          mcPaneIdxRef.current = targetMcPane;
+          chart.panes()[targetMcPane]?.setHeight(96);
+        }
+
+        const cipherOut = calcMarketCipherEngine(candles);
+        mcFlowSeriesRef.current.setData(cipherOut.points.map((p) => ({ time: p.time, value: p.moneyFlow })));
+        mcWt1SeriesRef.current.setData(cipherOut.points.map((p) => ({ time: p.time, value: p.wt1 })));
+        mcWt2SeriesRef.current.setData(cipherOut.points.map((p) => ({ time: p.time, value: p.wt2 })));
+        const dots: SeriesMarker<Time>[] = cipherOut.points
+          .filter((p) => p.dot !== null)
+          .map((p) => ({
+            time: p.time,
+            position: 'inBar' as const,
+            color: p.dot === 'GREEN' ? '#10B981' : '#F43F5E',
+            shape: 'circle' as const,
+            size: 1.4,
+          }));
+        mcMarkersPluginRef.current?.setMarkers(dots);
+        setCipherSnapshot({
+          wt1: cipherOut.latestWt1,
+          wt2: cipherOut.latestWt2,
+          mf: cipherOut.latestMoneyFlow,
+        });
+      } else {
+        setCipherSnapshot(null);
+      }
+
+      if (showRsi && targetRsiPane !== null) {
         if (!rsiSeriesRef.current) {
           const rsiSeries = chart.addSeries(
             LineSeries,
@@ -2224,7 +2511,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               lastValueVisible: true,
               priceLineVisible: false,
             },
-            1
+            targetRsiPane
           );
           rsiSeries.createPriceLine({
             price: 70,
@@ -2250,26 +2537,110 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             title: '30',
           });
           rsiSeriesRef.current = rsiSeries;
-          chart.panes()[1]?.setHeight(96);
+          rsiPaneIdxRef.current = targetRsiPane;
+          chart.panes()[targetRsiPane]?.setHeight(90);
         }
         const rsiData = calcRsiSeries(candles, 14);
         rsiSeriesRef.current.setData(rsiData);
         setLiveRsi(rsiData.length > 0 ? rsiData[rsiData.length - 1].value : null);
       } else {
-        if (rsiSeriesRef.current) {
-          try {
-            chart.removeSeries(rsiSeriesRef.current);
-          } catch {
-            // already removed
-          }
-          rsiSeriesRef.current = null;
-        }
         setLiveRsi(null);
+      }
+
+      if (showMacdStochRsi && targetMacdPane !== null) {
+        if (!macdHistSeriesRef.current) {
+          const hist = chart.addSeries(
+            HistogramSeries,
+            {
+              priceScaleId: 'right',
+              priceLineVisible: false,
+              lastValueVisible: false,
+              base: 0,
+            },
+            targetMacdPane
+          );
+          const macdL = chart.addSeries(
+            LineSeries,
+            {
+              priceScaleId: 'right',
+              color: '#0284C7',
+              lineWidth: 1,
+              title: 'MACD',
+              priceLineVisible: false,
+              lastValueVisible: false,
+              crosshairMarkerVisible: false,
+            },
+            targetMacdPane
+          );
+          const sigL = chart.addSeries(
+            LineSeries,
+            {
+              priceScaleId: 'right',
+              color: '#F59E0B',
+              lineWidth: 1,
+              title: 'Sig',
+              priceLineVisible: false,
+              lastValueVisible: false,
+              crosshairMarkerVisible: false,
+            },
+            targetMacdPane
+          );
+          const stochK = chart.addSeries(
+            LineSeries,
+            {
+              priceScaleId: 'left',
+              color: '#10B981',
+              lineWidth: 1,
+              title: '%K',
+              priceFormat: { type: 'price', precision: 0, minMove: 1 },
+              priceLineVisible: false,
+              lastValueVisible: true,
+              crosshairMarkerVisible: false,
+            },
+            targetMacdPane
+          );
+          const stochD = chart.addSeries(
+            LineSeries,
+            {
+              priceScaleId: 'left',
+              color: '#F43F5E',
+              lineWidth: 1,
+              lineStyle: LineStyle.Dashed,
+              title: '%D',
+              priceFormat: { type: 'price', precision: 0, minMove: 1 },
+              priceLineVisible: false,
+              lastValueVisible: false,
+              crosshairMarkerVisible: false,
+            },
+            targetMacdPane
+          );
+          macdHistSeriesRef.current = hist;
+          macdLineSeriesRef.current = macdL;
+          macdSignalSeriesRef.current = sigL;
+          stochKSeriesRef.current = stochK;
+          stochDSeriesRef.current = stochD;
+          macdPaneIdxRef.current = targetMacdPane;
+          chart.panes()[targetMacdPane]?.setHeight(96);
+        }
+
+        const macdData = calcMacdSeries(candles);
+        const stochData = calcStochRsiSeries(candles);
+        macdHistSeriesRef.current?.setData(
+          macdData.map((d) => ({
+            time: d.time,
+            value: d.histogram,
+            color: d.histogram >= 0 ? 'rgba(16, 185, 129, 0.55)' : 'rgba(244, 63, 94, 0.55)',
+          }))
+        );
+        macdLineSeriesRef.current?.setData(macdData.map((d) => ({ time: d.time, value: d.macd })));
+        macdSignalSeriesRef.current?.setData(macdData.map((d) => ({ time: d.time, value: d.signal })));
+        stochKSeriesRef.current?.setData(stochData.map((d) => ({ time: d.time, value: d.k })));
+        stochDSeriesRef.current?.setData(stochData.map((d) => ({ time: d.time, value: d.d })));
       }
 
       scheduleOverlayRafRef.current?.();
     },
-    [showEma20, showEma50, showEma200, showBollinger, showRsi]
+    [showEma20, showEma50, showEma200, showBollinger, showMarketCipher, showRsi, showMacdStochRsi]
   );
 
   useEffect(() => {
@@ -2279,19 +2650,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   }, [syncTechnicalIndicators]);
 
   useEffect(() => {
-    scheduleOverlayRafRef.current?.();
-  }, [
-    showVolumeProfile,
-    showSwingLabels,
-    showKeyLevels,
-    showGhostCandles,
-    focusMode,
-    userDrawings,
-    pendingTrendPoint,
-    chartVisualMode,
-    timeframe,
-    symbol,
-  ]);
+    if (!showCvdFootprint) {
+      setCvdSummary(null);
+      return;
+    }
+    const candles = latestCandlesRef.current;
+    if (candles.length === 0) {
+      setCvdSummary(null);
+      return;
+    }
+    setCvdSummary(calcCvdFootprintEngine(candles, liveDeltaMapRef.current));
+  }, [showCvdFootprint, liveDeltaVersion, symbol, timeframe, latestBarSnapshot]);
 
   const runSmcAnalysis = useCallback(
     (candles: TerminalCandle[], targetSym?: SmcSymbol, syncQuoteState = true) => {
@@ -2472,6 +2841,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     setStructureOverlay(null);
     fullCandlesRef.current = [];
     latestCandlesRef.current = [];
+    liveDeltaMapRef.current.clear();
+    setLiveDeltaVersion(0);
     candleSeriesRef.current?.setData([]);
     ema20SeriesRef.current?.setData([]);
     ema50SeriesRef.current?.setData([]);
@@ -2479,6 +2850,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     bbUpperSeriesRef.current?.setData([]);
     bbBasisSeriesRef.current?.setData([]);
     bbLowerSeriesRef.current?.setData([]);
+    mcFlowSeriesRef.current?.setData([]);
+    mcWt1SeriesRef.current?.setData([]);
+    mcWt2SeriesRef.current?.setData([]);
+    mcMarkersPluginRef.current?.setMarkers([]);
     rsiSeriesRef.current?.setData([]);
     bbUpperPointsRef.current = [];
     bbLowerPointsRef.current = [];
@@ -2903,6 +3278,31 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       reconnectTimer = window.setTimeout(connectFn, delay);
     };
 
+    const recordTickDelta = (bucketSec: number, buyVol: number, sellVol: number, trades: number) => {
+      if (!Number.isFinite(bucketSec) || bucketSec <= 0) return;
+      if (buyVol <= 0 && sellVol <= 0 && trades <= 0) return;
+      const map = liveDeltaMapRef.current;
+      const existing = map.get(bucketSec);
+      if (existing) {
+        existing.buyVol += buyVol;
+        existing.sellVol += sellVol;
+        existing.trades += trades;
+      } else {
+        map.set(bucketSec, { buyVol, sellVol, trades });
+        if (map.size > 260) {
+          const oldestKey = map.keys().next().value;
+          if (typeof oldestKey === 'number') map.delete(oldestKey);
+        }
+      }
+      if (showCvdFootprintRef.current) {
+        const nowMs = performance.now();
+        if (nowMs - lastDeltaVersionBumpMsRef.current >= 220) {
+          lastDeltaVersionBumpMsRef.current = nowMs;
+          setLiveDeltaVersion((v) => v + 1);
+        }
+      }
+    };
+
     const connectBackendMarketWs = () => {
       if (disposed) return;
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) return;
@@ -2943,10 +3343,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 volume?: number;
               };
               isClosed?: boolean;
+              tickDelta?: {
+                time: number;
+                buyVol: number;
+                sellVol: number;
+                trades: number;
+              };
             };
             if (parsed.type === 'heartbeat') {
               setStreamStatus('LIVE WS');
               return;
+            }
+            if (parsed.tickDelta && Number.isFinite(parsed.tickDelta.time)) {
+              recordTickDelta(
+                parsed.tickDelta.time,
+                parsed.tickDelta.buyVol,
+                parsed.tickDelta.sellVol,
+                parsed.tickDelta.trades
+              );
             }
             if (parsed.type === 'kline' && parsed.candle) {
               setStreamStatus('LIVE WS');
@@ -3130,6 +3544,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               data?: {
                 e?: string;
                 p?: string;
+                q?: string;
+                m?: boolean;
                 b?: string;
                 a?: string;
                 T?: number;
@@ -3137,6 +3553,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               };
               e?: string;
               p?: string;
+              q?: string;
+              m?: boolean;
               b?: string;
               a?: string;
               T?: number;
@@ -3176,7 +3594,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 Boolean(k.x)
               );
             } else if (payload?.e === 'aggTrade' && typeof payload.p === 'string') {
-              applyRawTickPrice(parseFloat(payload.p), payload.T ?? Date.now());
+              const eventMs = payload.T ?? Date.now();
+              const qty = typeof payload.q === 'string' ? parseFloat(payload.q) : 0;
+              if (Number.isFinite(qty) && qty > 0) {
+                const bucketSec = Math.floor(Math.floor(eventMs / 1000) / tfSec) * tfSec;
+                if (payload.m === true) {
+                  recordTickDelta(bucketSec, 0, qty, 1);
+                } else {
+                  recordTickDelta(bucketSec, qty, 0, 1);
+                }
+              }
+              applyRawTickPrice(parseFloat(payload.p), eventMs);
             } else if (typeof payload?.b === 'string' && typeof payload?.a === 'string') {
               const bid = parseFloat(payload.b);
               const ask = parseFloat(payload.a);
@@ -3658,15 +4086,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (!showAiSignals || !aiAnalysis?.actionable || aiAnalysis.entry === null) return;
 
     const specs = [
-      { price: aiAnalysis.entry, color: '#FBBF24', style: LineStyle.Solid, title: 'AI Entry' },
+      { price: aiAnalysis.entry, color: '#FBBF24', style: LineStyle.Solid, title: 'ENTRY' },
       ...(aiAnalysis.sl !== null
-        ? [{ price: aiAnalysis.sl, color: '#FF2A5F', style: LineStyle.Dashed, title: 'Tight SL' }]
+        ? [{ price: aiAnalysis.sl, color: '#FF2A5F', style: LineStyle.Dashed, title: 'SL' }]
         : []),
       ...(aiAnalysis.tp1 !== null
-        ? [{ price: aiAnalysis.tp1, color: '#00FFA3', style: LineStyle.Dashed, title: 'TP1' }]
+        ? [{ price: aiAnalysis.tp1, color: '#00FFA3', style: LineStyle.Dashed, title: 'TP 1' }]
         : []),
       ...(aiAnalysis.tp2 !== null
-        ? [{ price: aiAnalysis.tp2, color: '#00FFA3', style: LineStyle.Dashed, title: 'TP2' }]
+        ? [{ price: aiAnalysis.tp2, color: '#00FFA3', style: LineStyle.Dashed, title: 'TP 2' }]
         : []),
     ];
 
@@ -3743,6 +4171,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     editedCountInScope,
     toggleMaster: toggleAutoDrawMaster,
     toggleCategory: toggleAutoDrawCategory,
+    toggleCategories: toggleAutoDrawCategories,
     updateItemOverride: updateAutoDrawOverride,
     resetItemOverride: resetAutoDrawOverride,
     resetAllScopeOverrides: resetAllAutoDrawOverrides,
@@ -3766,7 +4195,37 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
   useEffect(() => {
     scheduleOverlayRafRef.current?.();
-  }, [autoDrawings, selectedAutoDrawingId]);
+  }, [
+    autoDrawConfig,
+    autoDrawings,
+    selectedAutoDrawingId,
+    showBollinger,
+    showEma20,
+    showEma50,
+    showEma200,
+    showRsi,
+    showMacdStochRsi,
+    showMarketCipher,
+    showAiSignals,
+    showGrid,
+    showVolumeProfile,
+    showSwingLabels,
+    showKeyLevels,
+    showGhostCandles,
+    showSupertrend,
+    showIchimoku,
+    showVwapBands,
+    showKillzones,
+    showLuxAlgo,
+    showCvdFootprint,
+    liveDeltaVersion,
+    focusMode,
+    userDrawings,
+    pendingTrendPoint,
+    chartVisualMode,
+    timeframe,
+    symbol,
+  ]);
 
   const handleChartDrawingTap = useCallback(
     (clientX: number, clientY: number) => {
@@ -3847,7 +4306,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
   const handleStepCornerLot = useCallback(
     (delta: number) => {
-      const next = Math.max(0.01, Math.min(100, Number((demoDefaultLot + delta).toFixed(2))));
+      const next = Math.max(0.01, Number((demoDefaultLot + delta).toFixed(2)));
       onChangeDemoDefaultLot?.(next);
       setCustomLotInput(next.toFixed(2));
     },
@@ -3861,7 +4320,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       return;
     }
     const parsedLot = Number.parseFloat(customLotInput);
-    const chosenLot = Number.isFinite(parsedLot) && parsedLot >= 0.01 ? Math.min(100, Number(parsedLot.toFixed(2))) : Number(demoDefaultLot.toFixed(2));
+    const chosenLot = Number.isFinite(parsedLot) && parsedLot >= 0.01 ? Number(parsedLot.toFixed(2)) : Number(demoDefaultLot.toFixed(2));
     onChangeDemoDefaultLot?.(chosenLot);
     const err = onExecuteDemoOrder(symbol, side, chosenLot);
     if (err) {
@@ -3924,7 +4383,73 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     ].join('\n');
   }, [aiAnalysis, symbolMeta.shortLabel, symbolMeta.precision, currentTfLabel, smc, livePrice]);
 
-  const activeLayerCount = enabledCategoryCount + (showAiSignals ? 1 : 0);
+  const activeFxCount =
+    (showLuxAlgo ? 1 : 0) +
+    (showMarketCipher ? 1 : 0) +
+    (showVolumeProfile ? 1 : 0) +
+    (showCvdFootprint ? 1 : 0);
+
+  const activeLayerCount =
+    enabledCategoryCount +
+    (showAiSignals ? 1 : 0) +
+    (showGhostCandles ? 1 : 0) +
+    (showSupertrend ? 1 : 0) +
+    (showIchimoku ? 1 : 0) +
+    (showBollinger ? 1 : 0) +
+    (showVwapBands ? 1 : 0) +
+    (showMacdStochRsi ? 1 : 0) +
+    (showEma20 || showEma50 ? 1 : 0) +
+    (showEma200 ? 1 : 0) +
+    (showRsi ? 1 : 0) +
+    (showKillzones ? 1 : 0) +
+    (showVolumeProfile ? 1 : 0) +
+    (showKeyLevels ? 1 : 0) +
+    (showSwingLabels ? 1 : 0) +
+    (showLuxAlgo ? 1 : 0) +
+    (showMarketCipher ? 1 : 0) +
+    (showCvdFootprint ? 1 : 0);
+
+  const handleClearFxIndicators = useCallback(() => {
+    setShowLuxAlgo(false);
+    setShowMarketCipher(false);
+    setShowVolumeProfile(false);
+    setShowCvdFootprint(false);
+    scheduleOverlayRafRef.current?.();
+  }, []);
+
+  const handleClearAllTools = useCallback(() => {
+    toggleAutoDrawMaster(false);
+    setSelectedAutoDrawingId(null);
+    setShowSwingLabels(false);
+    setShowAiSignals(false);
+    setShowKeyLevels(false);
+    setShowGhostCandles(false);
+    setShowEma20(false);
+    setShowEma50(false);
+    setShowEma200(false);
+    setShowBollinger(false);
+    setShowRsi(false);
+    setShowVolumeProfile(false);
+    setShowSupertrend(false);
+    setShowIchimoku(false);
+    setShowVwapBands(false);
+    setShowMacdStochRsi(false);
+    setShowKillzones(false);
+    setShowLuxAlgo(false);
+    setShowMarketCipher(false);
+    setShowCvdFootprint(false);
+    setActiveDrawTool('none');
+    setPendingTrendPoint(null);
+    scheduleOverlayRafRef.current?.();
+  }, [toggleAutoDrawMaster, setSelectedAutoDrawingId]);
+
+  const mergedMarketLivePrices = useMemo(() => {
+    const out: Partial<Record<SmcSymbol, number>> = { ...(liveSymbolPrices ?? {}) };
+    if (livePrice !== null && Number.isFinite(livePrice) && livePrice > 0) {
+      out[symbol] = livePrice;
+    }
+    return out;
+  }, [liveSymbolPrices, livePrice, symbol]);
 
   const handleCopyShareSetup = useCallback(async () => {
     try {
@@ -4079,11 +4604,42 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     </div>
                   )}
                   <button
+                    ref={isFullScreen ? fxBtnRef : undefined}
+                    type="button"
+                    aria-expanded={fxMenuOpen}
+                    aria-label="fx Indicators"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setLayersOpen(false);
+                      setFxMenuOpen((o) => !o);
+                    }}
+                    className={`inline-flex h-7 items-center gap-1 rounded-lg border px-1.5 sm:px-2 text-[10px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      fxMenuOpen || activeFxCount > 0
+                        ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
+                        : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#10B981]'
+                    }`}
+                  >
+                    <span className="font-serif italic font-black text-[11px] leading-none">fx</span>
+                    <span className="hidden sm:inline">Indicators</span>
+                    {activeFxCount > 0 && (
+                      <span className="rounded bg-[#10B981] px-1 py-0.2 font-mono-tabular text-[8.5px] font-extrabold text-white leading-none">
+                        {activeFxCount}
+                      </span>
+                    )}
+                    <ChevronDown className="h-3 w-3" />
+                  </button>
+                  <button
                     ref={isFullScreen ? layersBtnRef : undefined}
                     type="button"
                     aria-expanded={layersOpen}
                     aria-label="Chart Tools & Layers"
-                    onClick={() => setLayersOpen((o) => !o)}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setFxMenuOpen(false);
+                      setLayersOpen((o) => !o);
+                    }}
                     className={`inline-flex h-7 items-center gap-0.5 sm:gap-1 rounded-lg border px-1.5 sm:px-2 text-[10px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       layersOpen || activeDrawTool !== 'none'
                         ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
@@ -4096,7 +4652,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSettingsOpen(true)}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setLayersOpen(false);
+                      setFxMenuOpen(false);
+                      setSettingsOpen(true);
+                    }}
                     aria-label="Chart Settings"
                     title="Chart Settings"
                     className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B] cursor-pointer shrink-0"
@@ -4239,7 +4801,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSettingsOpen(true)}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setLayersOpen(false);
+                      setFxMenuOpen(false);
+                      setSettingsOpen(true);
+                    }}
                     aria-label="Chart Settings"
                     title="Chart Settings"
                     className="inline-flex h-6 w-6 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#F59E0B] text-[var(--vp-text)] cursor-pointer active:scale-95 transition-transform duration-100"
@@ -4276,23 +4844,57 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   })}
                 </div>
 
-                {/* Single Compact Tools & Layers Menu Button */}
-                <button
-                  ref={!isFullScreen ? layersBtnRef : undefined}
-                  type="button"
-                  aria-expanded={layersOpen}
-                  aria-label="Toggle Tools, Indicators and Layers"
-                  onClick={() => setLayersOpen((o) => !o)}
-                  className={`inline-flex items-center gap-0.5 sm:gap-1 rounded-md border px-1.5 sm:px-2 py-0.5 min-h-[24px] text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    layersOpen || activeDrawTool !== 'none'
-                      ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
-                      : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
-                  }`}
-                >
-                  <Layers className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
-                  <span>Tools</span>
-                  <ChevronDown className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    ref={!isFullScreen ? fxBtnRef : undefined}
+                    type="button"
+                    aria-expanded={fxMenuOpen}
+                    aria-label="Toggle fx Paid Indicators"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setLayersOpen(false);
+                      setFxMenuOpen((o) => !o);
+                    }}
+                    className={`inline-flex items-center gap-0.5 sm:gap-1 rounded-md border px-1.5 sm:px-2 py-0.5 min-h-[24px] text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      fxMenuOpen || activeFxCount > 0
+                        ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
+                        : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#10B981]'
+                    }`}
+                  >
+                    <span className="font-serif italic font-black text-[10.5px] leading-none">fx</span>
+                    <span className="hidden min-[380px]:inline">Indicators</span>
+                    {activeFxCount > 0 && (
+                      <span className="rounded bg-[#10B981] px-1 py-0.2 font-mono-tabular text-[8px] font-extrabold text-white leading-none">
+                        {activeFxCount}
+                      </span>
+                    )}
+                    <ChevronDown className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                  </button>
+
+                  {/* Single Compact Tools & Layers Menu Button */}
+                  <button
+                    ref={!isFullScreen ? layersBtnRef : undefined}
+                    type="button"
+                    aria-expanded={layersOpen}
+                    aria-label="Toggle Tools, Indicators and Layers"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setFxMenuOpen(false);
+                      setLayersOpen((o) => !o);
+                    }}
+                    className={`inline-flex items-center gap-0.5 sm:gap-1 rounded-md border px-1.5 sm:px-2 py-0.5 min-h-[24px] text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      layersOpen || activeDrawTool !== 'none'
+                        ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
+                        : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
+                    }`}
+                  >
+                    <Layers className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                    <span>Tools</span>
+                    <ChevronDown className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                  </button>
+                </div>
               </div>
 
               {/* High-Impact News Shield Warning Strip */}
@@ -4399,139 +5001,461 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               />
             )}
 
-            {/* Unified Tools, Indicators, Drawing Tools & Layers Popover (Top-Right inside Chart) */}
+            {/* Unified Tools, Indicators, Drawing Tools & Institutional Suite Popover */}
             {layersOpen && (
               <div
                 ref={layersMenuRef}
                 role="menu"
                 aria-label="Chart Tools, Indicators and Layers"
-                className="absolute top-1.5 right-2 z-[45] w-64 max-w-[calc(100vw-1.25rem)] max-h-[72vh] overflow-y-auto no-scrollbar rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2.5 shadow-2xl space-y-2.5"
+                style={{ touchAction: 'pan-y' }}
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                className="absolute top-1.5 right-2 z-[45] w-[286px] max-w-[calc(100vw-1rem)] max-h-[74vh] overflow-y-auto no-scrollbar rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-2.5 shadow-2xl space-y-2.5 text-[#0F172A]"
               >
-                <div className="flex items-center justify-between px-0.5 pb-1.5 border-b border-[var(--vp-border)]">
-                  <span className="text-[11px] font-extrabold text-[var(--vp-text)]">Tools &amp; Auto-Draw</span>
-                  <div className="flex items-center gap-2">
+                {/* Popover Header + Clear All */}
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E2E8F0]">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[11px] font-extrabold text-[#0F172A] truncate">
+                      Tools &amp; Auto-Draw
+                    </span>
+                    {activeLayerCount > 0 && (
+                      <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 font-mono-tabular text-[9px] font-bold text-[#059669]">
+                        {activeLayerCount}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => {
-                        if (activeLayerCount > 0) {
-                          toggleAutoDrawMaster(false);
-                          setShowSwingLabels(false);
-                          setShowAiSignals(false);
-                          setShowKeyLevels(false);
-                          setShowGhostCandles(false);
-                        } else {
-                          toggleAutoDrawMaster(true);
-                          setShowAiSignals(true);
-                          setShowGhostCandles(true);
-                        }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleClearAllTools();
                       }}
-                      className="text-[10px] font-bold text-[#F59E0B] hover:underline cursor-pointer"
+                      className="rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2 py-0.5 text-[9.5px] font-bold text-[#E11D48] cursor-pointer transition-colors"
                     >
-                      {activeLayerCount > 0 ? 'Clean Chart' : 'Show Layers'}
+                      Clear All
                     </button>
                     <button
                       type="button"
-                      onClick={() => setLayersOpen(false)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setLayersOpen(false);
+                      }}
                       aria-label="Close Tools"
-                      className="text-xs font-bold text-[var(--vp-text)] hover:text-[#F59E0B] cursor-pointer"
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-bold text-[#475569] hover:text-[#0F172A] cursor-pointer"
                     >
                       ×
                     </button>
                   </div>
                 </div>
 
-                {/* Indicators Grid */}
-                <div className="space-y-1">
-                  <span className="block text-[9.5px] font-bold uppercase tracking-wider text-[var(--vp-muted)]">
-                    Indicators
+                {/* 1. SMC / ICT Institutional Suite */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B]">
+                      SMC / ICT Suite
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleAutoDrawMaster();
+                      }}
+                      className={`rounded-md border px-1.5 py-0.5 text-[8.5px] font-extrabold cursor-pointer ${
+                        autoDrawConfig.enabled
+                          ? 'border-emerald-300 bg-[#10B981] text-white'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]'
+                      }`}
+                    >
+                      {autoDrawConfig.enabled ? `AUTO ON (${enabledCategoryCount})` : 'AUTO OFF'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        { id: 'order_blocks', label: 'Order Blocks' },
+                        { id: 'fvg', label: 'Fair Value Gaps' },
+                        { id: 'structure', label: 'BOS & CHoCH' },
+                        { id: 'liquidity', label: 'Liquidity Sweeps' },
+                      ] as const
+                    ).map((item) => {
+                      const active = autoDrawConfig.enabled && autoDrawConfig.categories[item.id];
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={active}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleAutoDrawCategory(item.id);
+                          }}
+                          className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold cursor-pointer transition-colors ${
+                            active
+                              ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
+                              : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                          }`}
+                        >
+                          <span className="truncate">{item.label}</span>
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                              active ? 'bg-[#10B981]' : 'bg-[#CBD5E1]'
+                            }`}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 2. Pro Trend & Momentum */}
+                <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0]">
+                  <span className="block text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B]">
+                    Pro Trend &amp; Momentum
                   </span>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      aria-pressed={showSupertrend}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowSupertrend((v) => !v);
+                      }}
+                      className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold cursor-pointer transition-colors ${
+                        showSupertrend
+                          ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                      }`}
+                    >
+                      <span className="truncate">Supertrend B/S</span>
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showSupertrend ? 'bg-[#10B981]' : 'bg-[#CBD5E1]'}`} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={showIchimoku}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowIchimoku((v) => !v);
+                      }}
+                      className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold cursor-pointer transition-colors ${
+                        showIchimoku
+                          ? 'border-[#0284C7] bg-sky-50 text-[#0369A1]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                      }`}
+                    >
+                      <span className="truncate">Ichimoku Cloud</span>
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showIchimoku ? 'bg-[#0284C7]' : 'bg-[#CBD5E1]'}`} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={showBollinger}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowBollinger((v) => !v);
+                      }}
+                      className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold cursor-pointer transition-colors ${
+                        showBollinger
+                          ? 'border-[#0284C7] bg-sky-50 text-[#0369A1]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                      }`}
+                    >
+                      <span className="truncate">Bollinger + Sqz</span>
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showBollinger ? 'bg-[#0284C7]' : 'bg-[#CBD5E1]'}`} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={showVwapBands}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowVwapBands((v) => !v);
+                      }}
+                      className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold cursor-pointer transition-colors ${
+                        showVwapBands
+                          ? 'border-[#7C3AED] bg-violet-50 text-[#6D28D9]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                      }`}
+                    >
+                      <span className="truncate">VWAP SD 1 &amp; 2</span>
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showVwapBands ? 'bg-[#7C3AED]' : 'bg-[#CBD5E1]'}`} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={showMacdStochRsi}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowMacdStochRsi((v) => !v);
+                      }}
+                      className={`col-span-2 flex items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold cursor-pointer transition-colors ${
+                        showMacdStochRsi
+                          ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                      }`}
+                    >
+                      <span className="truncate">MACD + Stochastic RSI Pane</span>
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showMacdStochRsi ? 'bg-[#10B981]' : 'bg-[#CBD5E1]'}`} />
+                    </button>
+                  </div>
+
                   <div className="grid grid-cols-3 gap-1">
                     <button
                       type="button"
                       aria-pressed={showEma20 || showEma50}
-                      onClick={() => {
+                      onClick={(e) => {
+                        e.stopPropagation();
                         const next = !(showEma20 || showEma50);
                         setShowEma20(next);
                         setShowEma50(next);
                       }}
-                      className={`rounded-md border px-1.5 py-1 text-[10px] font-bold cursor-pointer ${
+                      className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
                         showEma20 || showEma50
-                          ? 'border-[#F59E0B] bg-[#F59E0B]/20 text-[#F59E0B]'
-                          : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)]'
+                          ? 'border-[#F59E0B] bg-amber-50 text-[#B45309]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
                       }`}
                     >
                       EMA 20/50
                     </button>
                     <button
                       type="button"
+                      aria-pressed={showEma200}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowEma200((v) => !v);
+                      }}
+                      className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
+                        showEma200
+                          ? 'border-[#7C3AED] bg-violet-50 text-[#6D28D9]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                      }`}
+                    >
+                      EMA 200
+                    </button>
+                    <button
+                      type="button"
                       aria-pressed={showRsi}
-                      onClick={() => setShowRsi((v) => !v)}
-                      className={`rounded-md border px-1.5 py-1 text-[10px] font-bold cursor-pointer ${
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowRsi((v) => !v);
+                      }}
+                      className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
                         showRsi
-                          ? 'border-[#A78BFA] bg-[#A78BFA]/20 text-[#A78BFA]'
-                          : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)]'
+                          ? 'border-[#7C3AED] bg-violet-50 text-[#6D28D9]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
                       }`}
                     >
-                      RSI{liveRsi !== null ? ` ${liveRsi.toFixed(0)}` : ''}
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={activeDrawTool === 'anchored_vwap'}
-                      onClick={() => {
-                        setPendingTrendPoint(null);
-                        setActiveDrawTool((curr) => (curr === 'anchored_vwap' ? 'none' : 'anchored_vwap'));
-                        setLayersOpen(false);
-                      }}
-                      className={`rounded-md border px-1.5 py-1 text-[10px] font-bold cursor-pointer ${
-                        activeDrawTool === 'anchored_vwap'
-                          ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
-                          : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)]'
-                      }`}
-                    >
-                      AVWAP
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={autoDrawConfig.enabled && autoDrawConfig.categories.fib}
-                      onClick={() => toggleAutoDrawCategory('fib')}
-                      className={`rounded-md border px-1.5 py-1 text-[10px] font-bold cursor-pointer ${
-                        autoDrawConfig.enabled && autoDrawConfig.categories.fib
-                          ? 'border-[#C084FC] bg-[#C084FC]/25 text-[var(--vp-text)]'
-                          : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)]'
-                      }`}
-                    >
-                      Fib Auto
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={showAiSignals}
-                      onClick={() => {
-                        const next = !showAiSignals;
-                        setShowAiSignals(next);
-                        setShowGhostCandles(next);
-                      }}
-                      className={`col-span-2 rounded-md border px-1.5 py-1 text-[10px] font-bold cursor-pointer ${
-                        showAiSignals
-                          ? 'border-[#10B981] bg-[#10B981]/25 text-[var(--vp-text)]'
-                          : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)]'
-                      }`}
-                    >
-                      AI Signals &amp; Target
+                      RSI{liveRsi !== null ? ` ${liveRsi.toFixed(0)}` : ' 14'}
                     </button>
                   </div>
                 </div>
 
-                {/* Drawing Tools Grid */}
-                <div className="space-y-1">
+                {/* 3. Sessions & Volume */}
+                <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0]">
+                  <span className="block text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B]">
+                    Sessions &amp; Volume
+                  </span>
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={showKillzones}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowKillzones((v) => !v);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left cursor-pointer transition-colors ${
+                        showKillzones
+                          ? 'border-[#0284C7] bg-sky-50 text-[#0369A1]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <span className="block text-[10px] font-bold leading-tight">Killzones (Sessions)</span>
+                        <span className="block text-[8.5px] text-[#64748B] truncate">Asian, London &amp; New York boxes</span>
+                      </div>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[8.5px] font-mono-tabular font-bold shrink-0 ${
+                          showKillzones ? 'bg-[#0284C7] text-white' : 'bg-[#E2E8F0] text-[#475569]'
+                        }`}
+                      >
+                        {showKillzones ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={showVolumeProfile}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowVolumeProfile((v) => !v);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left cursor-pointer transition-colors ${
+                        showVolumeProfile
+                          ? 'border-[#F59E0B] bg-amber-50 text-[#B45309]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <span className="block text-[10px] font-bold leading-tight">Visible Volume Profile</span>
+                        <span className="block text-[8.5px] text-[#64748B] truncate">Histogram + Point of Control (POC)</span>
+                      </div>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[8.5px] font-mono-tabular font-bold shrink-0 ${
+                          showVolumeProfile ? 'bg-[#F59E0B] text-white' : 'bg-[#E2E8F0] text-[#475569]'
+                        }`}
+                      >
+                        {showVolumeProfile ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={showKeyLevels}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowKeyLevels((v) => !v);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left cursor-pointer transition-colors ${
+                        showKeyLevels
+                          ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <span className="block text-[10px] font-bold leading-tight">PDH / PDL / Weekly Open</span>
+                        <span className="block text-[8.5px] text-[#64748B] truncate">Institutional daily &amp; weekly levels</span>
+                      </div>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[8.5px] font-mono-tabular font-bold shrink-0 ${
+                          showKeyLevels ? 'bg-[#10B981] text-white' : 'bg-[#E2E8F0] text-[#475569]'
+                        }`}
+                      >
+                        {showKeyLevels ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* 4. Auto-Draw Geometry & AI Signals */}
+                <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0]">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B]">
+                      Auto-Draw &amp; AI Projections
+                    </span>
+                    {editedCountInScope > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          resetAllAutoDrawOverrides();
+                        }}
+                        className="rounded border border-[#0284C7]/40 bg-sky-50 px-1.5 py-0.5 text-[8.5px] font-bold text-[#0284C7] cursor-pointer"
+                      >
+                        Reset ({editedCountInScope})
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {AUTO_DRAW_CATEGORIES_META.filter(
+                      (cat) =>
+                        cat.id === 'patterns' ||
+                        cat.id === 'trendlines' ||
+                        cat.id === 'channels' ||
+                        cat.id === 'sr' ||
+                        cat.id === 'fib'
+                    ).map((cat) => {
+                      const active = autoDrawConfig.enabled && autoDrawConfig.categories[cat.id];
+                      const shortName =
+                        cat.id === 'patterns'
+                          ? 'Patterns'
+                          : cat.id === 'trendlines'
+                            ? 'Trendlines'
+                            : cat.id === 'channels'
+                              ? 'Channels'
+                              : cat.id === 'sr'
+                                ? 'S&R'
+                                : 'Fib Auto';
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={active}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleAutoDrawCategory(cat.id);
+                          }}
+                          className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer truncate ${
+                            active
+                              ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
+                              : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                          }`}
+                        >
+                          {shortName}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      aria-pressed={showSwingLabels}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowSwingLabels((v) => !v);
+                      }}
+                      className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer truncate ${
+                        showSwingLabels
+                          ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                      }`}
+                    >
+                      Swing HH/HL
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={showGhostCandles}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowGhostCandles((v) => !v);
+                      }}
+                      className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer truncate ${
+                        showGhostCandles
+                          ? 'border-[#0284C7] bg-sky-50 text-[#0369A1]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                      }`}
+                    >
+                      Ghost Path
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={showAiSignals}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const next = !showAiSignals;
+                        setShowAiSignals(next);
+                        setShowGhostCandles(next);
+                      }}
+                      className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer truncate ${
+                        showAiSignals
+                          ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                      }`}
+                    >
+                      AI Target
+                    </button>
+                  </div>
+                </div>
+
+                {/* 5. Manual Drawing Tools */}
+                <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0]">
                   <div className="flex items-center justify-between">
-                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-[var(--vp-muted)]">
+                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B]">
                       Manual Drawing Tools
                     </span>
                     {userDrawings.some((d) => d.symbol === symbol) && (
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={(e) => {
+                            e.stopPropagation();
                             setUserDrawings((prev) => {
                               const lastIdx = [...prev].reverse().findIndex((d) => d.symbol === symbol);
                               if (lastIdx === -1) return prev;
@@ -4539,17 +5463,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                               return prev.filter((_, idx) => idx !== removeIdx);
                             });
                           }}
-                          className="rounded border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1.5 py-0.5 text-[9px] font-bold text-[var(--vp-text)] cursor-pointer"
+                          className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 text-[9px] font-bold text-[#334155] cursor-pointer"
                         >
                           Undo
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={(e) => {
+                            e.stopPropagation();
                             setUserDrawings((prev) => prev.filter((d) => d.symbol !== symbol));
                             setPendingTrendPoint(null);
                           }}
-                          className="rounded border border-[#F43F5E]/40 bg-[#F43F5E]/15 px-1.5 py-0.5 text-[9px] font-bold text-[#F43F5E] cursor-pointer"
+                          className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[9px] font-bold text-[#E11D48] cursor-pointer"
                         >
                           Clear
                         </button>
@@ -4573,15 +5498,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           key={tool.id}
                           type="button"
                           aria-pressed={active}
-                          onClick={() => {
+                          onClick={(e) => {
+                            e.stopPropagation();
                             setPendingTrendPoint(null);
                             setActiveDrawTool((curr) => (curr === tool.id ? 'none' : tool.id));
                             setLayersOpen(false);
                           }}
-                          className={`inline-flex items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-bold cursor-pointer ${
+                          className={`inline-flex items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
                             active
-                              ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
-                              : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
+                              ? 'border-[#10B981] bg-[#10B981] text-white'
+                              : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#10B981]'
                           }`}
                         >
                           <ToolIcon className="h-3 w-3 shrink-0" />
@@ -4591,137 +5517,71 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     })}
                     <button
                       type="button"
-                      aria-pressed={focusMode}
-                      onClick={() => setFocusMode((v) => !v)}
-                      className={`inline-flex items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-bold cursor-pointer ${
-                        focusMode
-                          ? 'border-[#F59E0B] bg-[#F59E0B]/20 text-[#F59E0B]'
-                          : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)]'
+                      aria-pressed={activeDrawTool === 'anchored_vwap'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPendingTrendPoint(null);
+                        setActiveDrawTool((curr) => (curr === 'anchored_vwap' ? 'none' : 'anchored_vwap'));
+                        setLayersOpen(false);
+                      }}
+                      className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
+                        activeDrawTool === 'anchored_vwap'
+                          ? 'border-[#10B981] bg-[#10B981] text-white'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#10B981]'
                       }`}
                     >
-                      {focusMode ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-                      <span>Focus</span>
+                      AVWAP
                     </button>
                   </div>
-                </div>
-
-                {/* TradingView-style AI Auto-Drawing Engine (8 Editable Layers) */}
-                <div className="space-y-1.5 pt-1 border-t border-[var(--vp-border)]">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[var(--vp-text)]">
-                      AI Auto-Draw Engine
-                    </span>
-                    <div className="flex items-center gap-1">
-                      {editedCountInScope > 0 && (
-                        <button
-                          type="button"
-                          onClick={resetAllAutoDrawOverrides}
-                          className="rounded border border-[#0284C7]/45 bg-[#0284C7]/12 px-1.5 py-0.5 text-[8.5px] font-bold text-[#0284C7] cursor-pointer"
-                        >
-                          Reset ({editedCountInScope})
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => toggleAutoDrawMaster()}
-                        className="rounded px-1.5 py-0.5 text-[9px] font-mono-tabular font-extrabold cursor-pointer"
-                        style={{
-                          backgroundColor: autoDrawConfig.enabled ? '#10B981' : 'var(--vp-control)',
-                          color: autoDrawConfig.enabled ? '#FFFFFF' : 'var(--vp-text)',
-                        }}
-                      >
-                        {autoDrawConfig.enabled ? `ON ${enabledCategoryCount}/8` : 'OFF'}
-                      </button>
-                    </div>
-                  </div>
-                  <p className="text-[9px] text-[var(--vp-muted)] leading-tight">
-                    Tap any AI line, zone, channel or Fib on chart to drag &amp; edit.
-                  </p>
-                  <div className="grid grid-cols-2 gap-1">
-                    {AUTO_DRAW_CATEGORIES_META.map((cat) => {
-                      const active = autoDrawConfig.enabled && autoDrawConfig.categories[cat.id];
-                      return (
-                        <button
-                          key={cat.id}
-                          type="button"
-                          role="menuitemcheckbox"
-                          aria-checked={active}
-                          onClick={() => toggleAutoDrawCategory(cat.id)}
-                          className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1 text-left cursor-pointer transition-colors ${
-                            active
-                              ? 'border-[#F59E0B]/60 bg-[var(--vp-elevated)]'
-                              : 'border-[var(--vp-border)] bg-[var(--vp-canvas)] opacity-70'
-                          }`}
-                        >
-                          <span className="truncate text-[9.5px] font-bold text-[var(--vp-text)]">
-                            {cat.label}
-                          </span>
-                          <span
-                            className="h-2 w-2 rounded-full shrink-0"
-                            style={{
-                              backgroundColor: active ? cat.accent : 'var(--vp-muted)',
-                            }}
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Extra Chart Views */}
-                <div className="space-y-1 pt-1 border-t border-[var(--vp-border)]">
-                  <button
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked={showKeyLevels}
-                    onClick={() => setShowKeyLevels((v) => !v)}
-                    className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#F59E0B] px-2 py-1 text-left cursor-pointer transition-colors"
-                  >
-                    <div className="min-w-0">
-                      <span className="block text-[10.5px] font-bold text-[var(--vp-text)] leading-tight">
-                        Session Key Levels
-                      </span>
-                      <span className="block text-[9px] text-[var(--vp-muted)] truncate">
-                        PDH/PDL, VWAP, Asia H/L
-                      </span>
-                    </div>
-                    <span
-                      className="rounded px-1.5 py-0.5 text-[9px] font-mono-tabular font-bold shrink-0"
-                      style={{
-                        backgroundColor: showKeyLevels ? '#10B981' : 'var(--vp-control)',
-                        color: showKeyLevels ? '#FFFFFF' : 'var(--vp-text)',
-                      }}
-                    >
-                      {showKeyLevels ? 'ON' : 'OFF'}
-                    </span>
-                  </button>
 
                   {!isFullScreen && (
-                    <div className="grid grid-cols-2 gap-1 pt-0.5">
+                    <div className="grid grid-cols-3 gap-1 pt-0.5">
+                      <button
+                        type="button"
+                        aria-pressed={focusMode}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFocusMode((v) => !v);
+                        }}
+                        className={`inline-flex items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
+                          focusMode
+                            ? 'border-[#F59E0B] bg-amber-50 text-[#B45309]'
+                            : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                        }`}
+                      >
+                        {focusMode ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                        <span>Focus</span>
+                      </button>
                       <button
                         type="button"
                         aria-pressed={splitScreen}
-                        onClick={() => setSplitScreen((v) => !v)}
-                        className={`inline-flex items-center justify-center gap-1 rounded-md border px-2 py-1 text-[10px] font-bold cursor-pointer ${
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSplitScreen((v) => !v);
+                        }}
+                        className={`inline-flex items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
                           splitScreen
-                            ? 'border-[#10B981] bg-[#10B981]/20 text-[#10B981]'
-                            : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)]'
+                            ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
+                            : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
                         }`}
                       >
                         <Columns2 className="h-3 w-3" />
-                        <span>Split Chart</span>
+                        <span>Split</span>
                       </button>
                       <button
                         type="button"
                         aria-pressed={showMtfMatrix}
-                        onClick={() => setShowMtfMatrix((v) => !v)}
-                        className={`rounded-md border px-2 py-1 text-[10px] font-bold cursor-pointer ${
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setShowMtfMatrix((v) => !v);
+                        }}
+                        className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
                           showMtfMatrix
-                            ? 'border-[#F59E0B] bg-[#F59E0B]/20 text-[#F59E0B]'
-                            : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)]'
+                            ? 'border-[#F59E0B] bg-amber-50 text-[#B45309]'
+                            : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
                         }`}
                       >
-                        MTF Matrix
+                        MTF
                       </button>
                     </div>
                   )}
@@ -4729,18 +5589,223 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               </div>
             )}
 
-            {/* Compact AI Signal Chip on Chart (hidden during drawing prompt so pills never overlap) */}
-            {showAiSignals && aiAnalysis?.actionable && activeDrawTool === 'none' && (
+            {/* Sleek Clean fx Indicators Dropdown (1-Tap Toggle Menu) */}
+            {fxMenuOpen && (
               <div
-                className="pointer-events-none absolute top-10 left-1.5 z-[26] inline-flex items-center gap-1 rounded border border-[var(--vp-border)] bg-[var(--vp-surface)]/92 px-1.5 py-0.5 font-mono-tabular text-[9px] font-bold shadow-sm"
-                style={{
-                  borderColor: aiAnalysis.direction === 'BUY' ? 'rgba(8,153,129,0.5)' : 'rgba(242,54,69,0.5)',
-                  color: aiAnalysis.direction === 'BUY' ? '#089981' : '#F23645',
-                }}
+                ref={fxMenuRef}
+                role="menu"
+                aria-label="Quant fx Indicators"
+                style={{ touchAction: 'pan-y' }}
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                className="absolute top-1.5 right-2 z-[46] w-[288px] max-w-[calc(100vw-1rem)] rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-2.5 shadow-2xl space-y-2 text-[#0F172A]"
               >
-                <span>AI {aiAnalysis.direction}</span>
-                <span className="text-[var(--vp-muted)]">·</span>
-                <span className="text-[var(--vp-text)]">{aiAnalysis.score}%</span>
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E2E8F0]">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="inline-flex h-5 items-center justify-center rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 font-serif italic font-black text-[11px] text-[#0F172A]">
+                      fx
+                    </span>
+                    <span className="text-[11px] font-extrabold text-[#0F172A] truncate">
+                      Quant Indicators
+                    </span>
+                    {activeFxCount > 0 && (
+                      <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 font-mono-tabular text-[9px] font-bold text-[#059669]">
+                        {activeFxCount}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {activeFxCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleClearFxIndicators();
+                        }}
+                        className="rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2 py-0.5 text-[9.5px] font-bold text-[#E11D48] cursor-pointer transition-colors"
+                      >
+                        Clear fx
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setFxMenuOpen(false);
+                      }}
+                      aria-label="Close fx Indicators"
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-bold text-[#475569] hover:text-[#0F172A] cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  {(
+                    [
+                      {
+                        id: 'luxalgo',
+                        label: 'LuxAlgo Signals',
+                        desc: 'Dynamic EMA+ATR cloud, filtered BUY/SELL & TP/SL',
+                        active: showLuxAlgo,
+                        onToggle: () => setShowLuxAlgo((v) => !v),
+                      },
+                      {
+                        id: 'cipher',
+                        label: 'Market Cipher Wave',
+                        desc: 'Money Flow Wave + WaveTrend green/red reversal dots',
+                        active: showMarketCipher,
+                        onToggle: () => setShowMarketCipher((v) => !v),
+                      },
+                      {
+                        id: 'vpvr',
+                        label: 'Volume Profile VPVR',
+                        desc: 'Right-edge volume bars + golden POC fair-value line',
+                        active: showVolumeProfile,
+                        onToggle: () => setShowVolumeProfile((v) => !v),
+                      },
+                      {
+                        id: 'cvd',
+                        label: 'CVD Order-Flow',
+                        desc: 'Live aggTrade delta & institutional imbalance meter',
+                        active: showCvdFootprint,
+                        onToggle: () => setShowCvdFootprint((v) => !v),
+                      },
+                    ] as const
+                  ).map((fxItem) => (
+                    <button
+                      key={fxItem.id}
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={fxItem.active}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        fxItem.onToggle();
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left cursor-pointer transition-colors ${
+                        fxItem.active
+                          ? 'border-[#10B981] bg-emerald-50/75 text-[#047857]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] hover:border-[#CBD5E1]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <span className="block text-[10.5px] font-extrabold leading-tight">
+                          {fxItem.label}
+                        </span>
+                        <span className="block text-[8.5px] text-[#64748B] truncate mt-0.5">
+                          {fxItem.desc}
+                        </span>
+                      </div>
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[8.5px] font-mono-tabular font-bold shrink-0 ${
+                          fxItem.active ? 'bg-[#10B981] text-white' : 'bg-[#E2E8F0] text-[#475569]'
+                        }`}
+                      >
+                        {fxItem.active ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Non-Overlapping Top-Left Floating HUD Stack (AI Signal + Live CVD Imbalance Meter + Cipher Status) */}
+            {!focusMode && activeDrawTool === 'none' && (
+              (showAiSignals && aiAnalysis) ||
+              (showCvdFootprint && cvdSummary) ||
+              (showMarketCipher && cipherSnapshot)
+            ) && (
+              <div className="pointer-events-none absolute top-10 left-1.5 z-[26] flex flex-col items-start gap-1 max-w-[calc(100%-96px)]">
+                {showAiSignals && aiAnalysis && (
+                  <div
+                    className="inline-flex items-center gap-1 rounded border border-[var(--vp-border)] bg-[var(--vp-surface)]/92 px-1.5 py-0.5 font-mono-tabular text-[9px] font-bold shadow-sm"
+                    style={{
+                      borderColor: !aiAnalysis.actionable
+                        ? 'rgba(100,116,139,0.5)'
+                        : aiAnalysis.direction === 'BUY'
+                          ? 'rgba(8,153,129,0.5)'
+                          : 'rgba(242,54,69,0.5)',
+                      color: !aiAnalysis.actionable
+                        ? '#475569'
+                        : aiAnalysis.direction === 'BUY'
+                          ? '#089981'
+                          : '#F23645',
+                    }}
+                  >
+                    <span>
+                      {aiAnalysis.actionable ? `AI ${aiAnalysis.direction}` : 'NO CLEAR SETUP — WAIT'}
+                    </span>
+                    <span className="text-[var(--vp-muted)]">·</span>
+                    <span className="text-[var(--vp-text)]">
+                      {aiAnalysis.score}% ({aiAnalysis.confluenceCount}/5)
+                    </span>
+                  </div>
+                )}
+
+                {showCvdFootprint && cvdSummary && (
+                  <div
+                    aria-label="CVD and Footprint Imbalance Meter"
+                    className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]/94 px-2 py-1 shadow-sm text-[9px] font-mono-tabular text-[#0F172A] min-w-[168px] sm:min-w-[192px]"
+                  >
+                    <div className="flex items-center justify-between gap-2 leading-none">
+                      <span className="font-extrabold text-[#334155]">CVD Δ</span>
+                      <span
+                        className="font-extrabold"
+                        style={{ color: cvdSummary.netCvd >= 0 ? '#10B981' : '#F43F5E' }}
+                      >
+                        {cvdSummary.netCvd >= 0 ? '+' : ''}
+                        {Math.abs(cvdSummary.netCvd) >= 1000
+                          ? `${(cvdSummary.netCvd / 1000).toFixed(1)}K`
+                          : cvdSummary.netCvd.toFixed(1)}
+                      </span>
+                      <span
+                        className="rounded px-1 py-0.2 text-[8px] font-extrabold"
+                        style={{
+                          backgroundColor:
+                            cvdSummary.buyPressurePct >= 54
+                              ? 'rgba(16,185,129,0.14)'
+                              : cvdSummary.sellPressurePct >= 54
+                                ? 'rgba(244,63,94,0.14)'
+                                : 'rgba(100,116,139,0.12)',
+                          color:
+                            cvdSummary.buyPressurePct >= 54
+                              ? '#047857'
+                              : cvdSummary.sellPressurePct >= 54
+                                ? '#E11D48'
+                                : '#475569',
+                        }}
+                      >
+                        {cvdSummary.statusLabel}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <span className="font-bold text-[#059669]">{cvdSummary.buyPressurePct}%</span>
+                      <div className="h-1.5 flex-1 rounded-full bg-[#F43F5E]/80 overflow-hidden">
+                        <div
+                          className="h-full bg-[#10B981] transition-all duration-200"
+                          style={{ width: `${cvdSummary.buyPressurePct}%` }}
+                        />
+                      </div>
+                      <span className="font-bold text-[#E11D48]">{cvdSummary.sellPressurePct}%</span>
+                    </div>
+                  </div>
+                )}
+
+                {showMarketCipher && cipherSnapshot && (
+                  <div className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-[#FFFFFF]/92 px-1.5 py-0.5 font-mono-tabular text-[8.5px] font-bold text-[#0F172A] shadow-sm">
+                    <span className="text-[#475569]">Cipher</span>
+                    <span style={{ color: cipherSnapshot.mf >= 0 ? '#059669' : '#E11D48' }}>
+                      MF {cipherSnapshot.mf >= 0 ? '+' : ''}
+                      {cipherSnapshot.mf.toFixed(1)}
+                    </span>
+                    <span className="text-[#CBD5E1]">|</span>
+                    <span style={{ color: cipherSnapshot.wt1 >= cipherSnapshot.wt2 ? '#0284C7' : '#E11D48' }}>
+                      WT {cipherSnapshot.wt1.toFixed(1)}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 
@@ -4777,7 +5842,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               showKeyLevels={showKeyLevels}
               showLiquidityPools={autoDrawConfig.enabled && autoDrawConfig.categories.liquidity}
               showFibWaves={autoDrawConfig.enabled && autoDrawConfig.categories.fib}
-              showGhostCandles={showGhostCandles && showAiSignals}
+              showGhostCandles={showGhostCandles}
+              showSupertrend={showSupertrend}
+              showIchimoku={showIchimoku}
+              showVwapBands={showVwapBands}
+              showKillzones={showKillzones}
+              showLuxAlgo={showLuxAlgo}
+              showCvdFootprint={showCvdFootprint}
+              liveDeltaMap={liveDeltaMapRef.current}
+              liveDeltaVersion={liveDeltaVersion}
               focusMode={focusMode}
               keyLevels={institutional.keyLevels}
               liquidityPools={institutional.pools}
@@ -4786,6 +5859,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               elliottWyckoff={institutional.elliottWyckoff}
               zoneMitigations={institutional.zoneMitigations}
               ghostPath={institutional.ghostPath}
+              aiTradeSetup={
+                showAiSignals && aiAnalysis?.actionable
+                  ? {
+                      actionable: aiAnalysis.actionable,
+                      direction: aiAnalysis.direction,
+                      entry: aiAnalysis.entry,
+                      sl: aiAnalysis.sl,
+                      tp1: aiAnalysis.tp1,
+                      tp2: aiAnalysis.tp2,
+                    }
+                  : null
+              }
               spikeMarkers={institutional.spikeMarkers}
               userDrawings={userDrawings}
               pendingTrendPoint={pendingTrendPoint}
@@ -4999,6 +6084,29 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       {/* Clean Single-Row [SELL | Lot 0.10 | BUY] Execution Bar + Trades Bar + Disclaimer */}
       {!isFullScreen && (
         <div className="shrink-0 w-full max-w-full overflow-hidden space-y-1">
+          {isDepleted && (
+            <div
+              role="alert"
+              className="w-full rounded-xl border border-[#F23645]/45 bg-[#F23645]/10 px-2.5 py-1.5 flex items-center justify-between gap-2 shadow-sm"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <AlertTriangle className="h-3.5 w-3.5 text-[#F23645] shrink-0" />
+                <span className="text-[10.5px] sm:text-xs font-extrabold text-[#F23645] truncate">
+                  Margin Call / Account Liquidated — Click Reset to $1,000
+                </span>
+              </div>
+              {onResetDemoAccount && (
+                <button
+                  type="button"
+                  onClick={onResetDemoAccount}
+                  className="shrink-0 rounded-lg bg-[#089981] hover:brightness-110 px-2.5 py-1 text-[10.5px] font-extrabold text-[#FFFFFF] cursor-pointer whitespace-nowrap active:scale-95 transition-transform"
+                >
+                  Reset to $1,000
+                </button>
+              )}
+            </div>
+          )}
+
           {(() => {
             const syncedPriceStr = formatTerminalPrice(livePrice, symbolMeta.precision);
             return (
@@ -5009,10 +6117,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               >
                 <button
                   type="button"
-                  disabled={livePrice === null}
+                  disabled={livePrice === null || isDepleted}
                   onClick={() => handleQuickDemoOrder('SELL')}
                   title={`Sell @ $${syncedPriceStr}`}
-                  className="w-full min-w-0 h-7 min-[400px]:h-8 rounded-lg bg-[#F43F5E] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-0.5 min-[400px]:gap-1 px-1 min-[400px]:px-2 leading-none overflow-hidden"
+                  className="w-full min-w-0 h-7 min-[400px]:h-8 rounded-lg bg-[#F43F5E] hover:brightness-110 disabled:opacity-50 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-0.5 min-[400px]:gap-1 px-1 min-[400px]:px-2 leading-none overflow-hidden"
                 >
                   <span className="text-[8.5px] min-[400px]:text-[10.5px] font-extrabold uppercase tracking-tight min-[400px]:tracking-wide shrink-0">SELL</span>
                   <span className="font-mono-tabular text-[8.5px] min-[375px]:text-[9.5px] min-[400px]:text-[11px] font-extrabold opacity-95 truncate min-w-0">
@@ -5033,11 +6141,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     type="button"
                     aria-label="Lot Size"
                     onClick={() => setLotPopupOpen(true)}
-                    className="flex items-center justify-center gap-0.5 px-1.5 min-[400px]:px-2 bg-[var(--vp-surface)] hover:bg-emerald-500/8 h-7 min-[400px]:h-8 cursor-pointer transition-colors"
+                    className="flex items-center justify-center gap-0.5 px-1.5 min-[400px]:px-2 bg-[var(--vp-surface)] hover:bg-emerald-500/8 h-7 min-[400px]:h-8 cursor-pointer transition-colors min-w-[60px] max-w-[148px]"
                   >
                     <span className="hidden min-[400px]:inline text-[9px] font-bold uppercase text-[var(--vp-muted)]">Lot</span>
-                    <span className="font-mono-tabular text-[9.5px] min-[400px]:text-[11px] font-extrabold text-[var(--vp-text)]">
-                      {demoDefaultLot.toFixed(2)}
+                    <span className="font-mono-tabular text-[9.5px] min-[400px]:text-[11px] font-extrabold text-[var(--vp-text)] truncate">
+                      {demoDefaultLot >= 1000
+                        ? demoDefaultLot.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                        : demoDefaultLot.toFixed(2)}
                     </span>
                     <ChevronDown className="h-2.5 w-2.5 text-[#10B981] shrink-0" />
                   </button>
@@ -5053,10 +6163,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
                 <button
                   type="button"
-                  disabled={livePrice === null}
+                  disabled={livePrice === null || isDepleted}
                   onClick={() => handleQuickDemoOrder('BUY')}
                   title={`Buy @ $${syncedPriceStr}`}
-                  className="w-full min-w-0 h-7 min-[400px]:h-8 rounded-lg bg-[#10B981] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-0.5 min-[400px]:gap-1 px-1 min-[400px]:px-2 leading-none overflow-hidden"
+                  className="w-full min-w-0 h-7 min-[400px]:h-8 rounded-lg bg-[#10B981] hover:brightness-110 disabled:opacity-50 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-0.5 min-[400px]:gap-1 px-1 min-[400px]:px-2 leading-none overflow-hidden"
                 >
                   <span className="text-[8.5px] min-[400px]:text-[10.5px] font-extrabold uppercase tracking-tight min-[400px]:tracking-wide shrink-0">BUY</span>
                   <span className="font-mono-tabular text-[8.5px] min-[375px]:text-[9.5px] min-[400px]:text-[11px] font-extrabold opacity-95 truncate min-w-0">
@@ -5354,6 +6464,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           >
             Privacy Policy
           </button>
+          <span className="text-[var(--vp-border)]">•</span>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('tredaura-open-terms'))}
+            className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+          >
+            Terms &amp; Conditions
+          </button>
         </div>
         </div>
       )}
@@ -5451,6 +6569,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         open={marketPickerOpen}
         selectedSymbol={symbol}
         assets={SYMBOL_OPTIONS}
+        livePrices={mergedMarketLivePrices}
+        marketAssets={marketAssets}
         onSelect={(nextSym) => {
           setSymbol(nextSym);
           const found = SYMBOL_OPTIONS.find((opt) => opt.value === nextSym);
@@ -5481,11 +6601,19 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           onTogglePatterns: () => toggleAutoDrawCategory('patterns'),
           showSwingLabels,
           onToggleSwingLabels: () => setShowSwingLabels((v) => !v),
-          showBosChoch: autoDrawConfig.enabled && (autoDrawConfig.categories.structure || autoDrawConfig.categories.zones),
+          showBosChoch:
+            autoDrawConfig.enabled &&
+            (autoDrawConfig.categories.structure ||
+              autoDrawConfig.categories.order_blocks ||
+              autoDrawConfig.categories.fvg),
           onToggleBosChoch: () => {
-            const next = !(autoDrawConfig.categories.structure || autoDrawConfig.categories.zones);
-            toggleAutoDrawCategory('structure', next);
-            toggleAutoDrawCategory('zones', next);
+            const next = !(
+              autoDrawConfig.enabled &&
+              (autoDrawConfig.categories.structure ||
+                autoDrawConfig.categories.order_blocks ||
+                autoDrawConfig.categories.fvg)
+            );
+            toggleAutoDrawCategories(['structure', 'order_blocks', 'fvg'], next);
           },
           showEma20,
           onToggleEma20: () => setShowEma20((v) => !v),
@@ -5507,6 +6635,22 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           onToggleFibWaves: () => toggleAutoDrawCategory('fib'),
           showGhostCandles,
           onToggleGhostCandles: () => setShowGhostCandles((v) => !v),
+          showSupertrend,
+          onToggleSupertrend: () => setShowSupertrend((v) => !v),
+          showIchimoku,
+          onToggleIchimoku: () => setShowIchimoku((v) => !v),
+          showVwapBands,
+          onToggleVwapBands: () => setShowVwapBands((v) => !v),
+          showMacdStochRsi,
+          onToggleMacdStochRsi: () => setShowMacdStochRsi((v) => !v),
+          showKillzones,
+          onToggleKillzones: () => setShowKillzones((v) => !v),
+          showLuxAlgo,
+          onToggleLuxAlgo: () => setShowLuxAlgo((v) => !v),
+          showMarketCipher,
+          onToggleMarketCipher: () => setShowMarketCipher((v) => !v),
+          showCvdFootprint,
+          onToggleCvdFootprint: () => setShowCvdFootprint((v) => !v),
           showGrid,
           onToggleGrid: () => setShowGrid((v) => !v),
         }}

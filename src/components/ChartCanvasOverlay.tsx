@@ -2,10 +2,22 @@ import React, { memo, useCallback, useEffect, useRef } from 'react';
 import type { IChartApi, ISeriesApi, Time, UTCTimestamp } from 'lightweight-charts';
 import type { ThemeMode } from '../types/news';
 import {
+  calcBollingerSqueezeTimes,
+  calcCvdFootprintEngine,
+  calcIchimokuSeries,
+  calcLuxAlgoEngine,
+  calcSupertrendSeries,
+  calcVwapBandsSeries,
   computeVisibleVolumeProfile,
   type ChartStructureOverlayData,
+  type CvdFootprintSummary,
+  type IchimokuPoint,
+  type LiveTickDeltaEntry,
+  type LuxAlgoEngineOutput,
+  type SupertrendPoint,
   type TerminalCandle,
   type VolumeProfileBucket,
+  type VwapBandPoint,
 } from '../utils/chartAnalysis';
 import type {
   ChartDrawingItem,
@@ -72,6 +84,14 @@ interface ChartCanvasOverlayProps {
   showLiquidityPools?: boolean;
   showFibWaves?: boolean;
   showGhostCandles?: boolean;
+  showSupertrend?: boolean;
+  showIchimoku?: boolean;
+  showVwapBands?: boolean;
+  showKillzones?: boolean;
+  showLuxAlgo?: boolean;
+  showCvdFootprint?: boolean;
+  liveDeltaMap?: Map<number, LiveTickDeltaEntry>;
+  liveDeltaVersion?: number;
   focusMode?: boolean;
   keyLevels?: KeyLevelMarkers | null;
   liquidityPools?: LiquidityPool[];
@@ -80,6 +100,7 @@ interface ChartCanvasOverlayProps {
   elliottWyckoff?: ElliottWyckoffData | null;
   zoneMitigations?: ZoneMitigationItem[];
   ghostPath?: GhostPath | null;
+  aiTradeSetup?: ChartAiTradeSetupOverlay | null;
   spikeMarkers?: SpikeCatalystMarker[];
   userTrendlines?: UserTrendline[];
   userDrawings?: ChartDrawingItem[];
@@ -91,6 +112,16 @@ interface ChartCanvasOverlayProps {
   themeMode: ThemeMode;
   livePrice: number | null;
   isBullTick: boolean;
+}
+
+export interface ChartAiTradeSetupOverlay {
+  actionable: boolean;
+  direction: 'BUY' | 'SELL' | 'WAIT';
+  entry: number | null;
+  sl: number | null;
+  tp1: number | null;
+  tp2: number | null;
+  isLocked?: boolean;
 }
 
 interface CachedVp {
@@ -109,6 +140,12 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
   propsRef.current = props;
 
   const vpCacheRef = useRef<CachedVp | null>(null);
+  const supertrendCacheRef = useRef<{ key: string; points: SupertrendPoint[] } | null>(null);
+  const ichimokuCacheRef = useRef<{ key: string; points: IchimokuPoint[] } | null>(null);
+  const vwapCacheRef = useRef<{ key: string; points: VwapBandPoint[] } | null>(null);
+  const squeezeCacheRef = useRef<{ key: string; map: Map<number, boolean> } | null>(null);
+  const luxAlgoCacheRef = useRef<{ key: string; data: LuxAlgoEngineOutput } | null>(null);
+  const cvdCacheRef = useRef<{ key: string; data: CvdFootprintSummary } | null>(null);
   const textWidthCacheRef = useRef<Map<string, number>>(new Map());
   const cachedFontKeyRef = useRef<string>('');
 
@@ -135,6 +172,14 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       showLiquidityPools = false,
       showFibWaves = false,
       showGhostCandles = false,
+      showSupertrend = false,
+      showIchimoku = false,
+      showVwapBands = false,
+      showKillzones = false,
+      showLuxAlgo = false,
+      showCvdFootprint = false,
+      liveDeltaMap,
+      liveDeltaVersion = 0,
       focusMode = false,
       keyLevels = null,
       liquidityPools = [],
@@ -143,6 +188,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       elliottWyckoff = null,
       zoneMitigations = [],
       ghostPath = null,
+      aiTradeSetup = null,
       spikeMarkers = [],
       userTrendlines = [],
       userDrawings = [],
@@ -313,7 +359,114 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     placedBoxes.push({ x1: 0, y1: Math.max(0, height - 58), x2: Math.min(width - 40, 165), y2: height });
 
     if (!focusMode) {
-      // 1. Bollinger Bands Translucent Ribbon Fill
+      const latestCandle = candles.length > 0 ? candles[candles.length - 1] : null;
+      const seriesCacheKey = `${symbol}:${timeframe}:${candles.length}:${latestCandle?.time ?? 0}:${latestCandle?.high ?? 0}:${latestCandle?.low ?? 0}:${latestCandle?.close ?? 0}`;
+
+      // 0. Trading Sessions / Killzones (Asian, London, New York boxes)
+      if (showKillzones && candles.length >= 6 && timeframe !== '1d' && timeframe !== '1w') {
+        const range = ts.getVisibleLogicalRange();
+        const fromIdx = range ? Math.max(0, Math.floor(range.from) - 10) : Math.max(0, candles.length - 180);
+        const toIdx = range ? Math.min(candles.length - 1, Math.ceil(range.to) + 4) : candles.length - 1;
+
+        interface KillzoneBucket {
+          id: string;
+          label: string;
+          color: string;
+          bg: string;
+          startT: UTCTimestamp;
+          endT: UTCTimestamp;
+          high: number;
+          low: number;
+        }
+        const kzMap = new Map<string, KillzoneBucket>();
+        for (let i = fromIdx; i <= toIdx; i += 1) {
+          const bar = candles[i];
+          const dt = new Date(Number(bar.time) * 1000);
+          const dayKey = dt.toISOString().slice(0, 10);
+          const utcH = dt.getUTCHours();
+
+          let kzSpec: { key: string; label: string; color: string; bg: string } | null = null;
+          if (utcH >= 0 && utcH < 5) {
+            kzSpec = {
+              key: `asia:${dayKey}`,
+              label: 'ASIA KZ',
+              color: '#F59E0B',
+              bg: isLight ? 'rgba(245, 158, 11, 0.08)' : 'rgba(245, 158, 11, 0.10)',
+            };
+          } else if (utcH >= 7 && utcH < 10) {
+            kzSpec = {
+              key: `ldn:${dayKey}`,
+              label: 'LDN KZ',
+              color: '#0284C7',
+              bg: isLight ? 'rgba(2, 132, 199, 0.08)' : 'rgba(56, 189, 248, 0.10)',
+            };
+          } else if (utcH >= 12 && utcH < 16) {
+            kzSpec = {
+              key: `ny:${dayKey}`,
+              label: 'NY KZ',
+              color: '#10B981',
+              bg: isLight ? 'rgba(16, 185, 129, 0.08)' : 'rgba(16, 185, 129, 0.10)',
+            };
+          }
+          if (!kzSpec) continue;
+
+          const existing = kzMap.get(kzSpec.key);
+          if (!existing) {
+            kzMap.set(kzSpec.key, {
+              id: kzSpec.key,
+              label: kzSpec.label,
+              color: kzSpec.color,
+              bg: kzSpec.bg,
+              startT: bar.time,
+              endT: bar.time,
+              high: bar.high,
+              low: bar.low,
+            });
+          } else {
+            existing.endT = bar.time;
+            if (bar.high > existing.high) existing.high = bar.high;
+            if (bar.low < existing.low) existing.low = bar.low;
+          }
+        }
+
+        for (const kz of kzMap.values()) {
+          const x1 = toX(kz.startT);
+          const x2Raw = toX(kz.endT);
+          const y1 = toY(kz.high);
+          const y2 = toY(kz.low);
+          if (x1 === null || x2Raw === null || y1 === null || y2 === null) continue;
+          const xStart = Math.max(0, Math.min(x1, x2Raw) - 4);
+          const xEnd = Math.min(plotRight, Math.max(x1, x2Raw) + 8);
+          const boxW = xEnd - xStart;
+          if (boxW < 6) continue;
+          const topY = Math.min(y1, y2);
+          const boxH = Math.max(10, Math.abs(y2 - y1));
+
+          ctx.save();
+          ctx.fillStyle = kz.bg;
+          ctx.fillRect(xStart, topY, boxW, boxH);
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = kz.color;
+          ctx.lineWidth = 1;
+          ctx.globalAlpha = 0.65;
+          ctx.strokeRect(xStart, topY, boxW, boxH);
+          ctx.restore();
+
+          if (boxW >= 28 && topY >= 14 && topY <= height - 16) {
+            drawPillLabel(
+              kz.label,
+              Math.min(plotRight - 28, xStart + boxW * 0.5),
+              Math.max(16, topY - 8),
+              isLight ? 'rgba(255,255,255,0.92)' : 'rgba(15,22,38,0.90)',
+              kz.color,
+              kz.color,
+              { fontSize: 7.5, checkCollision: false }
+            );
+          }
+        }
+      }
+
+      // 1. Bollinger Bands Translucent Ribbon Fill + Squeeze Dots
       if (showBollinger && bbUpper.length >= 2 && bbLower.length >= 2) {
         const range = ts.getVisibleLogicalRange();
         const total = bbUpper.length;
@@ -321,6 +474,13 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         const end = range ? Math.min(total - 1, Math.ceil(range.to) + 5) : total - 1;
         const upperPts: Array<{ x: number; y: number }> = [];
         const lowerPts: Array<{ x: number; y: number }> = [];
+        const squeezeDots: Array<{ x: number; y: number }> = [];
+
+        let sqCache = squeezeCacheRef.current;
+        if (!sqCache || sqCache.key !== seriesCacheKey) {
+          sqCache = { key: seriesCacheKey, map: calcBollingerSqueezeTimes(candles, 20, 2, 1.5) };
+          squeezeCacheRef.current = sqCache;
+        }
 
         for (let i = start; i <= end; i += 1) {
           const u = bbUpper[i];
@@ -332,6 +492,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           if (x !== null && yu !== null && yl !== null) {
             upperPts.push({ x, y: yu });
             lowerPts.push({ x, y: yl });
+            if (sqCache.map.get(Number(u.time))) {
+              squeezeDots.push({ x, y: (yu + yl) * 0.5 });
+            }
           }
         }
 
@@ -348,9 +511,460 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           ctx.fillStyle = isLight ? 'rgba(59, 130, 246, 0.08)' : 'rgba(96, 165, 250, 0.08)';
           ctx.fill();
         }
+
+        if (squeezeDots.length > 0) {
+          ctx.save();
+          ctx.fillStyle = '#F59E0B';
+          for (const dot of squeezeDots) {
+            ctx.beginPath();
+            ctx.arc(dot.x, dot.y, 2.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+          const lastBbTime = bbUpper[bbUpper.length - 1]?.time;
+          if (lastBbTime && sqCache.map.get(Number(lastBbTime))) {
+            const lastDot = squeezeDots[squeezeDots.length - 1];
+            if (lastDot) {
+              drawPillLabel(
+                'SQUEEZE',
+                Math.min(plotRight - 36, lastDot.x),
+                Math.max(18, lastDot.y - 12),
+                isLight ? 'rgba(255,251,235,0.95)' : 'rgba(15,22,38,0.92)',
+                '#F59E0B',
+                '#D97706',
+                { fontSize: 7.5 }
+              );
+            }
+          }
+        }
       }
 
-      // 2. Visible Range Volume Profile (VPVR + POC/VAH/VAL)
+      // 1B. VWAP Bands (Session VWAP + SD 1 & SD 2)
+      if (showVwapBands && candles.length >= 3) {
+        let vwCache = vwapCacheRef.current;
+        if (!vwCache || vwCache.key !== seriesCacheKey) {
+          vwCache = { key: seriesCacheKey, points: calcVwapBandsSeries(candles) };
+          vwapCacheRef.current = vwCache;
+        }
+        const pts = vwCache.points;
+        if (pts.length >= 2) {
+          const range = ts.getVisibleLogicalRange();
+          const start = range ? Math.max(0, Math.floor(range.from) - 10) : 0;
+          const end = range ? Math.min(pts.length - 1, Math.ceil(range.to) + 5) : pts.length - 1;
+
+          const vwapCoords: Array<{ x: number; y: number }> = [];
+          const sd1Up: Array<{ x: number; y: number }> = [];
+          const sd1Dn: Array<{ x: number; y: number }> = [];
+          const sd2Up: Array<{ x: number; y: number }> = [];
+          const sd2Dn: Array<{ x: number; y: number }> = [];
+
+          for (let i = start; i <= end; i += 1) {
+            const pt = pts[i];
+            const x = toX(pt.time);
+            if (x === null || x < -20 || x > plotRight + 20) continue;
+            const yV = toY(pt.vwap);
+            const yU1 = toY(pt.sd1Upper);
+            const yL1 = toY(pt.sd1Lower);
+            const yU2 = toY(pt.sd2Upper);
+            const yL2 = toY(pt.sd2Lower);
+            if (yV !== null) vwapCoords.push({ x, y: yV });
+            if (yU1 !== null && yL1 !== null) {
+              sd1Up.push({ x, y: yU1 });
+              sd1Dn.push({ x, y: yL1 });
+            }
+            if (yU2 !== null && yL2 !== null) {
+              sd2Up.push({ x, y: yU2 });
+              sd2Dn.push({ x, y: yL2 });
+            }
+          }
+
+          if (sd2Up.length >= 2) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(sd2Up[0].x, sd2Up[0].y);
+            for (let i = 1; i < sd2Up.length; i += 1) ctx.lineTo(sd2Up[i].x, sd2Up[i].y);
+            for (let i = sd2Dn.length - 1; i >= 0; i -= 1) ctx.lineTo(sd2Dn[i].x, sd2Dn[i].y);
+            ctx.closePath();
+            ctx.fillStyle = isLight ? 'rgba(6, 182, 212, 0.06)' : 'rgba(34, 211, 238, 0.06)';
+            ctx.fill();
+
+            ctx.setLineDash([4, 3]);
+            ctx.strokeStyle = 'rgba(6, 182, 212, 0.55)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(sd2Up[0].x, sd2Up[0].y);
+            for (let i = 1; i < sd2Up.length; i += 1) ctx.lineTo(sd2Up[i].x, sd2Up[i].y);
+            ctx.moveTo(sd2Dn[0].x, sd2Dn[0].y);
+            for (let i = 1; i < sd2Dn.length; i += 1) ctx.lineTo(sd2Dn[i].x, sd2Dn[i].y);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          if (sd1Up.length >= 2) {
+            ctx.save();
+            ctx.fillStyle = isLight ? 'rgba(6, 182, 212, 0.08)' : 'rgba(34, 211, 238, 0.08)';
+            ctx.beginPath();
+            ctx.moveTo(sd1Up[0].x, sd1Up[0].y);
+            for (let i = 1; i < sd1Up.length; i += 1) ctx.lineTo(sd1Up[i].x, sd1Up[i].y);
+            for (let i = sd1Dn.length - 1; i >= 0; i -= 1) ctx.lineTo(sd1Dn[i].x, sd1Dn[i].y);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.setLineDash([2, 2]);
+            ctx.strokeStyle = 'rgba(6, 182, 212, 0.72)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(sd1Up[0].x, sd1Up[0].y);
+            for (let i = 1; i < sd1Up.length; i += 1) ctx.lineTo(sd1Up[i].x, sd1Up[i].y);
+            ctx.moveTo(sd1Dn[0].x, sd1Dn[0].y);
+            for (let i = 1; i < sd1Dn.length; i += 1) ctx.lineTo(sd1Dn[i].x, sd1Dn[i].y);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          if (vwapCoords.length >= 2) {
+            ctx.save();
+            ctx.strokeStyle = '#06B6D4';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.moveTo(vwapCoords[0].x, vwapCoords[0].y);
+            for (let i = 1; i < vwapCoords.length; i += 1) ctx.lineTo(vwapCoords[i].x, vwapCoords[i].y);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
+      // 1C. Ichimoku Cloud (Kumo Fill + Tenkan + Kijun + Chikou)
+      if (showIchimoku && candles.length >= 16) {
+        let ichiCache = ichimokuCacheRef.current;
+        if (!ichiCache || ichiCache.key !== seriesCacheKey) {
+          ichiCache = { key: seriesCacheKey, points: calcIchimokuSeries(candles) };
+          ichimokuCacheRef.current = ichiCache;
+        }
+        const pts = ichiCache.points;
+        if (pts.length >= 2) {
+          const range = ts.getVisibleLogicalRange();
+          const start = range ? Math.max(0, Math.floor(range.from) - 10) : 0;
+          const end = range ? Math.min(pts.length - 1, Math.ceil(range.to) + 5) : pts.length - 1;
+
+          // Kumo Cloud Segment Shading
+          for (let i = start + 1; i <= end; i += 1) {
+            const prev = pts[i - 1];
+            const curr = pts[i];
+            if (prev.spanA === null || prev.spanB === null || curr.spanA === null || curr.spanB === null) {
+              continue;
+            }
+            const x1 = toX(prev.time);
+            const x2 = toX(curr.time);
+            const yA1 = toY(prev.spanA);
+            const yB1 = toY(prev.spanB);
+            const yA2 = toY(curr.spanA);
+            const yB2 = toY(curr.spanB);
+            if (x1 === null || x2 === null || yA1 === null || yB1 === null || yA2 === null || yB2 === null) {
+              continue;
+            }
+            const bullCloud = (curr.spanA + prev.spanA) >= (curr.spanB + prev.spanB);
+            ctx.beginPath();
+            ctx.moveTo(x1, yA1);
+            ctx.lineTo(x2, yA2);
+            ctx.lineTo(x2, yB2);
+            ctx.lineTo(x1, yB1);
+            ctx.closePath();
+            ctx.fillStyle = bullCloud
+              ? isLight
+                ? 'rgba(16, 185, 129, 0.14)'
+                : 'rgba(16, 185, 129, 0.16)'
+              : isLight
+                ? 'rgba(244, 63, 94, 0.14)'
+                : 'rgba(244, 63, 94, 0.16)';
+            ctx.fill();
+          }
+
+          const drawIchiLine = (
+            selector: (p: IchimokuPoint) => number | null,
+            color: string,
+            lineWidth: number,
+            dashed = false
+          ) => {
+            ctx.save();
+            ctx.strokeStyle = color;
+            ctx.lineWidth = lineWidth;
+            if (dashed) ctx.setLineDash([3, 3]);
+            ctx.beginPath();
+            let started = false;
+            for (let i = start; i <= end; i += 1) {
+              const v = selector(pts[i]);
+              if (v === null) {
+                started = false;
+                continue;
+              }
+              const x = toX(pts[i].time);
+              const y = toY(v);
+              if (x === null || y === null) {
+                started = false;
+                continue;
+              }
+              if (!started) {
+                ctx.moveTo(x, y);
+                started = true;
+              } else {
+                ctx.lineTo(x, y);
+              }
+            }
+            ctx.stroke();
+            ctx.restore();
+          };
+
+          drawIchiLine((p) => p.spanA, 'rgba(16, 185, 129, 0.72)', 1);
+          drawIchiLine((p) => p.spanB, 'rgba(244, 63, 94, 0.72)', 1);
+          drawIchiLine((p) => p.tenkan, '#0284C7', 1.4);
+          drawIchiLine((p) => p.kijun, '#F59E0B', 1.5);
+          drawIchiLine((p) => p.chikou, 'rgba(139, 92, 246, 0.72)', 1.1, true);
+        }
+      }
+
+      // 1D. Supertrend + Buy/Sell Signal Pills
+      if (showSupertrend && candles.length >= 14) {
+        let stCache = supertrendCacheRef.current;
+        if (!stCache || stCache.key !== seriesCacheKey) {
+          stCache = { key: seriesCacheKey, points: calcSupertrendSeries(candles, 10, 3) };
+          supertrendCacheRef.current = stCache;
+        }
+        const pts = stCache.points;
+        if (pts.length >= 2) {
+          const candleMap = new Map<number, TerminalCandle>(candles.map((c) => [Number(c.time), c]));
+          ctx.save();
+          ctx.lineWidth = 2;
+          for (let i = 1; i < pts.length; i += 1) {
+            const p0 = pts[i - 1];
+            const p1 = pts[i];
+            const x0 = toX(p0.time);
+            const y0 = toY(p0.value);
+            const x1 = toX(p1.time);
+            const y1 = toY(p1.value);
+            if (x0 === null || y0 === null || x1 === null || y1 === null) continue;
+            if (x1 < -15 || x0 > plotRight + 15) continue;
+            ctx.strokeStyle = p1.trend === 1 ? '#10B981' : '#F43F5E';
+            ctx.beginPath();
+            if (p0.trend === p1.trend) {
+              ctx.moveTo(x0, y0);
+              ctx.lineTo(x1, y1);
+            } else {
+              ctx.moveTo(x1, y1);
+              ctx.lineTo(x1 + 2, y1);
+            }
+            ctx.stroke();
+          }
+          ctx.restore();
+
+          // Render Buy / Sell reversal badges
+          for (let i = 0; i < pts.length; i += 1) {
+            const p = pts[i];
+            if (!p.signal) continue;
+            const x = toX(p.time);
+            if (x === null || x < 12 || x > plotRight - 14) continue;
+            const bar = candleMap.get(Number(p.time));
+            const anchorPrice = bar ? (p.signal === 'BUY' ? bar.low : bar.high) : p.value;
+            const y = toY(anchorPrice);
+            if (y === null || y < 14 || y > height - 14) continue;
+            const isBuy = p.signal === 'BUY';
+            drawPillLabel(
+              isBuy ? '▲ BUY' : '▼ SELL',
+              x,
+              isBuy ? y + 14 : y - 14,
+              isBuy ? '#10B981' : '#F43F5E',
+              isBuy ? '#059669' : '#E11D48',
+              '#FFFFFF',
+              { fontSize: 8 }
+            );
+          }
+        }
+      }
+
+      // 1E. LuxAlgo-Style Smart Signal & Dynamic Cloud Engine (Cloud + Confirmed BUY/SELL + Entry/SL/TP1/TP2)
+      if (showLuxAlgo && candles.length >= 28) {
+        let luxCache = luxAlgoCacheRef.current;
+        const luxKey = `${seriesCacheKey}:${precision}`;
+        if (!luxCache || luxCache.key !== luxKey) {
+          luxCache = { key: luxKey, data: calcLuxAlgoEngine(candles, precision) };
+          luxAlgoCacheRef.current = luxCache;
+        }
+        const { cloud, signals, activeLevels } = luxCache.data;
+        if (cloud.length >= 2) {
+          // Draw smooth emerald / crimson ATR volatility cloud segments
+          for (let i = 1; i < cloud.length; i += 1) {
+            const p0 = cloud[i - 1];
+            const p1 = cloud[i];
+            const x0 = toX(p0.time);
+            const x1 = toX(p1.time);
+            if (x0 === null || x1 === null || x1 < -20 || x0 > plotRight + 20) continue;
+            const yU0 = toY(p0.upper);
+            const yL0 = toY(p0.lower);
+            const yU1 = toY(p1.upper);
+            const yL1 = toY(p1.lower);
+            const yF0 = toY(p0.fast);
+            const yF1 = toY(p1.fast);
+            const yS0 = toY(p0.slow);
+            const yS1 = toY(p1.slow);
+            if (yU0 === null || yL0 === null || yU1 === null || yL1 === null) continue;
+
+            const bull = p1.trend === 1;
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(x0, yU0);
+            ctx.lineTo(x1, yU1);
+            ctx.lineTo(x1, yL1);
+            ctx.lineTo(x0, yL0);
+            ctx.closePath();
+            ctx.fillStyle = bull
+              ? isLight
+                ? 'rgba(16, 185, 129, 0.13)'
+                : 'rgba(16, 185, 129, 0.16)'
+              : isLight
+                ? 'rgba(244, 63, 94, 0.13)'
+                : 'rgba(244, 63, 94, 0.16)';
+            ctx.fill();
+
+            ctx.strokeStyle = bull ? 'rgba(16, 185, 129, 0.52)' : 'rgba(244, 63, 94, 0.52)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(x0, yU0);
+            ctx.lineTo(x1, yU1);
+            ctx.moveTo(x0, yL0);
+            ctx.lineTo(x1, yL1);
+            ctx.stroke();
+
+            if (yF0 !== null && yF1 !== null && yS0 !== null && yS1 !== null) {
+              ctx.strokeStyle = bull ? '#10B981' : '#F43F5E';
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.moveTo(x0, yF0);
+              ctx.lineTo(x1, yF1);
+              ctx.stroke();
+
+              ctx.strokeStyle = bull ? 'rgba(5, 150, 105, 0.7)' : 'rgba(225, 29, 72, 0.7)';
+              ctx.lineWidth = 1.25;
+              ctx.beginPath();
+              ctx.moveTo(x0, yS0);
+              ctx.lineTo(x1, yS1);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
+          // Plot high-confirmation BUY / SELL badges
+          const maxSignals = isCompactMobile ? 4 : 8;
+          const visibleSignals = signals.slice(-maxSignals);
+          for (const sig of visibleSignals) {
+            const x = toX(sig.time);
+            const y = toY(sig.price);
+            if (x === null || y === null || x < 14 || x > plotRight - 14) continue;
+            if (y < 14 || y > height - 14) continue;
+            const isBuy = sig.side === 'BUY';
+            drawPillLabel(
+              isBuy ? '▲ BUY' : '▼ SELL',
+              x,
+              isBuy ? y + 16 : y - 16,
+              isBuy ? '#10B981' : '#F43F5E',
+              isBuy ? '#059669' : '#E11D48',
+              '#FFFFFF',
+              { fontSize: 8.5 }
+            );
+          }
+
+          // Draw auto Entry / SL / TP1 / TP2 levels for latest confirmed signal
+          if (activeLevels) {
+            const xStartRaw = toX(activeLevels.signalTime);
+            const xStart = xStartRaw !== null ? Math.max(8, Math.min(plotRight - 40, xStartRaw)) : Math.max(8, plotRight * 0.45);
+            const levelRows = [
+              { label: 'ENTRY', price: activeLevels.entry, color: '#0284C7', dashed: false },
+              { label: 'SL', price: activeLevels.sl, color: '#F43F5E', dashed: true },
+              { label: 'TP1', price: activeLevels.tp1, color: '#10B981', dashed: true },
+              { label: 'TP2', price: activeLevels.tp2, color: '#059669', dashed: true },
+            ];
+            for (const row of levelRows) {
+              const py = toY(row.price);
+              if (py === null || py < 8 || py > height - 8) continue;
+              ctx.save();
+              ctx.strokeStyle = row.color;
+              ctx.lineWidth = row.label === 'ENTRY' ? 1.4 : 1.15;
+              if (row.dashed) ctx.setLineDash([5, 3]);
+              ctx.beginPath();
+              ctx.moveTo(xStart, py);
+              ctx.lineTo(plotRight, py);
+              ctx.stroke();
+              ctx.restore();
+
+              if (canPlaceRightTag(py, 15)) {
+                usedRightYs.push(py);
+                drawPillLabel(
+                  `${row.label} ${row.price.toFixed(precision)}`,
+                  plotRight - 6,
+                  py,
+                  isLight ? 'rgba(255,255,255,0.96)' : 'rgba(15,22,38,0.92)',
+                  row.color,
+                  row.color,
+                  { align: 'right', fontSize: 8 }
+                );
+              }
+            }
+          }
+        }
+      }
+
+      // 1F. Institutional Footprint Imbalance Candle Highlights (CVD Order-Flow)
+      if (showCvdFootprint && candles.length >= 6) {
+        let cvdCache = cvdCacheRef.current;
+        const cvdKey = `${seriesCacheKey}:v${liveDeltaVersion}`;
+        if (!cvdCache || cvdCache.key !== cvdKey) {
+          cvdCache = { key: cvdKey, data: calcCvdFootprintEngine(candles, liveDeltaMap) };
+          cvdCacheRef.current = cvdCache;
+        }
+        const range = ts.getVisibleLogicalRange();
+        const fromIdx = range ? Math.max(0, Math.floor(range.from) - 2) : Math.max(0, candles.length - 80);
+        const toIdx = range ? Math.min(candles.length - 1, Math.ceil(range.to) + 2) : candles.length - 1;
+        const stepPx =
+          candles.length >= 2 && toX(candles[candles.length - 1].time) !== null && toX(candles[candles.length - 2].time) !== null
+            ? Math.abs((toX(candles[candles.length - 1].time) ?? 0) - (toX(candles[candles.length - 2].time) ?? 0))
+            : 8;
+        const halfBarW = Math.max(2.5, Math.min(8, stepPx * 0.36));
+
+        for (let i = fromIdx; i <= toIdx; i += 1) {
+          const bar = candles[i];
+          const imb = cvdCache.data.imbalanceByTime.get(Number(bar.time));
+          if (!imb) continue;
+          const x = toX(bar.time);
+          const yHi = toY(bar.high);
+          const yLo = toY(bar.low);
+          if (x === null || yHi === null || yLo === null || x < 4 || x > plotRight - 4) continue;
+          const isBuyImb = imb === 'BUY';
+          const boxTop = Math.min(yHi, yLo) - 2;
+          const boxH = Math.max(6, Math.abs(yLo - yHi) + 4);
+
+          ctx.save();
+          ctx.fillStyle = isBuyImb ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)';
+          ctx.strokeStyle = isBuyImb ? '#10B981' : '#F43F5E';
+          ctx.lineWidth = 1;
+          ctx.fillRect(x - halfBarW - 1.5, boxTop, halfBarW * 2 + 3, boxH);
+          ctx.strokeRect(x - halfBarW - 1.5, boxTop, halfBarW * 2 + 3, boxH);
+          ctx.restore();
+
+          if (i >= toIdx - 18) {
+            drawPillLabel(
+              isBuyImb ? '▲ Δ' : '▼ Δ',
+              x,
+              isBuyImb ? yLo + 13 : yHi - 13,
+              isLight ? 'rgba(255,255,255,0.94)' : 'rgba(15,22,38,0.92)',
+              isBuyImb ? '#10B981' : '#F43F5E',
+              isBuyImb ? '#059669' : '#E11D48',
+              { fontSize: 7.5 }
+            );
+          }
+        }
+      }
+
+      // 2. Visible Range Volume Profile (VPVR + Golden POC (Point of Control))
       if (showVolumeProfile && candles.length > 0) {
         const range = ts.getVisibleLogicalRange();
         const fromIdx = range ? Math.max(0, Math.floor(range.from)) : 0;
@@ -370,7 +984,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         }
 
         if (vp.maxVol > 0) {
-          const maxBarW = Math.min(84, width * 0.19);
+          const maxBarW = Math.min(86, width * 0.19);
           ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.08)' : 'rgba(148, 163, 184, 0.12)';
           ctx.fillRect(plotRight - 1, 8, 1, Math.max(20, height - 16));
 
@@ -391,18 +1005,18 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
 
             if (bearW > 0) {
               ctx.fillStyle = b.isPoc
-                ? 'rgba(245, 158, 11, 0.55)'
+                ? 'rgba(245, 158, 11, 0.60)'
                 : inValueArea
-                  ? 'rgba(242, 54, 69, 0.34)'
-                  : 'rgba(242, 54, 69, 0.16)';
+                  ? 'rgba(244, 63, 94, 0.34)'
+                  : 'rgba(244, 63, 94, 0.16)';
               ctx.fillRect(plotRight - bullW - bearW, y, bearW, h);
             }
             if (bullW > 0) {
               ctx.fillStyle = b.isPoc
-                ? 'rgba(245, 158, 11, 0.72)'
+                ? 'rgba(245, 158, 11, 0.78)'
                 : inValueArea
-                  ? 'rgba(8, 153, 129, 0.40)'
-                  : 'rgba(8, 153, 129, 0.20)';
+                  ? 'rgba(16, 185, 129, 0.42)'
+                  : 'rgba(16, 185, 129, 0.20)';
               ctx.fillRect(plotRight - bullW, y, bullW, h);
             }
           }
@@ -418,9 +1032,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           const py = toY(m.price);
           if (py !== null && py >= 6 && py <= height - 6) {
             ctx.save();
-            ctx.setLineDash([4, 3]);
+            ctx.setLineDash(m.label === 'POC' ? [6, 4] : [3, 3]);
             ctx.strokeStyle = m.color;
-            ctx.lineWidth = m.label === 'POC' ? 1.1 : 0.8;
+            ctx.lineWidth = m.label === 'POC' ? 1.5 : 0.85;
             ctx.beginPath();
             ctx.moveTo(0, py);
             ctx.lineTo(plotRight, py);
@@ -429,14 +1043,17 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
 
             if (m.label === 'POC' && canPlaceRightTag(py, 18)) {
               usedRightYs.push(py);
+              const pocText = isCompactMobile
+                ? `POC (Point of Control) ${m.price.toFixed(precision)}`
+                : `POC (Point of Control) • ${m.price.toFixed(precision)}`;
               drawPillLabel(
-                `POC ${m.price.toFixed(precision)}`,
+                pocText,
                 plotRight - 6,
-                py - 9,
-                isLight ? 'rgba(255,251,235,0.96)' : 'rgba(17,22,33,0.92)',
-                m.color,
-                m.color,
-                { align: 'right', fontSize: 9 }
+                py - 10,
+                isLight ? 'rgba(255,251,235,0.98)' : 'rgba(17,22,33,0.94)',
+                '#F59E0B',
+                '#D97706',
+                { align: 'right', fontSize: 8.5, checkCollision: false }
               );
             }
           }
@@ -722,23 +1339,27 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
               ctx.strokeStyle = isSelected
                 ? '#F59E0B'
                 : isMit
-                  ? 'rgba(148, 163, 184, 0.25)'
+                  ? 'rgba(148, 163, 184, 0.45)'
                   : item.color;
-              ctx.lineWidth = isSelected ? 2 : 1;
+              ctx.lineWidth = isSelected ? 2 : 1.1;
               if (item.dashed) ctx.setLineDash([4, 3]);
               ctx.fillRect(drawX1, drawY, drawW, drawH);
               ctx.strokeRect(drawX1, drawY, drawW, drawH);
               ctx.restore();
 
-              if (!isMit && (drawH >= 7 || isSelected)) {
-                const tag = item.subLabel ? `${item.label} ${item.subLabel}` : item.label;
+              if (drawH >= 6 || isSelected) {
+                const tag = isMit
+                  ? `${item.label} (Mit)`
+                  : item.subLabel
+                    ? `${item.label} ${item.subLabel}`
+                    : item.label;
                 drawPillLabel(
                   tag,
                   Math.min(plotRight - 42, drawX1 + 10),
                   drawY + drawH / 2,
-                  isLight ? 'rgba(255,255,255,0.94)' : 'rgba(13,17,23,0.9)',
-                  item.color,
-                  item.color,
+                  isLight ? 'rgba(255,255,255,0.92)' : 'rgba(13,17,23,0.9)',
+                  isMit ? 'rgba(148, 163, 184, 0.7)' : item.color,
+                  isMit ? '#64748B' : item.color,
                   { align: 'left', fontSize: 8 }
                 );
               }
@@ -1386,6 +2007,127 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       }
     }
 
+    // 7D. AI Multi-Confirmation Risk-to-Reward Shaded Boxes & Solid SL / ENTRY / TP 1 / TP 2 Pills
+    if (aiTradeSetup && aiTradeSetup.actionable && aiTradeSetup.entry !== null) {
+      const { entry, sl, tp1, tp2, isLocked } = aiTradeSetup;
+      const liveBarTime = candles[candles.length - 1]?.time;
+      const liveBarX = liveBarTime !== undefined ? toX(liveBarTime) : null;
+      const boxLeft =
+        liveBarX !== null
+          ? Math.max(12, Math.min(plotRight - 92, liveBarX - 18))
+          : Math.max(12, plotRight - 134);
+      const boxRight = Math.max(boxLeft + 68, plotRight - 4);
+      const boxW = boxRight - boxLeft;
+
+      const rawEntryY = toY(entry);
+      const clampY = (y: number | null): number | null =>
+        y === null ? null : Math.max(4, Math.min(height - 4, y));
+
+      if (!isLocked && sl !== null && tp1 !== null && tp2 !== null) {
+        const yEntryC = clampY(rawEntryY);
+        const ySlC = clampY(toY(sl));
+        const yTp1C = clampY(toY(tp1));
+        const yTp2C = clampY(toY(tp2));
+
+        // Shaded Red Risk Box (ENTRY -> SL)
+        if (yEntryC !== null && ySlC !== null && Math.abs(ySlC - yEntryC) >= 2) {
+          const topR = Math.min(yEntryC, ySlC);
+          const hR = Math.abs(ySlC - yEntryC);
+          ctx.save();
+          ctx.fillStyle = isLight ? 'rgba(244, 63, 94, 0.13)' : 'rgba(244, 63, 94, 0.20)';
+          ctx.strokeStyle = 'rgba(244, 63, 94, 0.42)';
+          ctx.lineWidth = 1;
+          ctx.fillRect(boxLeft, topR, boxW, hR);
+          ctx.strokeRect(boxLeft, topR, boxW, hR);
+          ctx.restore();
+        }
+
+        // Shaded Green Reward Box 1 (ENTRY -> TP 1, 1:1.5 RR)
+        if (yEntryC !== null && yTp1C !== null && Math.abs(yTp1C - yEntryC) >= 2) {
+          const topG1 = Math.min(yEntryC, yTp1C);
+          const hG1 = Math.abs(yTp1C - yEntryC);
+          ctx.save();
+          ctx.fillStyle = isLight ? 'rgba(16, 185, 129, 0.16)' : 'rgba(16, 185, 129, 0.22)';
+          ctx.strokeStyle = 'rgba(16, 185, 129, 0.45)';
+          ctx.lineWidth = 1;
+          ctx.fillRect(boxLeft, topG1, boxW, hG1);
+          ctx.strokeRect(boxLeft, topG1, boxW, hG1);
+          ctx.restore();
+        }
+
+        // Shaded Green Reward Box 2 (TP 1 -> TP 2, 1:3 RR)
+        if (yTp1C !== null && yTp2C !== null && Math.abs(yTp2C - yTp1C) >= 2) {
+          const topG2 = Math.min(yTp1C, yTp2C);
+          const hG2 = Math.abs(yTp2C - yTp1C);
+          ctx.save();
+          ctx.fillStyle = isLight ? 'rgba(16, 185, 129, 0.09)' : 'rgba(16, 185, 129, 0.13)';
+          ctx.strokeStyle = 'rgba(5, 150, 105, 0.40)';
+          ctx.lineWidth = 1;
+          ctx.fillRect(boxLeft, topG2, boxW, hG2);
+          ctx.strokeRect(boxLeft, topG2, boxW, hG2);
+          ctx.restore();
+        }
+
+        // Horizontal Guide Lines + Solid Pills
+        const levelSpecs: Array<{
+          label: string;
+          price: number;
+          bg: string;
+          border: string;
+          text: string;
+          dashed: boolean;
+        }> = [
+          { label: 'TP 2', price: tp2, bg: '#047857', border: '#065F46', text: '#FFFFFF', dashed: true },
+          { label: 'TP 1', price: tp1, bg: '#10B981', border: '#059669', text: '#FFFFFF', dashed: true },
+          { label: 'ENTRY', price: entry, bg: '#F59E0B', border: '#D97706', text: '#0F172A', dashed: false },
+          { label: 'SL', price: sl, bg: '#F43F5E', border: '#E11D48', text: '#FFFFFF', dashed: true },
+        ];
+
+        for (const lv of levelSpecs) {
+          const rawY = toY(lv.price);
+          if (rawY === null || rawY < 6 || rawY > height - 6) continue;
+          ctx.save();
+          ctx.strokeStyle = lv.bg;
+          ctx.lineWidth = lv.label === 'ENTRY' ? 1.8 : 1.35;
+          if (lv.dashed) ctx.setLineDash([5, 3]);
+          ctx.beginPath();
+          ctx.moveTo(boxLeft, rawY);
+          ctx.lineTo(plotRight, rawY);
+          ctx.stroke();
+          ctx.restore();
+
+          drawPillLabel(
+            lv.label,
+            boxLeft + 6,
+            rawY,
+            lv.bg,
+            lv.border,
+            lv.text,
+            { align: 'left', fontSize: isCompactMobile ? 8 : 8.5, checkCollision: true }
+          );
+        }
+      } else if (rawEntryY !== null && rawEntryY >= 6 && rawEntryY <= height - 6) {
+        ctx.save();
+        ctx.strokeStyle = '#F59E0B';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(boxLeft, rawEntryY);
+        ctx.lineTo(plotRight, rawEntryY);
+        ctx.stroke();
+        ctx.restore();
+
+        drawPillLabel(
+          'ENTRY',
+          boxLeft + 6,
+          rawEntryY,
+          '#F59E0B',
+          '#D97706',
+          '#0F172A',
+          { align: 'left', fontSize: isCompactMobile ? 8 : 8.5, checkCollision: true }
+        );
+      }
+    }
+
     // 8. Live Price Pulse Anchor synced with Lightweight Charts priceLine
     if (liveY !== null && liveY >= 0 && liveY <= height && candles.length > 0) {
       const lastBar = candles[candles.length - 1];
@@ -1642,6 +2384,13 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     props.showLiquidityPools,
     props.showFibWaves,
     props.showGhostCandles,
+    props.showSupertrend,
+    props.showIchimoku,
+    props.showVwapBands,
+    props.showKillzones,
+    props.showLuxAlgo,
+    props.showCvdFootprint,
+    props.liveDeltaVersion,
     props.focusMode,
     props.keyLevels,
     props.liquidityPools,
@@ -1650,10 +2399,14 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     props.elliottWyckoff,
     props.zoneMitigations,
     props.ghostPath,
+    props.aiTradeSetup,
     props.spikeMarkers,
     props.userTrendlines,
     props.userDrawings,
     props.pendingTrendPoint,
+    props.pipSize,
+    props.contractSize,
+    props.defaultLot,
     props.precision,
     props.themeMode,
     props.livePrice,

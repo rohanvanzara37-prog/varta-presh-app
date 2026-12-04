@@ -31,6 +31,22 @@ export interface ChartSettingsOverlays {
   onToggleFibWaves?: () => void;
   showGhostCandles?: boolean;
   onToggleGhostCandles?: () => void;
+  showSupertrend?: boolean;
+  onToggleSupertrend?: () => void;
+  showIchimoku?: boolean;
+  onToggleIchimoku?: () => void;
+  showVwapBands?: boolean;
+  onToggleVwapBands?: () => void;
+  showMacdStochRsi?: boolean;
+  onToggleMacdStochRsi?: () => void;
+  showKillzones?: boolean;
+  onToggleKillzones?: () => void;
+  showLuxAlgo?: boolean;
+  onToggleLuxAlgo?: () => void;
+  showMarketCipher?: boolean;
+  onToggleMarketCipher?: () => void;
+  showCvdFootprint?: boolean;
+  onToggleCvdFootprint?: () => void;
   showGrid?: boolean;
   onToggleGrid?: () => void;
 }
@@ -167,13 +183,91 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
           checked: overlays.showVolumeProfile,
           onToggle: overlays.onToggleVolumeProfile,
         },
+        ...(overlays.onToggleSupertrend
+          ? [
+              {
+                label: 'Supertrend (Buy / Sell Signals)',
+                checked: Boolean(overlays.showSupertrend),
+                onToggle: overlays.onToggleSupertrend,
+              },
+            ]
+          : []),
+        ...(overlays.onToggleIchimoku
+          ? [
+              {
+                label: 'Ichimoku Cloud (Kumo)',
+                checked: Boolean(overlays.showIchimoku),
+                onToggle: overlays.onToggleIchimoku,
+              },
+            ]
+          : []),
+        ...(overlays.onToggleVwapBands
+          ? [
+              {
+                label: 'VWAP Bands (SD 1 & 2)',
+                checked: Boolean(overlays.showVwapBands),
+                onToggle: overlays.onToggleVwapBands,
+              },
+            ]
+          : []),
+        ...(overlays.onToggleMacdStochRsi
+          ? [
+              {
+                label: 'MACD + Stochastic RSI Pane',
+                checked: Boolean(overlays.showMacdStochRsi),
+                onToggle: overlays.onToggleMacdStochRsi,
+              },
+            ]
+          : []),
+        ...(overlays.onToggleKillzones
+          ? [
+              {
+                label: 'Session Killzones (Asian / London / NY)',
+                checked: Boolean(overlays.showKillzones),
+                onToggle: overlays.onToggleKillzones,
+              },
+            ]
+          : []),
+        ...(overlays.onToggleLuxAlgo
+          ? [
+              {
+                label: 'LuxAlgo Signals & Dynamic Cloud',
+                description: 'EMA+ATR cloud with aligned BUY/SELL & TP/SL',
+                checked: Boolean(overlays.showLuxAlgo),
+                onToggle: overlays.onToggleLuxAlgo,
+              },
+            ]
+          : []),
+        ...(overlays.onToggleMarketCipher
+          ? [
+              {
+                label: 'Market Cipher Money Flow Wave',
+                description: 'Sub-pane oscillator with green/red reversal dots',
+                checked: Boolean(overlays.showMarketCipher),
+                onToggle: overlays.onToggleMarketCipher,
+              },
+            ]
+          : []),
+        ...(overlays.onToggleCvdFootprint
+          ? [
+              {
+                label: 'CVD & Footprint Imbalance Meter',
+                description: 'Real-time net buy/sell volume delta & candle imbalances',
+                checked: Boolean(overlays.showCvdFootprint),
+                onToggle: overlays.onToggleCvdFootprint,
+              },
+            ]
+          : []),
       ]
     : [];
 
   return (
     <div
       className="fixed inset-0 z-[130] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+      onPointerDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
       onClick={(e) => {
+        e.stopPropagation();
         if (e.target === e.currentTarget) onClose();
       }}
     >
@@ -181,6 +275,9 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Chart Settings"
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
         className="vp-glass-card vp-modal-in w-full max-w-md rounded-2xl overflow-hidden"
         style={{
           color: 'var(--vp-text)',
@@ -201,7 +298,10 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={(e) => {
+              e.stopPropagation();
+              onClose();
+            }}
             aria-label="Close Chart Settings"
             className="vp-pill-btn flex h-8 w-8 items-center justify-center border cursor-pointer"
             style={{
@@ -215,7 +315,10 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-4 space-y-4 max-h-[75vh] overflow-y-auto">
+        <div
+          className="p-4 space-y-4 max-h-[75vh] overflow-y-auto"
+          style={{ touchAction: 'pan-y' }}
+        >
           {/* Appearance / Theme Section */}
           <div className="space-y-2.5">
             <span
@@ -246,7 +349,10 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
                   role="switch"
                   aria-checked={isLight}
                   aria-label="Theme"
-                  onClick={() => onChangeThemeMode(nextTheme)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onChangeThemeMode(nextTheme);
+                  }}
                   className="vp-pill-btn inline-flex min-h-[36px] items-center gap-2 border px-3.5 text-xs font-bold cursor-pointer shrink-0 shadow-[0_0_16px_rgba(245,158,11,0.25)]"
                   style={{
                     backgroundColor: 'var(--vp-primary)',
@@ -272,7 +378,10 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => onChangeThemeMode('dark')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onChangeThemeMode('dark');
+                  }}
                   aria-pressed={!isLight}
                   className="vp-pill-btn flex items-center gap-2 border px-3 py-2 text-xs font-semibold cursor-pointer"
                   style={{
@@ -290,7 +399,10 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => onChangeThemeMode('light')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onChangeThemeMode('light');
+                  }}
                   aria-pressed={isLight}
                   className="vp-pill-btn flex items-center gap-2 border px-3 py-2 text-xs font-semibold cursor-pointer"
                   style={{
@@ -332,7 +444,10 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
                     type="button"
                     role="switch"
                     aria-checked={item.checked}
-                    onClick={item.onToggle}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      item.onToggle();
+                    }}
                     className="w-full flex items-center justify-between gap-3 px-3 py-2.5 text-xs font-semibold cursor-pointer transition-colors text-left"
                     style={{ borderColor: 'var(--vp-border)' }}
                   >

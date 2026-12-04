@@ -85,6 +85,13 @@ export function useAutoChartDrawingEditor({
     loadAutoDrawOverrides()
   );
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const instanceIdRef = useRef<string>(
+    `ad_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`
+  );
+  const autoDrawConfigRef = useRef<AutoDrawingConfig>(autoDrawConfig);
+  autoDrawConfigRef.current = autoDrawConfig;
+  const scopedOverridesRef = useRef<ScopedAutoDrawingOverrides>(scopedOverrides);
+  scopedOverridesRef.current = scopedOverrides;
 
   const scopeKey = getAutoDrawScopeKey(symbol, timeframe);
   const currentOverrides: AutoDrawingOverridesMap = scopedOverrides[scopeKey] ?? {};
@@ -94,33 +101,41 @@ export function useAutoChartDrawingEditor({
     setSelectedId(null);
   }, [symbol, timeframe, disabled]);
 
-  // Keep Chart and AI Analysis in sync when config/edits are updated in either view
+  // Keep Chart and AI Analysis in sync when config/edits are updated in another hook instance
   useEffect(() => {
-    const onSync = () => {
-      setAutoDrawConfig(loadAutoDrawConfig());
-      setScopedOverrides(loadAutoDrawOverrides());
+    const onSync = (event: Event) => {
+      const detail = (event as CustomEvent<{ sourceId?: string }>).detail;
+      if (detail?.sourceId === instanceIdRef.current) return;
+      const nextCfg = loadAutoDrawConfig();
+      const nextOv = loadAutoDrawOverrides();
+      autoDrawConfigRef.current = nextCfg;
+      scopedOverridesRef.current = nextOv;
+      setAutoDrawConfig(nextCfg);
+      setScopedOverrides(nextOv);
     };
     window.addEventListener(SYNC_EVENT_NAME, onSync);
     return () => window.removeEventListener(SYNC_EVENT_NAME, onSync);
   }, []);
 
   const persistConfig = useCallback((updater: (prev: AutoDrawingConfig) => AutoDrawingConfig) => {
-    setAutoDrawConfig((prev) => {
-      const next = updater(prev);
-      saveAutoDrawConfig(next);
-      window.dispatchEvent(new CustomEvent(SYNC_EVENT_NAME));
-      return next;
-    });
+    const next = updater(autoDrawConfigRef.current);
+    autoDrawConfigRef.current = next;
+    saveAutoDrawConfig(next);
+    setAutoDrawConfig(next);
+    window.dispatchEvent(
+      new CustomEvent(SYNC_EVENT_NAME, { detail: { sourceId: instanceIdRef.current } })
+    );
   }, []);
 
   const persistOverrides = useCallback(
     (updater: (prev: ScopedAutoDrawingOverrides) => ScopedAutoDrawingOverrides) => {
-      setScopedOverrides((prev) => {
-        const next = updater(prev);
-        saveAutoDrawOverrides(next);
-        window.dispatchEvent(new CustomEvent(SYNC_EVENT_NAME));
-        return next;
-      });
+      const next = updater(scopedOverridesRef.current);
+      scopedOverridesRef.current = next;
+      saveAutoDrawOverrides(next);
+      setScopedOverrides(next);
+      window.dispatchEvent(
+        new CustomEvent(SYNC_EVENT_NAME, { detail: { sourceId: instanceIdRef.current } })
+      );
     },
     []
   );
@@ -163,10 +178,23 @@ export function useAutoChartDrawingEditor({
 
   const toggleMaster = useCallback(
     (force?: boolean) => {
-      persistConfig((prev) => ({
-        ...prev,
-        enabled: typeof force === 'boolean' ? force : !prev.enabled,
-      }));
+      persistConfig((prev) => {
+        const nextEnabled = typeof force === 'boolean' ? force : !prev.enabled;
+        if (nextEnabled) {
+          const anyEnabled = Object.values(prev.categories).some(Boolean);
+          if (!anyEnabled) {
+            const allOn = Object.keys(prev.categories).reduce(
+              (acc, key) => ({ ...acc, [key]: true }),
+              {} as Record<AutoDrawingCategory, boolean>
+            );
+            return { enabled: true, categories: allOn };
+          }
+        }
+        return {
+          ...prev,
+          enabled: nextEnabled,
+        };
+      });
     },
     [persistConfig]
   );
@@ -174,13 +202,56 @@ export function useAutoChartDrawingEditor({
   const toggleCategory = useCallback(
     (category: AutoDrawingCategory, force?: boolean) => {
       persistConfig((prev) => {
+        if (!prev.enabled && force !== false) {
+          const nextCategories = Object.keys(prev.categories).reduce(
+            (acc, key) => ({ ...acc, [key]: key === category }),
+            {} as Record<AutoDrawingCategory, boolean>
+          );
+          return {
+            enabled: true,
+            categories: nextCategories,
+          };
+        }
         const nextVal = typeof force === 'boolean' ? force : !prev.categories[category];
+        const nextCategories = {
+          ...prev.categories,
+          [category]: nextVal,
+        };
+        const anyRemaining = Object.values(nextCategories).some(Boolean);
         return {
-          enabled: nextVal ? true : prev.enabled,
-          categories: {
-            ...prev.categories,
-            [category]: nextVal,
-          },
+          enabled: nextVal ? true : anyRemaining && prev.enabled,
+          categories: nextCategories,
+        };
+      });
+    },
+    [persistConfig]
+  );
+
+  const toggleCategories = useCallback(
+    (categories: AutoDrawingCategory[], force?: boolean) => {
+      persistConfig((prev) => {
+        const anyGroupActive = prev.enabled && categories.some((cat) => prev.categories[cat]);
+        const nextVal = typeof force === 'boolean' ? force : !anyGroupActive;
+        const nextCategories =
+          !prev.enabled && nextVal
+            ? (Object.keys(prev.categories).reduce(
+                (acc, key) => ({
+                  ...acc,
+                  [key]: categories.includes(key as AutoDrawingCategory),
+                }),
+                {} as Record<AutoDrawingCategory, boolean>
+              ))
+            : {
+                ...prev.categories,
+                ...categories.reduce(
+                  (acc, cat) => ({ ...acc, [cat]: nextVal }),
+                  {} as Partial<Record<AutoDrawingCategory, boolean>>
+                ),
+              };
+        const anyRemaining = Object.values(nextCategories).some(Boolean);
+        return {
+          enabled: nextVal ? true : anyRemaining && prev.enabled,
+          categories: nextCategories,
         };
       });
     },
@@ -594,6 +665,7 @@ export function useAutoChartDrawingEditor({
     editedCountInScope,
     toggleMaster,
     toggleCategory,
+    toggleCategories,
     persistConfig,
     updateItemOverride,
     resetItemOverride,

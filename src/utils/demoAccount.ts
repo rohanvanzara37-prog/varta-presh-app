@@ -10,7 +10,7 @@ export const DEMO_LOCAL_KEYS = {
   tradeHistory: 'tradeHistory',
 } as const;
 
-export type DemoLeverage = 50 | 100 | 200 | 500 | 1000;
+export type DemoLeverage = number;
 export type BrokerSimMode = 'real' | 'zero';
 export type TrailingMode = 'fixed' | 'swing' | 'ema20' | 'atr';
 export type TradeEmotionTag = 'Plan' | 'FOMO' | 'Revenge' | 'Greed' | 'Disciplined';
@@ -199,7 +199,7 @@ function sanitizePositionsList(raw: unknown): DemoPosition[] {
     if (!p.id || typeof p.id !== 'string') continue;
     if (!p.symbol || !(p.symbol in DEMO_SYMBOL_SPECS)) continue;
     if (p.side !== 'BUY' && p.side !== 'SELL') continue;
-    const lots = typeof p.lots === 'number' && Number.isFinite(p.lots) ? Math.max(0.01, Math.min(100, Number(p.lots.toFixed(2)))) : 0;
+    const lots = typeof p.lots === 'number' && Number.isFinite(p.lots) ? Math.max(0.01, Number(p.lots.toFixed(2))) : 0;
     const entryPrice = typeof p.entryPrice === 'number' && Number.isFinite(p.entryPrice) && p.entryPrice > 0 ? p.entryPrice : 0;
     if (lots < 0.01 || entryPrice <= 0) continue;
     valid.push({
@@ -222,7 +222,7 @@ function sanitizePendingOrdersList(raw: unknown): DemoLimitOrder[] {
     const o = item as Partial<DemoLimitOrder>;
     if (!o.id || !o.symbol || !(o.symbol in DEMO_SYMBOL_SPECS)) continue;
     if (o.side !== 'BUY' && o.side !== 'SELL') continue;
-    const lots = typeof o.lots === 'number' && Number.isFinite(o.lots) ? Math.max(0.01, Math.min(100, Number(o.lots.toFixed(2)))) : 0;
+    const lots = typeof o.lots === 'number' && Number.isFinite(o.lots) ? Math.max(0.01, Number(o.lots.toFixed(2))) : 0;
     if (lots < 0.01 || typeof o.limitPrice !== 'number' || !Number.isFinite(o.limitPrice) || o.limitPrice <= 0) continue;
     valid.push({
       ...(o as DemoLimitOrder),
@@ -268,28 +268,27 @@ export function loadDemoAccount(): DemoAccountState {
     const parsed: Partial<DemoAccountState> = raw ? (JSON.parse(raw) as Partial<DemoAccountState>) : {};
 
     // 1. Resolve balance: check parsed.balance, 'balance', 'demoBalance'
-    // CRITICAL: Must default to DEMO_INITIAL_BALANCE ($1,000.00) on first launch, NEVER $0.00!
+    // Preserve explicit $0.00 after liquidation; only default to DEMO_INITIAL_BALANCE ($1,000.00) when uninitialized.
     let rawBalance: number | undefined = undefined;
-    if (typeof parsed.balance === 'number' && Number.isFinite(parsed.balance) && parsed.balance > 0) {
-      rawBalance = parsed.balance;
+    if (typeof parsed.balance === 'number' && Number.isFinite(parsed.balance)) {
+      rawBalance = Math.max(0, parsed.balance);
     } else {
       const alt1 = localStorage.getItem('balance');
-      const val1 = alt1 !== null ? Number(alt1) : NaN;
-      if (Number.isFinite(val1) && val1 > 0) {
-        rawBalance = val1;
+      const val1 = alt1 !== null && alt1.trim() !== '' ? Number(alt1) : NaN;
+      if (Number.isFinite(val1)) {
+        rawBalance = Math.max(0, val1);
       } else {
         const alt2 = localStorage.getItem(DEMO_LOCAL_KEYS.balance);
-        const val2 = alt2 !== null ? Number(alt2) : NaN;
-        if (Number.isFinite(val2) && val2 > 0) {
-          rawBalance = val2;
+        const val2 = alt2 !== null && alt2.trim() !== '' ? Number(alt2) : NaN;
+        if (Number.isFinite(val2)) {
+          rawBalance = Math.max(0, val2);
         }
       }
     }
 
-    // Default to $1,000.00 on first launch, NEVER $0.00
     const balance =
-      typeof rawBalance === 'number' && Number.isFinite(rawBalance) && rawBalance > 0
-        ? Number(rawBalance.toFixed(2))
+      typeof rawBalance === 'number' && Number.isFinite(rawBalance)
+        ? Math.max(0, Number(rawBalance.toFixed(2)))
         : DEMO_INITIAL_BALANCE;
 
     // 2. Resolve openPositions / openTrades
@@ -358,10 +357,15 @@ export function loadDemoAccount(): DemoAccountState {
     const positions = sanitizePositionsList(rawOpen);
     const pendingOrders = sanitizePendingOrdersList(rawPending);
     const history = sanitizeHistoryList(rawHistory);
-    const leverage: DemoLeverage = LOCKED_DEMO_LEVERAGE;
+    const storedLevRaw =
+      typeof parsed.leverage === 'number' && Number.isFinite(parsed.leverage) && parsed.leverage >= 1
+        ? parsed.leverage
+        : Number(localStorage.getItem('demoLeverage') ?? NaN);
+    const leverage: DemoLeverage =
+      Number.isFinite(storedLevRaw) && storedLevRaw >= 1 ? Math.floor(storedLevRaw) : LOCKED_DEMO_LEVERAGE;
     const defaultLot =
       typeof parsed.defaultLot === 'number' && Number.isFinite(parsed.defaultLot) && parsed.defaultLot >= 0.01
-        ? Math.min(100, Number(parsed.defaultLot.toFixed(2)))
+        ? Number(parsed.defaultLot.toFixed(2))
         : 0.1;
     const simMode: BrokerSimMode = parsed.simMode === 'zero' ? 'zero' : 'real';
 
@@ -410,13 +414,17 @@ export function loadDemoAccount(): DemoAccountState {
 export function saveDemoAccount(state: DemoAccountState): void {
   try {
     const safeBalance =
-      typeof state.balance === 'number' && Number.isFinite(state.balance) && state.balance > 0
-        ? Number(state.balance.toFixed(2))
+      typeof state.balance === 'number' && Number.isFinite(state.balance)
+        ? Math.max(0, Number(state.balance.toFixed(2)))
         : DEMO_INITIAL_BALANCE;
+    const safeLeverage =
+      typeof state.leverage === 'number' && Number.isFinite(state.leverage) && state.leverage >= 1
+        ? Math.floor(state.leverage)
+        : LOCKED_DEMO_LEVERAGE;
     const normalized: DemoAccountState = {
       ...state,
       balance: safeBalance,
-      leverage: LOCKED_DEMO_LEVERAGE,
+      leverage: safeLeverage,
       defaultLot:
         Number.isFinite(state.defaultLot) && state.defaultLot >= 0.01
           ? Number(state.defaultLot.toFixed(2))
@@ -433,6 +441,7 @@ export function saveDemoAccount(state: DemoAccountState): void {
     localStorage.setItem(DEMO_STORAGE_KEY, serialized);
     localStorage.setItem('balance', balanceStr);
     localStorage.setItem('demoBalance', balanceStr);
+    localStorage.setItem('demoLeverage', String(safeLeverage));
     localStorage.setItem('openPositions', positionsStr);
     localStorage.setItem('openTrades', positionsStr);
     localStorage.setItem('limitOrders', limitsStr);
@@ -508,7 +517,9 @@ export function calcPreTradePreview(params: {
     typeof params.tpPrice === 'number' && params.tpPrice > 0
       ? Number((Math.abs(params.tpPrice - params.entryPrice) * unitValue).toFixed(2))
       : null;
-  const maxMove = unitValue > 0 ? Math.max(0, params.equity) / unitValue : 0;
+  const stopOutBuffer = reqMargin * 0.5;
+  const usableDrawdown = Math.max(0, params.equity - stopOutBuffer);
+  const maxMove = unitValue > 0 ? usableDrawdown / unitValue : 0;
   const estLiqPrice =
     params.side === 'BUY'
       ? Number(Math.max(0.0001, params.entryPrice - maxMove).toFixed(spec.precision))
@@ -529,7 +540,7 @@ export function calcLotsForDollarRisk(
   const safeDist = Math.max(dist, spec.defaultPrice * 0.0015);
   const rawLots = riskDollars / (safeDist * spec.contractSize);
   const adjusted = volatilityReducer ? rawLots * 0.85 : rawLots;
-  return Math.max(0.01, Math.min(10, Number(adjusted.toFixed(2))));
+  return Math.max(0.01, Number(adjusted.toFixed(2)));
 }
 
 export interface DemoAccountMetrics {

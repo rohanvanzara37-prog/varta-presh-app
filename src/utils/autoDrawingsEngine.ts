@@ -15,7 +15,8 @@ export type AutoDrawingCategory =
   | 'channels'
   | 'sr'
   | 'fib'
-  | 'zones'
+  | 'order_blocks'
+  | 'fvg'
   | 'structure'
   | 'liquidity';
 
@@ -89,14 +90,15 @@ export const AUTO_DRAW_CATEGORIES_META: Array<{
   sub: string;
   accent: string;
 }> = [
+  { id: 'order_blocks', label: 'Order Blocks', sub: 'Bullish / Bearish Supply & Demand OB', accent: '#10B981' },
+  { id: 'fvg', label: 'Fair Value Gaps', sub: 'Imbalance / FVG Mitigation Zones', accent: '#089981' },
+  { id: 'structure', label: 'BOS & CHoCH', sub: 'Market Structure Shifts', accent: '#0284C7' },
+  { id: 'liquidity', label: 'Liquidity Sweeps', sub: 'EQH/EQL Pools & Stop Sweeps', accent: '#F43F5E' },
   { id: 'patterns', label: 'Chart Patterns', sub: 'Triangles, Wedges, H&S, Flags', accent: '#F59E0B' },
   { id: 'trendlines', label: 'Trendlines', sub: 'Dynamic Swing Trendlines', accent: '#10B981' },
   { id: 'channels', label: 'Price Channels', sub: 'Ascending / Descending / Range', accent: '#0284C7' },
   { id: 'sr', label: 'Support & Resistance', sub: 'Clustered Pivot R1/R2 & S1/S2', accent: '#00E5FF' },
   { id: 'fib', label: 'Fibonacci Retrace', sub: 'Dynamic Swing 38.2%–78.6%', accent: '#C084FC' },
-  { id: 'zones', label: 'Supply & Demand', sub: 'Order Blocks & Fair Value Gaps', accent: '#10B981' },
-  { id: 'structure', label: 'BOS & CHoCH', sub: 'Market Structure Shifts', accent: '#089981' },
-  { id: 'liquidity', label: 'Liquidity Levels', sub: 'BSL/SSL Equal Highs & Sweeps', accent: '#F43F5E' },
 ];
 
 export const DEFAULT_AUTO_DRAW_CONFIG: AutoDrawingConfig = {
@@ -107,7 +109,8 @@ export const DEFAULT_AUTO_DRAW_CONFIG: AutoDrawingConfig = {
     channels: true,
     sr: true,
     fib: true,
-    zones: true,
+    order_blocks: true,
+    fvg: true,
     structure: true,
     liquidity: true,
   },
@@ -120,11 +123,17 @@ export function loadAutoDrawConfig(): AutoDrawingConfig {
   try {
     const raw = localStorage.getItem(AUTO_DRAW_CFG_KEY);
     if (!raw) return DEFAULT_AUTO_DRAW_CONFIG;
-    const parsed = JSON.parse(raw) as Partial<AutoDrawingConfig>;
+    const parsed = JSON.parse(raw) as Partial<AutoDrawingConfig> & {
+      categories?: Record<string, boolean>;
+    };
+    const legacyZones = parsed.categories?.zones;
     return {
-      enabled: false,
+      enabled: Boolean(parsed.enabled),
       categories: {
         ...DEFAULT_AUTO_DRAW_CONFIG.categories,
+        ...(typeof legacyZones === 'boolean'
+          ? { order_blocks: legacyZones, fvg: legacyZones }
+          : {}),
         ...(parsed.categories ?? {}),
       },
     };
@@ -291,63 +300,67 @@ export function buildEditableAutoDrawings(params: {
     });
   }
 
-  // 2. Supply & Demand Zones (Order Blocks + Fair Value Gaps)
-  if (config.categories.zones && structure) {
+  // 2. Order Blocks & Fair Value Gaps (Independently Toggled)
+  if ((config.categories.order_blocks || config.categories.fvg) && structure) {
     const mitMap = new Map<number, ZoneMitigationItem>();
     for (const zm of zoneMitigations) {
       mitMap.set(zm.tStart, zm);
     }
 
-    for (const ob of structure.orderBlocks) {
-      const mit = mitMap.get(ob.startTime);
-      const isBull = ob.type === 'Bullish';
-      const fillPct = mit?.fillPct ?? (ob.mitigated ? 100 : 0);
-      const mitigated = ob.mitigated || Boolean(mit?.mitigated);
-      const item = applyOverride({
-        id: `zone:ob:${ob.type}`,
-        category: 'zones',
-        kind: 'zone',
-        label: isBull ? 'Demand OB' : 'Supply OB',
-        subLabel: fillPct > 0 ? `${fillPct}%` : undefined,
-        bias: isBull ? 'Bullish' : 'Bearish',
-        color: isBull ? '#059669' : '#DC2626',
-        dashed: false,
-        locked: false,
-        edited: false,
-        t1: ob.startTime,
-        p1: ob.high,
-        t2: ob.endTime,
-        p2: ob.low,
-        mitigated,
-        fillPct,
-      });
-      if (item) items.push(item);
+    if (config.categories.order_blocks) {
+      for (const ob of structure.orderBlocks) {
+        const mit = mitMap.get(ob.startTime);
+        const isBull = ob.type === 'Bullish';
+        const fillPct = mit?.fillPct ?? (ob.mitigated ? 100 : 0);
+        const mitigated = ob.mitigated || Boolean(mit?.mitigated);
+        const item = applyOverride({
+          id: `zone:ob:${ob.type}`,
+          category: 'order_blocks',
+          kind: 'zone',
+          label: isBull ? 'Bullish OB' : 'Bearish OB',
+          subLabel: fillPct > 0 ? `${fillPct}%` : undefined,
+          bias: isBull ? 'Bullish' : 'Bearish',
+          color: isBull ? '#059669' : '#DC2626',
+          dashed: false,
+          locked: false,
+          edited: false,
+          t1: ob.startTime,
+          p1: ob.high,
+          t2: ob.endTime,
+          p2: ob.low,
+          mitigated,
+          fillPct,
+        });
+        if (item) items.push(item);
+      }
     }
 
-    for (const fvg of structure.fvgs) {
-      const mit = mitMap.get(fvg.startTime);
-      const isBull = fvg.type === 'Bullish';
-      const fillPct = mit?.fillPct ?? (fvg.mitigated ? 100 : 0);
-      const mitigated = fvg.mitigated || Boolean(mit?.mitigated);
-      const item = applyOverride({
-        id: `zone:fvg:${fvg.type}`,
-        category: 'zones',
-        kind: 'zone',
-        label: isBull ? 'Demand FVG' : 'Supply FVG',
-        subLabel: fillPct > 0 ? `${fillPct}%` : undefined,
-        bias: isBull ? 'Bullish' : 'Bearish',
-        color: isBull ? '#089981' : '#F23645',
-        dashed: true,
-        locked: false,
-        edited: false,
-        t1: fvg.startTime,
-        p1: fvg.high,
-        t2: fvg.endTime,
-        p2: fvg.low,
-        mitigated,
-        fillPct,
-      });
-      if (item) items.push(item);
+    if (config.categories.fvg) {
+      for (const fvg of structure.fvgs) {
+        const mit = mitMap.get(fvg.startTime);
+        const isBull = fvg.type === 'Bullish';
+        const fillPct = mit?.fillPct ?? (fvg.mitigated ? 100 : 0);
+        const mitigated = fvg.mitigated || Boolean(mit?.mitigated);
+        const item = applyOverride({
+          id: `zone:fvg:${fvg.type}`,
+          category: 'fvg',
+          kind: 'zone',
+          label: isBull ? 'Bullish FVG' : 'Bearish FVG',
+          subLabel: fillPct > 0 ? `${fillPct}%` : undefined,
+          bias: isBull ? 'Bullish' : 'Bearish',
+          color: isBull ? '#089981' : '#F23645',
+          dashed: true,
+          locked: false,
+          edited: false,
+          t1: fvg.startTime,
+          p1: fvg.high,
+          t2: fvg.endTime,
+          p2: fvg.low,
+          mitigated,
+          fillPct,
+        });
+        if (item) items.push(item);
+      }
     }
   }
 

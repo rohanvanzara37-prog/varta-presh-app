@@ -68,6 +68,7 @@ interface AiSuiteViewProps {
   onUpdateDemoPositionTpSl?: (positionId: string, tp: number | undefined, sl: number | undefined) => void;
   onCloseDemoPosition: (positionId: string) => void;
   onApplyAiSetupToTerminal: (setup: AiScalpAnalysisState, symbol: SmcSymbol) => void;
+  liveSymbolPrices?: Partial<Record<SmcSymbol, number>>;
 }
 
 type AiAssetCategory = 'Metals & Oil' | 'Forex' | 'Indices' | 'US Stocks' | 'Indian Stocks' | 'Crypto';
@@ -152,17 +153,20 @@ function formatMmSs(totalSec: number): string {
 }
 
 interface SmartAiTradeSetup {
-  direction: 'BUY' | 'SELL';
-  verdict: 'STRONG BUY' | 'STRONG SELL';
+  actionable: boolean;
+  direction: 'BUY' | 'SELL' | 'WAIT';
+  verdict: string;
   confidencePct: number;
-  entry: number;
-  sl: number;
-  tp1: number;
-  tp2: number;
+  confluenceCount: number;
+  entry: number | null;
+  sl: number | null;
+  tp1: number | null;
+  tp2: number | null;
   support: number;
   resistance: number;
   institutionalThesis: string;
   riskNote: string;
+  whySignals: Array<{ id: string; text: string; passed: boolean }>;
   drawings: AutoDrawingItem[];
 }
 
@@ -173,8 +177,9 @@ function computeSmartAiTradeSetup(params: {
   candles: TerminalCandle[];
   struct: ChartStructureOverlayData | null;
   mtfBias: HtfTrendSummary | null;
+  precomputed?: AiScalpAnalysisState | null;
 }): SmartAiTradeSetup {
-  const { symbol, timeframe, precision, candles, struct, mtfBias } = params;
+  const { symbol, timeframe, precision, candles, struct, mtfBias, precomputed } = params;
   const count = candles.length;
   const latest = candles[count - 1] ?? {
     time: Math.floor(Date.now() / 1000) as UTCTimestamp,
@@ -186,100 +191,56 @@ function computeSmartAiTradeSetup(params: {
   };
   const currentPrice = latest.close;
 
-  // Calculate ATR across recent bars for dynamic volatility-aware buffers
-  let trSum = 0;
-  const lookback = Math.min(14, count - 1);
-  for (let i = Math.max(1, count - lookback); i < count; i++) {
-    const prev = candles[i - 1];
-    const cur = candles[i];
-    if (prev && cur) {
-      const tr = Math.max(cur.high - cur.low, Math.abs(cur.high - prev.close), Math.abs(cur.low - prev.close));
-      trSum += tr;
-    }
-  }
-  const spec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-  const atr = Math.max(spec.pipSize * 3, lookback > 0 ? trSum / lookback : spec.defaultPrice * 0.0015);
+  const analysis =
+    precomputed ?? computeAiScalpAnalysis(candles, struct, timeframe, precision, mtfBias);
 
-  // Search recent 50 bars for prominent swing highs and swing lows
   const windowBars = candles.slice(-Math.min(50, count));
   const highs = windowBars.map((b) => b.high);
   const lows = windowBars.map((b) => b.low);
+  const atr = analysis?.atr14 ?? Math.max(currentPrice * 0.0012, 0.0001);
 
-  let rawRes = Math.max(...highs);
-  let rawSupp = Math.min(...lows);
+  let rawRes = struct?.smc.resistancePrice ?? Math.max(...highs);
+  let rawSupp = struct?.smc.supportPrice ?? Math.min(...lows);
+  if (rawRes <= currentPrice + atr * 0.4) rawRes = currentPrice + atr * 2.0;
+  if (rawSupp >= currentPrice - atr * 0.4) rawSupp = currentPrice - atr * 2.0;
 
-  // If latest price is too close to rawSupp or rawRes, expand for clean logical chart spacing
-  if (rawRes <= currentPrice + atr * 0.5) {
-    rawRes = currentPrice + atr * 2.2;
-  }
-  if (rawSupp >= currentPrice - atr * 0.5) {
-    rawSupp = currentPrice - atr * 2.2;
-  }
-
-  // Determine market bias: use MTF bias or structure, or relative position to support vs resistance
-  const distToSupp = currentPrice - rawSupp;
-  const distToRes = rawRes - currentPrice;
-  let isBuy = true;
-  if (mtfBias?.bias === 'BEARISH') {
-    isBuy = false;
-  } else if (mtfBias?.bias === 'BULLISH') {
-    isBuy = true;
-  } else {
-    isBuy = distToSupp <= distToRes;
-  }
-
-  const direction: 'BUY' | 'SELL' = isBuy ? 'BUY' : 'SELL';
-  const verdict: 'STRONG BUY' | 'STRONG SELL' = isBuy ? 'STRONG BUY' : 'STRONG SELL';
-  const confidencePct = 92 + Math.floor((Math.abs(Math.sin(currentPrice)) * 100) % 3); // 92% to 94%
-
-  const entry = Number(currentPrice.toFixed(precision));
   const support = Number(rawSupp.toFixed(precision));
   const resistance = Number(rawRes.toFixed(precision));
 
-  let sl: number;
-  let risk: number;
-  let tp1: number;
-  let tp2: number;
+  const actionable = Boolean(analysis?.actionable && analysis.entry !== null && analysis.sl !== null);
+  const direction: 'BUY' | 'SELL' | 'WAIT' = actionable ? analysis!.direction : 'WAIT';
+  const verdict = analysis?.verdictLabel ?? 'NO CLEAR SETUP — WAIT';
+  const confidencePct = analysis?.score ?? 25;
+  const confluenceCount = analysis?.confluenceCount ?? 0;
 
-  if (isBuy) {
-    // SL placed cleanly below Support for Buy
-    const rawSl = support - atr * 0.45;
-    sl = Number(Math.min(entry - atr * 0.6, rawSl).toFixed(precision));
-    risk = Math.max(atr * 0.5, entry - sl);
-    // TP1 at 1:1.5 RR, TP2 at 1:2.85 RR (minimum 1:2.5 RR guaranteed)
-    tp1 = Number((entry + risk * 1.5).toFixed(precision));
-    tp2 = Number((entry + risk * 2.85).toFixed(precision));
-  } else {
-    // SL placed cleanly above Resistance for Sell
-    const rawSl = resistance + atr * 0.45;
-    sl = Number(Math.max(entry + atr * 0.6, rawSl).toFixed(precision));
-    risk = Math.max(atr * 0.5, sl - entry);
-    tp1 = Number((entry - risk * 1.5).toFixed(precision));
-    tp2 = Number((entry - risk * 2.85).toFixed(precision));
-  }
+  const entry = actionable ? analysis!.entry : null;
+  const sl = actionable ? analysis!.sl : null;
+  const tp1 = actionable ? analysis!.tp1 : null;
+  const tp2 = actionable ? analysis!.tp2 : null;
+  const whySignals = analysis?.whySignals ?? [];
 
-  const institutionalThesis = isBuy
-    ? 'Bullish Bounce from Support + Trendline Breakout'
-    : 'Bearish Rejection from Resistance + Trendline Breakdown';
-  const riskNote = isBuy
-    ? `SL placed cleanly below Support at ${support.toFixed(precision)}. Target 1:2.85 RR.`
-    : `SL placed cleanly above Resistance at ${resistance.toFixed(precision)}. Target 1:2.85 RR.`;
+  const institutionalThesis = analysis?.reason
+    ? analysis.reason
+    : 'Awaiting 3/5 institutional confluence confirmation.';
+  const riskNote =
+    actionable && sl !== null
+      ? `SL set 1.5x ATR beyond Swing ${direction === 'BUY' ? 'Low' : 'High'} (${sl.toFixed(precision)}). TP1 1:1.5 RR • TP2 1:3 RR.`
+      : 'Fewer than 3/5 factors aligned — patience prevents choppy stop-outs.';
 
-  // Construct auto drawings
   const firstTime = windowBars[0]?.time ?? latest.time;
   const tfSec = TF_SEC[timeframe] ?? 900;
   const futureTime = (Number(latest.time) + tfSec * 10) as UTCTimestamp;
 
-  // Trendline points: pick two prominent swing points
+  const seg1 = windowBars.slice(0, Math.floor(windowBars.length * 0.55));
+  const seg2 = windowBars.slice(Math.floor(windowBars.length * 0.55));
+  const isBearBias = direction === 'SELL' || (!actionable && mtfBias?.bias === 'BEARISH');
+
   let t1: UTCTimestamp;
   let p1: number;
   let t2: UTCTimestamp;
   let p2: number;
 
-  const seg1 = windowBars.slice(0, Math.floor(windowBars.length * 0.55));
-  const seg2 = windowBars.slice(Math.floor(windowBars.length * 0.55));
-
-  if (isBuy) {
+  if (!isBearBias) {
     const min1 = seg1.reduce((best, b) => (b.low < best.low ? b : best), seg1[0] ?? latest);
     const min2 = seg2.reduce((best, b) => (b.low < best.low ? b : best), seg2[0] ?? latest);
     t1 = min1.time;
@@ -296,7 +257,6 @@ function computeSmartAiTradeSetup(params: {
   }
 
   const drawings: AutoDrawingItem[] = [
-    // 1. Support Level (#00E5FF)
     {
       id: `ai-setup-sr-supp-${symbol}-${timeframe}`,
       category: 'sr',
@@ -311,7 +271,6 @@ function computeSmartAiTradeSetup(params: {
       t2: latest.time,
       p2: support,
     },
-    // 2. Resistance Level (#FF4D6D)
     {
       id: `ai-setup-sr-res-${symbol}-${timeframe}`,
       category: 'sr',
@@ -326,14 +285,13 @@ function computeSmartAiTradeSetup(params: {
       t2: latest.time,
       p2: resistance,
     },
-    // 3. Diagonal Trendline
     {
       id: `ai-setup-trend-${symbol}-${timeframe}`,
       category: 'trendlines',
       kind: 'trendline',
-      label: isBuy ? 'Bullish Trendline' : 'Bearish Trendline',
-      bias: isBuy ? 'Bullish' : 'Bearish',
-      color: isBuy ? '#10B981' : '#F43F5E',
+      label: !isBearBias ? 'Bullish Trendline' : 'Bearish Trendline',
+      bias: !isBearBias ? 'Bullish' : 'Bearish',
+      color: !isBearBias ? '#10B981' : '#F43F5E',
       locked: false,
       edited: false,
       t1,
@@ -341,28 +299,33 @@ function computeSmartAiTradeSetup(params: {
       t2,
       p2,
     },
-    // 4. Smart Entry Zone
-    {
-      id: `ai-setup-entry-zone-${symbol}-${timeframe}`,
-      category: 'zones',
-      kind: 'zone',
-      label: isBuy ? 'Smart Demand Entry' : 'Smart Supply Entry',
-      subLabel: `${entry.toFixed(precision)}`,
-      bias: isBuy ? 'Bullish' : 'Bearish',
-      color: isBuy ? '#10B981' : '#F43F5E',
-      locked: false,
-      edited: false,
-      t1: windowBars[Math.max(0, windowBars.length - 24)]?.time ?? latest.time,
-      p1: Number((isBuy ? entry + atr * 0.25 : entry + atr * 0.35).toFixed(precision)),
-      t2: futureTime,
-      p2: Number((isBuy ? entry - atr * 0.35 : entry - atr * 0.25).toFixed(precision)),
-    },
+    ...(actionable && entry !== null
+      ? [
+          {
+            id: `ai-setup-entry-zone-${symbol}-${timeframe}`,
+            category: 'order_blocks' as const,
+            kind: 'zone' as const,
+            label: direction === 'BUY' ? 'Demand Entry Zone' : 'Supply Entry Zone',
+            subLabel: `${entry.toFixed(precision)}`,
+            bias: direction === 'BUY' ? ('Bullish' as const) : ('Bearish' as const),
+            color: direction === 'BUY' ? '#10B981' : '#F43F5E',
+            locked: false,
+            edited: false,
+            t1: windowBars[Math.max(0, windowBars.length - 24)]?.time ?? latest.time,
+            p1: Number((direction === 'BUY' ? entry + atr * 0.25 : entry + atr * 0.35).toFixed(precision)),
+            t2: futureTime,
+            p2: Number((direction === 'BUY' ? entry - atr * 0.35 : entry - atr * 0.25).toFixed(precision)),
+          },
+        ]
+      : []),
   ];
 
   return {
+    actionable,
     direction,
     verdict,
     confidencePct,
+    confluenceCount,
     entry,
     sl,
     tp1,
@@ -371,21 +334,25 @@ function computeSmartAiTradeSetup(params: {
     resistance,
     institutionalThesis,
     riskNote,
+    whySignals,
     drawings,
   };
 }
 
 interface DeepAiAnalysisResult {
   key: string;
-  direction: 'BUY' | 'SELL';
+  actionable: boolean;
+  direction: 'BUY' | 'SELL' | 'WAIT';
   verdict: string;
   confidencePct: number;
-  entry: number;
-  sl: number;
-  tp1: number;
-  tp2: number;
+  confluenceCount: number;
+  entry: number | null;
+  sl: number | null;
+  tp1: number | null;
+  tp2: number | null;
   institutionalThesis: string;
   riskNote: string;
+  whySignals: Array<{ id: string; text: string; passed: boolean }>;
   model: string;
   analyzedAt: string;
 }
@@ -467,6 +434,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   themeMode = 'light',
   onExecuteDemoOrder,
   onApplyAiSetupToTerminal,
+  liveSymbolPrices,
 }) => {
   const [symbol, setSymbol] = useState<SmcSymbol>('XAUUSD');
   const [timeframe, setTimeframe] = useState<SmcTimeframe>('15m');
@@ -1368,7 +1336,6 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         await sleepWithAbort(1500, controller.signal);
         if (controller.signal.aborted) return;
 
-        // Compute high-probability smart trade setup with logical Entry, SL below support / above resistance, TP1 & TP2 (>= 1:2.85 RR)
         const setup = computeSmartAiTradeSetup({
           symbol: params.sym,
           timeframe: params.tf,
@@ -1376,6 +1343,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           candles: params.bars,
           struct: params.struct,
           mtfBias: params.mtfBias,
+          precomputed: params.localAi,
         });
 
         if (controller.signal.aborted) return;
@@ -1384,16 +1352,19 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
         setGeminiAnalysis({
           key: reqKey,
+          actionable: setup.actionable,
           direction: setup.direction,
           verdict: setup.verdict,
           confidencePct: setup.confidencePct,
+          confluenceCount: setup.confluenceCount,
           entry: setup.entry,
           sl: setup.sl,
           tp1: setup.tp1,
           tp2: setup.tp2,
           institutionalThesis: setup.institutionalThesis,
           riskNote: setup.riskNote,
-          model: 'gemini-4-hydrogen-smc',
+          whySignals: setup.whySignals,
+          model: '5-layer-institutional-confluence',
           analyzedAt: new Date().toISOString(),
         });
 
@@ -2114,83 +2085,116 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     overlayRedrawRef.current?.();
   }, [effectiveDrawings, selectedAutoDrawingId]);
 
+  const live5LayerAi = useMemo(() => {
+    if (candles.length < 25) return aiAnalysis;
+    const analysisBars = candles.length > 400 ? candles.slice(-400) : candles;
+    return computeAiScalpAnalysis(
+      analysisBars,
+      liveStructure,
+      timeframe,
+      activeAssetSpec.precision,
+      htfSummary
+    );
+  }, [candles, liveStructure, timeframe, activeAssetSpec.precision, htfSummary, aiAnalysis]);
+
   const activeGeminiSignal =
     geminiAnalysis && geminiAnalysis.key === `${symbol}:${timeframe}` ? geminiAnalysis : null;
 
-  // Live computed VIP signal levels powered by real Gemini AI response when connected
+  // Live 5-Layer Multi-Confirmation AI Signal (3/5=72%, 4/5=85%, 5/5=95%, <3 = NO CLEAR SETUP — WAIT)
   const vipSignal = useMemo(() => {
     const prec = activeAssetSpec.precision;
-    const lastClose = candles[candles.length - 1]?.close ?? DEMO_SYMBOL_SPECS[symbol].defaultPrice;
+    const source = live5LayerAi ?? aiAnalysis;
+
+    if (source) {
+      const hasLevels =
+        source.actionable &&
+        source.entry !== null &&
+        source.sl !== null &&
+        source.tp1 !== null &&
+        source.tp2 !== null;
+      const slDist =
+        hasLevels && source.entry !== null && source.sl !== null
+          ? Math.max(1e-6, Math.abs(source.entry - source.sl))
+          : 1;
+      const rrVal =
+        hasLevels && source.entry !== null && source.tp2 !== null
+          ? (Math.abs(source.tp2 - source.entry) / slDist).toFixed(1)
+          : '3.0';
+
+      return {
+        actionable: hasLevels,
+        direction: source.direction,
+        verdictLabel: source.verdictLabel,
+        isStrong: source.actionable && source.confluenceCount >= 4,
+        confluenceCount: source.confluenceCount,
+        entry: source.entry,
+        sl: source.sl,
+        tp1: source.tp1,
+        tp2: source.tp2,
+        rrText: hasLevels ? `1:${rrVal}` : 'WAIT',
+        winRatePct: source.score,
+        reason: source.reason,
+        riskNote:
+          hasLevels && source.sl !== null
+            ? `SL placed 1.5x ATR beyond Swing ${source.direction === 'BUY' ? 'Low' : 'High'} (${source.sl.toFixed(prec)}). TP1 1:1.5 RR · TP2 1:3 RR.`
+            : 'Fewer than 3/5 factors aligned — waiting for high-probability institutional confirmation.',
+        whySignals: source.whySignals,
+        isGeminiVerified: Boolean(activeGeminiSignal),
+      };
+    }
 
     if (activeGeminiSignal) {
-      const slDist = Math.max(1e-6, Math.abs(activeGeminiSignal.entry - activeGeminiSignal.sl));
-      const rrVal = (Math.abs(activeGeminiSignal.tp2 - activeGeminiSignal.entry) / slDist).toFixed(1);
+      const hasLevels =
+        activeGeminiSignal.actionable &&
+        activeGeminiSignal.entry !== null &&
+        activeGeminiSignal.sl !== null &&
+        activeGeminiSignal.tp1 !== null &&
+        activeGeminiSignal.tp2 !== null;
+      const slDist =
+        hasLevels && activeGeminiSignal.entry !== null && activeGeminiSignal.sl !== null
+          ? Math.max(1e-6, Math.abs(activeGeminiSignal.entry - activeGeminiSignal.sl))
+          : 1;
+      const rrVal =
+        hasLevels && activeGeminiSignal.entry !== null && activeGeminiSignal.tp2 !== null
+          ? (Math.abs(activeGeminiSignal.tp2 - activeGeminiSignal.entry) / slDist).toFixed(1)
+          : '3.0';
       return {
+        actionable: hasLevels,
         direction: activeGeminiSignal.direction,
-        isStrong: activeGeminiSignal.confidencePct >= 70,
+        verdictLabel: activeGeminiSignal.verdict,
+        isStrong: hasLevels && activeGeminiSignal.confidencePct >= 80,
+        confluenceCount: activeGeminiSignal.confluenceCount,
         entry: activeGeminiSignal.entry,
         sl: activeGeminiSignal.sl,
         tp1: activeGeminiSignal.tp1,
         tp2: activeGeminiSignal.tp2,
-        rrText: `1:${rrVal}`,
+        rrText: hasLevels ? `1:${rrVal}` : 'WAIT',
         winRatePct: activeGeminiSignal.confidencePct,
         reason: activeGeminiSignal.institutionalThesis,
         riskNote: activeGeminiSignal.riskNote,
+        whySignals: activeGeminiSignal.whySignals,
         isGeminiVerified: true,
       };
     }
 
-    const dir: 'BUY' | 'SELL' =
-      aiAnalysis?.direction === 'SELL'
-        ? 'SELL'
-        : aiAnalysis?.direction === 'BUY'
-          ? 'BUY'
-          : htfSummary?.bias === 'BEARISH'
-            ? 'SELL'
-            : 'BUY';
-    const recentBars = candles.slice(-14);
-    const atr =
-      recentBars.length > 0
-        ? recentBars.reduce((acc, c) => acc + Math.max(c.high - c.low, lastClose * 0.0004), 0) / recentBars.length
-        : lastClose * 0.0015;
-    const risk = Math.max(lastClose * 0.0009, Math.min(lastClose * 0.005, atr * 1.2));
-
-    const entry = aiAnalysis?.entry ?? Number(lastClose.toFixed(prec));
-    const sl =
-      aiAnalysis?.sl ??
-      Number((dir === 'BUY' ? Math.max(1e-4, entry - risk) : entry + risk).toFixed(prec));
-    const slDist = Math.max(1e-6, Math.abs(entry - sl));
-    const tp1 =
-      aiAnalysis?.tp1 ??
-      Number((dir === 'BUY' ? entry + slDist * 1.8 : Math.max(1e-4, entry - slDist * 1.8)).toFixed(prec));
-    const tp2 =
-      aiAnalysis?.tp2 ??
-      Number((dir === 'BUY' ? entry + slDist * 3.5 : Math.max(1e-4, entry - slDist * 3.5)).toFixed(prec));
-
-    const rrVal = (Math.abs(tp2 - entry) / slDist).toFixed(1);
-    const winRatePct = Math.max(
-      aiAnalysis?.actionable ? 88 : 78,
-      Math.min(96, historicalTwin?.winRate30dPct ?? aiAnalysis?.score ?? 92)
-    );
-    const reason =
-      aiAnalysis?.reason && aiAnalysis.reason.length > 4
-        ? aiAnalysis.reason
-        : 'Liquidity Sweep + Bullish OB + HTF Uptrend';
-
     return {
-      direction: dir,
-      isStrong: Boolean(aiAnalysis?.actionable) || (aiAnalysis?.score ?? 0) >= 70,
-      entry,
-      sl,
-      tp1,
-      tp2,
-      rrText: `1:${rrVal}`,
-      winRatePct,
-      reason,
-      riskNote: 'Keep risk under 1% per trade.',
+      actionable: false,
+      direction: 'WAIT' as const,
+      verdictLabel: 'NO CLEAR SETUP — WAIT',
+      isStrong: false,
+      confluenceCount: 0,
+      entry: null,
+      sl: null,
+      tp1: null,
+      tp2: null,
+      rrText: 'WAIT',
+      winRatePct: 0,
+      reason: 'Scanning 5 institutional confluence layers...',
+      riskNote: 'Waiting for 3/5+ confluence factors to align.',
+      whySignals: [],
       isGeminiVerified: false,
     };
-  }, [activeGeminiSignal, aiAnalysis, candles, symbol, activeAssetSpec.precision, htfSummary, historicalTwin]);
+  }, [live5LayerAi, aiAnalysis, activeGeminiSignal, activeAssetSpec.precision]);
 
   const isSignalLocked = !aiPlan.isPro && aiPlan.limitLocked;
   const remainingFreeScans = Math.max(0, FREE_DAILY_AI_SCANS - aiPlan.scansUsedToday);
@@ -2203,13 +2207,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     });
   }, []);
 
-  // Draw crisp 2px AI Trade Lines (#FBBF24 Entry, #FF2A5F Tight SL, #00FFA3 TP1/TP2) with axisLabelVisible: false
-  // Right-axis labels are rendered cleanly by AiAxisBadgesOverlay with guaranteed anti-overlap spacing.
+  // Draw crisp 2px AI Trade Lines (#FBBF24 Entry, #FF2A5F Tight SL, #00FFA3 TP1/TP2) only when actionable (>= 3/5)
   useEffect(() => {
     const series = candleSeriesRef.current;
     if (!series) return;
-    const sig = `${symbol}:${timeframe}:${vipSignal.entry}:${vipSignal.sl}:${vipSignal.tp1}:${vipSignal.tp2}:${isSignalLocked}`;
-    if (lastPriceLineSigRef.current === sig && priceLinesRef.current.length > 0) return;
+    const sig = `${symbol}:${timeframe}:${vipSignal.actionable}:${vipSignal.entry ?? 'wait'}:${vipSignal.sl ?? 'none'}:${vipSignal.tp1 ?? 'none'}:${vipSignal.tp2 ?? 'none'}:${isSignalLocked}`;
+    if (lastPriceLineSigRef.current === sig) return;
     lastPriceLineSigRef.current = sig;
 
     for (const line of priceLinesRef.current) {
@@ -2221,14 +2224,20 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     }
     priceLinesRef.current = [];
 
-    const specs = isSignalLocked
-      ? [{ price: vipSignal.entry, color: '#FBBF24', style: LineStyle.Solid, title: 'AI Entry' }]
-      : [
-          { price: vipSignal.entry, color: '#FBBF24', style: LineStyle.Solid, title: 'AI Entry' },
-          { price: vipSignal.sl, color: '#FF2A5F', style: LineStyle.Dashed, title: 'Tight SL' },
-          { price: vipSignal.tp1, color: '#00FFA3', style: LineStyle.Dashed, title: 'TP1' },
-          { price: vipSignal.tp2, color: '#00FFA3', style: LineStyle.Dashed, title: 'TP2' },
-        ];
+    if (!vipSignal.actionable || vipSignal.entry === null) {
+      window.requestAnimationFrame(() => axisSyncRef.current?.());
+      return;
+    }
+
+    const specs =
+      isSignalLocked || vipSignal.sl === null || vipSignal.tp1 === null || vipSignal.tp2 === null
+        ? [{ price: vipSignal.entry, color: '#FBBF24', style: LineStyle.Solid, title: 'ENTRY' }]
+        : [
+            { price: vipSignal.entry, color: '#FBBF24', style: LineStyle.Solid, title: 'ENTRY' },
+            { price: vipSignal.sl, color: '#FF2A5F', style: LineStyle.Dashed, title: 'SL' },
+            { price: vipSignal.tp1, color: '#00FFA3', style: LineStyle.Dashed, title: 'TP 1' },
+            { price: vipSignal.tp2, color: '#00FFA3', style: LineStyle.Dashed, title: 'TP 2' },
+          ];
 
     for (const sp of specs) {
       try {
@@ -2285,10 +2294,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       setPricingModalOpen(true);
       return;
     }
+    if (!vipSignal.actionable || vipSignal.direction === 'WAIT' || vipSignal.entry === null) {
+      setExecNotice('No clear setup yet — wait for at least 3/5 confluence factors to align.');
+      return;
+    }
     const side: 'BUY' | 'SELL' = vipSignal.direction;
     const err = onExecuteDemoOrder(symbol, side, 0.1, {
-      tp: vipSignal.tp1,
-      sl: vipSignal.sl,
+      tp: vipSignal.tp1 ?? undefined,
+      sl: vipSignal.sl ?? undefined,
       autoBreakeven: true,
       note: `TREDAURA VIP AI ${vipSignal.winRatePct}%`,
     });
@@ -2296,9 +2309,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       setExecNotice(err);
       return;
     }
-    const terminalSetup: AiScalpAnalysisState = aiAnalysis
+    const baseSource = live5LayerAi ?? aiAnalysis;
+    const terminalSetup: AiScalpAnalysisState = baseSource
       ? {
-          ...aiAnalysis,
+          ...baseSource,
           actionable: true,
           direction: side,
           entry: vipSignal.entry,
@@ -2310,6 +2324,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           timeframe,
           actionable: true,
           direction: side,
+          verdictLabel: vipSignal.verdictLabel,
+          confluenceCount: vipSignal.confluenceCount,
+          maxConfluence: 5,
+          atr14: 0,
+          swingAnchor: vipSignal.sl,
           score: vipSignal.winRatePct,
           grade: 'A+ High Probability',
           entry: vipSignal.entry,
@@ -2319,15 +2338,17 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           rsi14: 55,
           ema20: vipSignal.entry,
           ema50: vipSignal.entry,
+          ema200: vipSignal.entry,
           htfBias: side === 'BUY' ? 'BULLISH' : 'BEARISH',
           htfLabel: htfSummary?.label ?? '15m / 1H',
           twoStage: {
             stage1Passed: true,
             stage2Passed: true,
-            statusLabel: 'AI VIP Signal Confirmed',
+            statusLabel: '5-Layer Confluence Confirmed',
             detail: vipSignal.reason,
           },
           reason: vipSignal.reason,
+          whySignals: vipSignal.whySignals,
           rules: [],
         };
     onApplyAiSetupToTerminal(terminalSetup, symbol);
@@ -2336,7 +2357,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
   const handleSpeakBriefing = () => {
     const px = (liveTickPrice ?? candles[candles.length - 1]?.close)?.toFixed(activeAssetSpec.precision) ?? '--';
-    const text = `TREDAURA AI Signal on ${activeAssetSpec.label} ${timeframe}. ${vipSignal.direction} at ${px}. AI Confidence ${vipSignal.winRatePct} percent, Risk Reward ${vipSignal.rrText}. ${vipSignal.reason}.`;
+    const text =
+      vipSignal.actionable && vipSignal.direction !== 'WAIT'
+        ? `TREDAURA AI Signal on ${activeAssetSpec.label} ${timeframe}. ${vipSignal.direction} at ${px}. AI Confidence ${vipSignal.winRatePct} percent, Risk Reward ${vipSignal.rrText}. ${vipSignal.reason}.`
+        : `TREDAURA AI Scanner on ${activeAssetSpec.label} ${timeframe} at ${px}. No clear setup yet, ${vipSignal.confluenceCount} out of 5 factors aligned. Wait for stronger confluence.`;
     speakBriefingText(text, 'en');
   };
 
@@ -2545,6 +2569,15 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           fibData={fibData}
           zoneMitigations={zoneMitigations}
           ghostPath={ghostPath}
+          aiTradeSetup={{
+            actionable: vipSignal.actionable,
+            direction: vipSignal.direction,
+            entry: vipSignal.entry,
+            sl: vipSignal.sl,
+            tp1: vipSignal.tp1,
+            tp2: vipSignal.tp2,
+            isLocked: isSignalLocked,
+          }}
           precision={activeAssetSpec.precision}
           themeMode={themeMode}
           livePrice={latestClose}
@@ -2559,12 +2592,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               <div>
                 <div className="flex items-center gap-2">
                   <span className="text-[11px] sm:text-xs font-extrabold text-[var(--vp-text)]">
-                    AI Scanning Market Structure...
+                    AI Scanning 5 Confluence Layers...
                   </span>
                   <span className="h-2 w-2 rounded-full bg-[#10B981] animate-ping shrink-0" />
                 </div>
                 <p className="text-[9.5px] sm:text-[10px] font-medium text-[var(--vp-muted)]">
-                  Calculating S/R, Trendlines &amp; Confirmed Setup
+                  Checking Structure, OB/FVG, RSI, EMA 20/50/200 &amp; Liquidity
                 </p>
               </div>
             </div>
@@ -2578,6 +2611,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           candleSeries={candleSeriesRef.current}
           livePrice={latestClose}
           isBullBar={isBullBar}
+          actionable={vipSignal.actionable}
           entryPrice={vipSignal.entry}
           slPrice={vipSignal.sl}
           tp1Price={vipSignal.tp1}
@@ -2750,25 +2784,34 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         aria-label="AI Analysis Signal Card"
         className="shrink-0 rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2.5 sm:px-4 py-1.5 sm:py-2 shadow-[var(--vp-card-shadow)] space-y-1.5"
       >
-        {/* Top Header Row: Signal Badge, Readable Black-on-Gold AI Confidence, RR & Live AI Status */}
+        {/* Top Header Row: Signal Badge, Dynamic 5-Layer AI Confidence, RR & Live AI Status */}
         <div className="flex items-center justify-between gap-1.5 flex-wrap overflow-visible">
           <div className="flex items-center gap-1 min-w-0 flex-wrap pl-0.5">
             <span
               className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] sm:text-[11px] font-extrabold text-[#FFFFFF] shadow-sm whitespace-nowrap shrink-0"
               style={{
-                backgroundColor: vipSignal.direction === 'BUY' ? '#10B981' : '#F43F5E',
+                backgroundColor:
+                  !vipSignal.actionable || vipSignal.direction === 'WAIT'
+                    ? '#475569'
+                    : vipSignal.direction === 'BUY'
+                      ? '#10B981'
+                      : '#F43F5E',
               }}
             >
-              {vipSignal.direction === 'BUY' ? '🚀 STRONG BUY' : '🔻 STRONG SELL'}
+              {!vipSignal.actionable || vipSignal.direction === 'WAIT'
+                ? '⏸ NO CLEAR SETUP — WAIT'
+                : vipSignal.direction === 'BUY'
+                  ? `🚀 ${vipSignal.verdictLabel}`
+                  : `🔻 ${vipSignal.verdictLabel}`}
             </span>
             <span
               className="rounded-md border border-[#D97706] bg-[#F59E0B] px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold whitespace-nowrap"
               style={{ color: '#000000', fontWeight: 700 }}
             >
-              {vipSignal.winRatePct}% AI Confidence
+              {vipSignal.winRatePct}% AI Confidence · {vipSignal.confluenceCount}/5
             </span>
             <span className="rounded-md border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-1.5 py-0.5 text-[10px] font-mono-tabular font-extrabold text-[var(--vp-text)] whitespace-nowrap">
-              {vipSignal.rrText} RR
+              {vipSignal.actionable ? `${vipSignal.rrText} RR` : 'WAIT 3/5+'}
             </span>
           </div>
 
@@ -2785,12 +2828,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 <span>AI Sync...</span>
               </span>
             )}
-            {aiStatus === 'connected' && activeGeminiSignal && !isSignalLocked && (
+            {aiStatus === 'connected' && !isSignalLocked && (
               <button
                 type="button"
                 onClick={() => setShowThesis((v) => !v)}
                 className="inline-flex items-center gap-1 rounded-md border border-[#10B981]/60 bg-[#10B981]/15 px-1.5 py-0.5 text-[9.5px] font-mono-tabular font-bold text-[#10B981] cursor-pointer whitespace-nowrap transition-transform duration-100 active:scale-95"
-                title="View AI Thesis"
+                title="View Institutional Risk Note"
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
                 <span>{showThesis ? 'Hide AI Note' : 'AI Live'}</span>
@@ -2809,19 +2852,52 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           </div>
         </div>
 
-        {/* Optional Collapsible Gemini AI Thesis & Risk Note (only expanded on tap when unlocked) */}
-        {showThesis && activeGeminiSignal && !isSignalLocked && (
+        {/* Live "Why This Signal?" 5-Layer Breakdown (3–4 short green/red checkmarks below signal badge) */}
+        {vipSignal.whySignals.length > 0 && (
+          <div
+            aria-label="Why This Signal Breakdown"
+            className="rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 py-1 space-y-1"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[8.5px] font-extrabold uppercase tracking-wider text-[var(--vp-muted)]">
+                Why This Signal?
+              </span>
+              <span className="text-[8.5px] font-mono-tabular font-bold text-[var(--vp-muted)]">
+                {vipSignal.confluenceCount}/5 Institutional Factors Aligned
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              {vipSignal.whySignals.map((item) => (
+                <div
+                  key={item.id}
+                  className={`flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[9.5px] font-bold leading-tight truncate ${
+                    item.passed
+                      ? 'border-emerald-500/35 bg-emerald-500/10 text-[#047857] dark:text-[#34D399]'
+                      : 'border-rose-500/30 bg-rose-500/8 text-[#E11D48] dark:text-[#FB7185]'
+                  }`}
+                  title={item.text}
+                >
+                  <span className="shrink-0 font-extrabold">{item.passed ? '✓' : '✗'}</span>
+                  <span className="truncate">{item.text}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Optional Collapsible Institutional Thesis & ATR Risk Note */}
+        {showThesis && !isSignalLocked && (
           <div className="rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-2 py-1 text-[10px] leading-snug space-y-0.5">
             <p className="font-semibold text-[var(--vp-text)]">
-              {activeGeminiSignal.institutionalThesis}
+              {vipSignal.reason}
             </p>
             <p className="text-[9.5px] font-medium text-[var(--vp-muted)]">
-              Risk: {activeGeminiSignal.riskNote}
+              Risk: {vipSignal.riskNote}
             </p>
           </div>
         )}
 
-        {/* 4-Column Equal-Height Price Row (ENTRY always clear; SL, TP 1, TP 2 blurred behind sleek white glass lock overlay when Free limit reached) */}
+        {/* 4-Column Equal-Height Price Row (ENTRY always clear; SL, TP 1, TP 2 blurred behind lock overlay when Free limit reached; '--.--' on WAIT) */}
         <div className="grid grid-cols-4 items-stretch gap-1 font-mono-tabular">
           <div className="flex flex-col justify-between rounded-lg border border-[var(--vp-border)] bg-[var(--vp-canvas)] px-1.5 py-1 min-w-0">
             <span className="flex items-center gap-1 text-[8px] font-bold uppercase text-[var(--vp-text)] whitespace-nowrap">
@@ -2829,7 +2905,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               ENTRY
             </span>
             <span className="block text-[11px] sm:text-xs font-extrabold text-[var(--vp-text)] truncate">
-              {vipSignal.entry.toFixed(activeAssetSpec.precision)}
+              {vipSignal.actionable && vipSignal.entry !== null
+                ? vipSignal.entry.toFixed(activeAssetSpec.precision)
+                : '--.--'}
             </span>
           </div>
 
@@ -2841,10 +2919,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </span>
               <span
                 className={`block text-[11px] sm:text-xs font-extrabold text-[var(--vp-text)] truncate ${
-                  isSignalLocked ? 'blur-[6px] select-none opacity-45' : ''
+                  isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
-                {vipSignal.sl.toFixed(activeAssetSpec.precision)}
+                {vipSignal.actionable && vipSignal.sl !== null
+                  ? vipSignal.sl.toFixed(activeAssetSpec.precision)
+                  : '--.--'}
               </span>
             </div>
 
@@ -2855,10 +2935,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </span>
               <span
                 className={`block text-[11px] sm:text-xs font-extrabold text-[var(--vp-text)] truncate ${
-                  isSignalLocked ? 'blur-[6px] select-none opacity-45' : ''
+                  isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
-                {vipSignal.tp1.toFixed(activeAssetSpec.precision)}
+                {vipSignal.actionable && vipSignal.tp1 !== null
+                  ? vipSignal.tp1.toFixed(activeAssetSpec.precision)
+                  : '--.--'}
               </span>
             </div>
 
@@ -2869,14 +2951,16 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </span>
               <span
                 className={`block text-[11px] sm:text-xs font-extrabold text-[var(--vp-text)] truncate ${
-                  isSignalLocked ? 'blur-[6px] select-none opacity-45' : ''
+                  isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
-                {vipSignal.tp2.toFixed(activeAssetSpec.precision)}
+                {vipSignal.actionable && vipSignal.tp2 !== null
+                  ? vipSignal.tp2.toFixed(activeAssetSpec.precision)
+                  : '--.--'}
               </span>
             </div>
 
-            {isSignalLocked && (
+            {isSignalLocked && vipSignal.actionable && (
               <div className="absolute inset-0 z-10 flex items-center justify-center rounded-lg border border-slate-200/95 bg-white/85 backdrop-blur-md px-1.5 shadow-sm">
                 <button
                   type="button"
@@ -2901,20 +2985,34 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           <button
             type="button"
             onClick={handleExecuteAiTrade}
-            className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg px-4 py-1.5 text-[11px] font-extrabold text-[#FFFFFF] cursor-pointer whitespace-nowrap shrink-0 transition-transform duration-100 hover:brightness-110 active:scale-95"
+            disabled={!isSignalLocked && !vipSignal.actionable}
+            className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg px-4 py-1.5 text-[11px] font-extrabold text-[#FFFFFF] cursor-pointer disabled:cursor-not-allowed disabled:opacity-65 whitespace-nowrap shrink-0 transition-transform duration-100 hover:brightness-110 active:scale-95"
             style={{
-              backgroundColor: isSignalLocked ? '#0F172A' : vipSignal.direction === 'BUY' ? '#10B981' : '#F43F5E',
-              boxShadow: isSignalLocked
-                ? '0 4px 14px rgba(15, 23, 42, 0.25)'
-                : vipSignal.direction === 'BUY'
-                  ? '0 0 18px rgba(16, 185, 129, 0.55)'
-                  : '0 0 18px rgba(244, 63, 94, 0.55)',
+              backgroundColor: isSignalLocked
+                ? '#0F172A'
+                : !vipSignal.actionable
+                  ? '#64748B'
+                  : vipSignal.direction === 'BUY'
+                    ? '#10B981'
+                    : '#F43F5E',
+              boxShadow:
+                !vipSignal.actionable && !isSignalLocked
+                  ? 'none'
+                  : isSignalLocked
+                    ? '0 4px 14px rgba(15, 23, 42, 0.25)'
+                    : vipSignal.direction === 'BUY'
+                      ? '0 0 18px rgba(16, 185, 129, 0.55)'
+                      : '0 0 18px rgba(244, 63, 94, 0.55)',
             }}
           >
             {isSignalLocked ? (
               <>
                 <Lock className="h-3.5 w-3.5 text-[#F59E0B]" />
                 <span>UNLOCK PRO TO EXECUTE AI TRADE</span>
+              </>
+            ) : !vipSignal.actionable ? (
+              <>
+                <span>WAITING FOR 3/5 CONFLUENCE</span>
               </>
             ) : (
               <>
@@ -3106,6 +3204,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             category: ast.category,
           })
         )}
+        livePrices={liveSymbolPrices}
         onSelect={(nextSym) => handleSelectSymbol(nextSym)}
         onClose={() => setMarketPickerOpen(false)}
       />
@@ -3119,10 +3218,11 @@ interface AiAxisBadgesOverlayProps {
   candleSeries: ISeriesApi<'Candlestick', Time> | null;
   livePrice: number | null;
   isBullBar: boolean;
-  entryPrice: number;
-  slPrice: number;
-  tp1Price: number;
-  tp2Price: number;
+  actionable: boolean;
+  entryPrice: number | null;
+  slPrice: number | null;
+  tp1Price: number | null;
+  tp2Price: number | null;
   isLocked: boolean;
   precision: number;
 }
@@ -3133,6 +3233,7 @@ const AiAxisBadgesOverlay: React.FC<AiAxisBadgesOverlayProps> = ({
   candleSeries,
   livePrice,
   isBullBar,
+  actionable,
   entryPrice,
   slPrice,
   tp1Price,
@@ -3158,6 +3259,7 @@ const AiAxisBadgesOverlay: React.FC<AiAxisBadgesOverlayProps> = ({
     candleSeries,
     livePrice,
     isBullBar,
+    actionable,
     entryPrice,
     slPrice,
     tp1Price,
@@ -3170,6 +3272,7 @@ const AiAxisBadgesOverlay: React.FC<AiAxisBadgesOverlayProps> = ({
     candleSeries,
     livePrice,
     isBullBar,
+    actionable,
     entryPrice,
     slPrice,
     tp1Price,
@@ -3229,44 +3332,46 @@ const AiAxisBadgesOverlay: React.FC<AiAxisBadgesOverlayProps> = ({
       textColor: string;
       text: string;
       zIndex: number;
-    }> = [
-      {
+    }> = [];
+
+    if (p.actionable && p.entryPrice !== null) {
+      candidates.push({
         key: 'ai-entry',
         price: p.entryPrice,
         bg: '#FBBF24',
         textColor: '#060911',
         text: `AI ${p.entryPrice.toFixed(prec)}`,
         zIndex: 27,
-      },
-    ];
+      });
 
-    if (!p.isLocked) {
-      candidates.push(
-        {
-          key: 'ai-sl',
-          price: p.slPrice,
-          bg: '#F43F5E',
-          textColor: '#FFFFFF',
-          text: p.slPrice.toFixed(prec),
-          zIndex: 26,
-        },
-        {
-          key: 'ai-tp1',
-          price: p.tp1Price,
-          bg: '#089981',
-          textColor: '#FFFFFF',
-          text: p.tp1Price.toFixed(prec),
-          zIndex: 26,
-        },
-        {
-          key: 'ai-tp2',
-          price: p.tp2Price,
-          bg: '#089981',
-          textColor: '#FFFFFF',
-          text: p.tp2Price.toFixed(prec),
-          zIndex: 26,
-        }
-      );
+      if (!p.isLocked && p.slPrice !== null && p.tp1Price !== null && p.tp2Price !== null) {
+        candidates.push(
+          {
+            key: 'ai-sl',
+            price: p.slPrice,
+            bg: '#F43F5E',
+            textColor: '#FFFFFF',
+            text: p.slPrice.toFixed(prec),
+            zIndex: 26,
+          },
+          {
+            key: 'ai-tp1',
+            price: p.tp1Price,
+            bg: '#089981',
+            textColor: '#FFFFFF',
+            text: p.tp1Price.toFixed(prec),
+            zIndex: 26,
+          },
+          {
+            key: 'ai-tp2',
+            price: p.tp2Price,
+            bg: '#089981',
+            textColor: '#FFFFFF',
+            text: p.tp2Price.toFixed(prec),
+            zIndex: 26,
+          }
+        );
+      }
     }
 
     const resolveY = (raw: number): number => {
@@ -3315,7 +3420,7 @@ const AiAxisBadgesOverlay: React.FC<AiAxisBadgesOverlayProps> = ({
     return () => {
       if (syncRef.current === recompute) syncRef.current = null;
     };
-  }, [syncRef, recompute, chart, candleSeries, livePrice, isBullBar, entryPrice, slPrice, tp1Price, tp2Price, isLocked, precision]);
+  }, [syncRef, recompute, chart, candleSeries, livePrice, isBullBar, actionable, entryPrice, slPrice, tp1Price, tp2Price, isLocked, precision]);
 
   if (layout.paneWidth <= 0 || layout.badges.length === 0) return null;
   const badgeW = Math.max(42, Math.min(layout.scaleWidth - 3, layout.scaleWidth - 4));

@@ -9,6 +9,30 @@ export interface AcademyCandle {
 export type AcademyPatternType = 'BOS' | 'OB' | 'FVG';
 export type AcademyDirection = 'BUY' | 'SELL';
 export type AcademyDifficulty = 'Beginner' | 'Intermediate' | 'Advanced';
+export type AcademyLearningMode = AcademyDifficulty;
+
+export interface AcademyLabLayers {
+  // Beginner: Trendline & Support/Resistance Builder
+  showSRZones: boolean;
+  showBeginnerMAs: boolean;
+  showGuidedTrendline: boolean;
+  showCandleCues: boolean;
+  // Intermediate: Indicator & Breakout Lab
+  showEmaCross: boolean;
+  showFibonacci: boolean;
+  showRsiPane: boolean;
+  showVolumeBreakout: boolean;
+  // Advanced: Institutional SMC / ICT Simulator
+  showOrderBlocks: boolean;
+  showFvgZones: boolean;
+  showLiquiditySweeps: boolean;
+  showBosChoch: boolean;
+}
+
+export interface AcademyUserTrendline {
+  startIdx: number;
+  endIdx: number;
+}
 
 export interface AcademyScenario {
   id: string;

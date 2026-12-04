@@ -21,6 +21,8 @@ import { HeaderNav } from './components/HeaderNav';
 import { MarketDetails } from './components/MarketDetails';
 import { NewsTerminalView } from './components/NewsTerminalView';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
+import { TermsConditionsModal } from './components/TermsConditionsModal';
 import type { SmcSymbol } from './components/ProSmcTerminal';
 import {
   DEFAULT_TYPOGRAPHY,
@@ -225,6 +227,19 @@ export default function App() {
     loadJson<boolean>(STORAGE_KEYS.pushEnabled, true)
   );
   const [alertBanner, setAlertBanner] = useState<{ title: string; body: string } | null>(null);
+
+  const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
+  const [termsModalOpen, setTermsModalOpen] = useState(false);
+  useEffect(() => {
+    const onOpenPrivacy = () => setPrivacyModalOpen(true);
+    const onOpenTerms = () => setTermsModalOpen(true);
+    window.addEventListener('tredaura-open-privacy', onOpenPrivacy);
+    window.addEventListener('tredaura-open-terms', onOpenTerms);
+    return () => {
+      window.removeEventListener('tredaura-open-privacy', onOpenPrivacy);
+      window.removeEventListener('tredaura-open-terms', onOpenTerms);
+    };
+  }, []);
 
   // $1,000 Paper Demo Account State
   const [demoAccount, setDemoAccount] = useState<DemoAccountState>(() => loadDemoAccount());
@@ -695,6 +710,18 @@ export default function App() {
     [marginCallActive, demoAccount.balance, demoAccount.leverage, demoMetrics.equity, demoMetrics.freeMargin, liveSymbolPrices]
   );
 
+  const generateAiReview = (pnl: number) => {
+    if (pnl >= 0) {
+      return pnl > 15
+        ? 'Excellent R:R adherence. Clean structural exit with disciplined target capture.'
+        : 'Solid trade execution. Small profit locked in safely with strict stop discipline.';
+    } else {
+      return Math.abs(pnl) > 40
+        ? 'Drawdown exceeded normal risk threshold. Ensure stop-loss is placed closer to key structural invalidation.'
+        : 'Stop-loss triggered cleanly as market swept liquidity. Good capital preservation discipline.';
+    }
+  };
+
   const handleCloseDemoPosition = useCallback(
     (positionId: string) => {
       setDemoAccount((prev) => {
@@ -717,6 +744,7 @@ export default function App() {
               closePrice,
               pnl,
               closedAt: Date.now(),
+              aiReview: generateAiReview(pnl),
             },
             ...prev.history,
           ].slice(0, 100),
@@ -745,6 +773,7 @@ export default function App() {
           closePrice,
           pnl,
           closedAt: now,
+          aiReview: generateAiReview(pnl),
         };
       });
       return {
@@ -1157,10 +1186,21 @@ export default function App() {
         onChangeDefaultLot={handleChangeDemoDefaultLot}
         onResetAccount={handleResetDemoAccount}
         onSetCustomBalance={handleSetCustomBalance}
+        onOpenPrivacyPolicy={() => setPrivacyModalOpen(true)}
+        onOpenTerms={() => setTermsModalOpen(true)}
       />
 
       <BottomNavBar activeTab={activeTab} onSelectTab={handleSelectTab} />
       <OfflineIndicator />
+
+      <PrivacyPolicyModal
+        isOpen={privacyModalOpen}
+        onClose={() => setPrivacyModalOpen(false)}
+      />
+      <TermsConditionsModal
+        isOpen={termsModalOpen}
+        onClose={() => setTermsModalOpen(false)}
+      />
     </div>
   );
 }

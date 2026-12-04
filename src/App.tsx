@@ -22,6 +22,7 @@ import { MarketDetails } from './components/MarketDetails';
 import { NewsTerminalView } from './components/NewsTerminalView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
+import { TermsConditionsModal } from './components/TermsConditionsModal';
 import type { ExecuteOrderOptions, SmcSymbol } from './components/ProSmcTerminal';
 import {
   DEFAULT_TYPOGRAPHY,
@@ -254,13 +255,20 @@ export default function App() {
     if (typeof window === 'undefined') return false;
     return window.location.hash === '#privacy' || window.location.search.includes('privacy=1');
   });
-  const [marginCallActive, setMarginCallActive] = useState<boolean>(false);
+  const [termsModalOpen, setTermsModalOpen] = useState<boolean>(false);
+  const [marginCallActive, setMarginCallActive] = useState<boolean>(() => demoAccount.balance <= 0);
+  const [stopOutLiquidated, setStopOutLiquidated] = useState<boolean>(false);
   const [chartTickPrices, setChartTickPrices] = useState<Partial<Record<SmcSymbol, number>>>({});
 
   useEffect(() => {
     const onOpenPrivacy = () => setPrivacyModalOpen(true);
+    const onOpenTerms = () => setTermsModalOpen(true);
     window.addEventListener('tredaura-open-privacy', onOpenPrivacy);
-    return () => window.removeEventListener('tredaura-open-privacy', onOpenPrivacy);
+    window.addEventListener('tredaura-open-terms', onOpenTerms);
+    return () => {
+      window.removeEventListener('tredaura-open-privacy', onOpenPrivacy);
+      window.removeEventListener('tredaura-open-terms', onOpenTerms);
+    };
   }, []);
 
   const triggeredIdsRef = useRef<Set<string>>(new Set());
@@ -728,7 +736,7 @@ export default function App() {
         recent2[1].pnl < 0 &&
         Date.now() - recent2[0].closedAt < 120_000;
 
-      const cleanLots = Math.max(0.01, Math.min(100, Number(lots.toFixed(2))));
+      const cleanLots = Number.isFinite(lots) ? Math.max(0.01, Number(lots.toFixed(2))) : 0.01;
       const spec = DEMO_SYMBOL_SPECS[sym] ?? DEMO_SYMBOL_SPECS.XAUUSD;
       const midPrice = liveSymbolPrices[sym] ?? spec.defaultPrice;
       const { bid, ask } = getBidAskPrices(sym, midPrice, { simMode: demoAccount.simMode });
@@ -810,7 +818,7 @@ export default function App() {
         return 'Balance Depleted — Reset Demo Account first';
       }
       const spec = DEMO_SYMBOL_SPECS[sym] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-      const cleanLots = Math.max(0.01, Math.min(100, Number(lots.toFixed(2))));
+      const cleanLots = Number.isFinite(lots) ? Math.max(0.01, Number(lots.toFixed(2))) : 0.01;
       const cleanLimit = Number(limitPrice.toFixed(spec.precision));
       const midPrice = liveSymbolPrices[sym] ?? spec.defaultPrice;
       const { bid, ask } = getBidAskPrices(sym, midPrice, { simMode: demoAccount.simMode });
@@ -1065,12 +1073,13 @@ export default function App() {
     });
   }, [liveSymbolPrices, createClosedRow]);
 
-  const handleChangeDemoLeverage = useCallback((_leverage: DemoLeverage) => {
-    setDemoAccount((prev) => ({ ...prev, leverage: 1000 }));
+  const handleChangeDemoLeverage = useCallback((leverage: DemoLeverage) => {
+    const cleanLev = Number.isFinite(leverage) && leverage >= 1 ? Math.floor(leverage) : 1000;
+    setDemoAccount((prev) => ({ ...prev, leverage: cleanLev }));
   }, []);
 
   const handleChangeDemoDefaultLot = useCallback((defaultLot: number) => {
-    const clean = Math.max(0.01, Math.min(100, Number(defaultLot.toFixed(2))));
+    const clean = Number.isFinite(defaultLot) ? Math.max(0.01, Number(defaultLot.toFixed(2))) : 0.01;
     setDemoAccount((prev) => ({ ...prev, defaultLot: clean }));
   }, []);
 
@@ -1100,11 +1109,12 @@ export default function App() {
     const fresh = createInitialDemoAccount();
     saveDemoAccount(fresh);
     setDemoAccount(fresh);
+    setStopOutLiquidated(false);
     setMarginCallActive(false);
   }, []);
 
   const handleSetCustomBalance = useCallback((balance: number) => {
-    const clean = Math.max(0, Number(balance.toFixed(2)));
+    const clean = Number.isFinite(balance) ? Math.max(1, Number(balance.toFixed(2))) : 1000;
     setDemoAccount((prev) => ({
       ...prev,
       balance: clean,
@@ -1114,7 +1124,8 @@ export default function App() {
         maxEquity: Math.max(clean, 1),
       },
     }));
-    setMarginCallActive(clean <= 0);
+    setStopOutLiquidated(false);
+    setMarginCallActive(false);
   }, []);
 
   const handleUpdateDemoPositionTpSl = useCallback(
@@ -1170,9 +1181,9 @@ export default function App() {
     [liveSymbolPrices]
   );
 
-  // Auto-fill pending Limit Orders when price touches limit
+  // Auto-fill pending Limit Orders when price touches limit (skip if depleted/liquidated)
   useEffect(() => {
-    if (demoAccount.pendingOrders.length === 0) return;
+    if (marginCallActive || demoAccount.balance <= 0 || demoMetrics.equity <= 0 || demoAccount.pendingOrders.length === 0) return;
     const filledIds = new Set<string>();
     const newlyOpened: DemoPosition[] = [];
 
@@ -1337,13 +1348,69 @@ export default function App() {
     });
   }, [liveSymbolPrices, demoAccount.positions, demoAccount.simMode, demoAccount.propShield.soundEnabled, demoAccount.propShield.hapticsEnabled, createClosedRow]);
 
-  // Non-destructive Margin Warning Flag (never wipes open trades or zeros balance on reload)
+  // Auto-Liquidation (Stop-Out) Engine: Check Equity <= 0 or Margin Level < 20% on every live tick
   useEffect(() => {
-    const isDepleted = demoAccount.balance <= 0;
+    if (demoAccount.positions.length === 0) return;
+    const equityZeroOrNegative = demoMetrics.equity <= 0;
+    const marginLevelBreached =
+      demoMetrics.usedMargin > 0.01 &&
+      demoMetrics.marginLevelPct !== null &&
+      demoMetrics.marginLevelPct < 20;
+
+    if (!equityZeroOrNegative && !marginLevelBreached) return;
+
+    playTradeChime('sl', demoAccount.propShield.soundEnabled);
+    triggerHaptic([60, 40, 80], demoAccount.propShield.hapticsEnabled);
+
+    setDemoAccount((prev) => {
+      if (prev.positions.length === 0) return prev;
+      let totalRealized = 0;
+      const now = Date.now();
+      const liquidatedRows: DemoClosedTrade[] = prev.positions.map((pos) => {
+        const spec = DEMO_SYMBOL_SPECS[pos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
+        const markPrice = liveSymbolPrices[pos.symbol] ?? pos.entryPrice ?? spec.defaultPrice;
+        const baseRow = createClosedRow(pos, markPrice, pos.lots, now, prev.simMode);
+        if (Number.isFinite(baseRow.pnl)) {
+          totalRealized += baseRow.pnl;
+        }
+        return {
+          ...baseRow,
+          aiReview: 'Stop-Out Liquidation (<20% Margin Level or $0 Equity). Always cap lot risk & keep a protective SL.',
+        };
+      });
+
+      const computedNext = Number((prev.balance + totalRealized).toFixed(2));
+      const clampedBalance = equityZeroOrNegative || !Number.isFinite(computedNext) || computedNext <= 0 ? 0 : Math.max(0, computedNext);
+
+      return {
+        ...prev,
+        balance: clampedBalance,
+        positions: [],
+        pendingOrders: clampedBalance <= 0 ? [] : prev.pendingOrders,
+        history: [...liquidatedRows, ...prev.history].slice(0, 150),
+      };
+    });
+
+    setStopOutLiquidated(true);
+    setMarginCallActive(true);
+  }, [
+    demoAccount.positions,
+    demoAccount.propShield.soundEnabled,
+    demoAccount.propShield.hapticsEnabled,
+    demoMetrics.equity,
+    demoMetrics.usedMargin,
+    demoMetrics.marginLevelPct,
+    liveSymbolPrices,
+    createClosedRow,
+  ]);
+
+  // Margin Call Status Sync (clamped balance <= 0 or active stop-out alert until user resets)
+  useEffect(() => {
+    const isDepleted = demoAccount.balance <= 0 || stopOutLiquidated;
     if (isDepleted !== marginCallActive) {
       setMarginCallActive(isDepleted);
     }
-  }, [demoAccount.balance, marginCallActive]);
+  }, [demoAccount.balance, stopOutLiquidated, marginCallActive]);
 
   const introSplashOverlay = showIntroSplash ? (
     <div
@@ -1415,10 +1482,15 @@ export default function App() {
           onResetAccount={handleResetDemoAccount}
           onSetCustomBalance={handleSetCustomBalance}
           onOpenPrivacyPolicy={() => setPrivacyModalOpen(true)}
+          onOpenTerms={() => setTermsModalOpen(true)}
         />
         <PrivacyPolicyModal
           isOpen={privacyModalOpen}
           onClose={() => setPrivacyModalOpen(false)}
+        />
+        <TermsConditionsModal
+          isOpen={termsModalOpen}
+          onClose={() => setTermsModalOpen(false)}
         />
         <OfflineIndicator />
       </div>
@@ -1518,6 +1590,7 @@ export default function App() {
             demoPositions={demoAccount.positions}
             demoMetrics={demoMetrics}
             demoBalance={demoAccount.balance}
+            liveSymbolPrices={liveSymbolPrices}
             onExecuteDemoOrder={handleExecuteDemoOrder}
             onPlaceLimitOrder={handlePlaceLimitOrder}
             onPartialCloseDemoPosition={handlePartialCloseDemoPosition}
@@ -1621,6 +1694,7 @@ export default function App() {
               onResetDemoAccount={handleResetDemoAccount}
               onOpenDemoDrawer={() => setDemoDrawerOpen(true)}
               onLivePriceTick={handleLivePriceTick}
+              liveSymbolPrices={liveSymbolPrices}
             />
           )
         ) : (
@@ -1656,11 +1730,16 @@ export default function App() {
         onResetAccount={handleResetDemoAccount}
         onSetCustomBalance={handleSetCustomBalance}
         onOpenPrivacyPolicy={() => setPrivacyModalOpen(true)}
+        onOpenTerms={() => setTermsModalOpen(true)}
       />
 
       <PrivacyPolicyModal
         isOpen={privacyModalOpen}
         onClose={() => setPrivacyModalOpen(false)}
+      />
+      <TermsConditionsModal
+        isOpen={termsModalOpen}
+        onClose={() => setTermsModalOpen(false)}
       />
 
       <BottomNavBar activeTab={activeTab} onSelectTab={handleSelectTab} />
