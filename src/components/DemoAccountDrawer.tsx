@@ -37,6 +37,7 @@ import {
   type TrailingMode,
 } from '../utils/demoAccount';
 import { getLatestBusPrices, subscribeAccountTick, subscribeSymbolTick } from '../utils/liveTickBus';
+import { getMarketStatusInfo } from '../utils/marketHours';
 import { exportTredauraCardPng } from '../utils/institutionalEngine';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -236,6 +237,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
   if (!isOpen) return null;
 
   const spec = DEMO_SYMBOL_SPECS[orderSymbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
+  const orderMarketStatus = getMarketStatusInfo(orderSymbol);
   const currentPrice = effectiveLivePrices[orderSymbol] ?? spec.defaultPrice;
   const { bid, ask, spread } = getBidAskPrices(orderSymbol, currentPrice, { simMode: account.simMode });
 
@@ -260,6 +262,10 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
   });
 
   const handlePlaceOrder = (side: 'BUY' | 'SELL') => {
+    if (!orderMarketStatus.isOpen) {
+      setOrderNotice(orderMarketStatus.reopenMessage);
+      return;
+    }
     if (account.propShield.preTradeChecklistEnabled && !checklistVerified) {
       setOrderNotice('Confirm Pre-Trade Checklist before executing.');
       return;
@@ -287,6 +293,10 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
   };
 
   const handlePlace3StepPyramid = (side: 'BUY' | 'SELL') => {
+    if (!orderMarketStatus.isOpen) {
+      setOrderNotice(orderMarketStatus.reopenMessage);
+      return;
+    }
     const basePx = side === 'BUY' ? ask : bid;
     const step = Math.max(spec.pipSize * 8, basePx * 0.0015);
     const legLot = Math.max(0.01, Number((orderLots / 3).toFixed(2)));
@@ -832,12 +842,17 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
             </div>
 
             {/* Market Execute + 3-Step Pyramid Scaling */}
+            {!orderMarketStatus.isOpen && (
+              <div className="rounded-lg border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-2.5 py-1.5 text-center text-[10.5px] font-extrabold text-[#D97706]">
+                {orderMarketStatus.reopenMessage}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                disabled={marginCallActive || liveMetrics.balance <= 0 || liveMetrics.equity <= 0}
+                disabled={!orderMarketStatus.isOpen || marginCallActive || liveMetrics.balance <= 0 || liveMetrics.equity <= 0}
                 onClick={() => handlePlaceOrder('SELL')}
-                className="flex flex-col items-center justify-center rounded-xl bg-[#F43F5E] hover:brightness-110 disabled:opacity-45 px-3 py-2 text-[#FFFFFF] shadow-[0_0_16px_rgba(244,63,94,0.55)] cursor-pointer active:scale-[0.98]"
+                className="flex flex-col items-center justify-center rounded-xl bg-[#F43F5E] hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed px-3 py-2 text-[#FFFFFF] shadow-[0_0_16px_rgba(244,63,94,0.55)] cursor-pointer active:scale-[0.98]"
               >
                 <span className="inline-flex items-center gap-1 text-xs font-bold">
                   <TrendingDown className="h-3.5 w-3.5" />
@@ -848,9 +863,9 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
 
               <button
                 type="button"
-                disabled={marginCallActive || liveMetrics.balance <= 0 || liveMetrics.equity <= 0}
+                disabled={!orderMarketStatus.isOpen || marginCallActive || liveMetrics.balance <= 0 || liveMetrics.equity <= 0}
                 onClick={() => handlePlaceOrder('BUY')}
-                className="flex flex-col items-center justify-center rounded-xl bg-[#10B981] hover:brightness-110 disabled:opacity-45 px-3 py-2 text-[#FFFFFF] shadow-[0_0_16px_rgba(16,185,129,0.55)] cursor-pointer active:scale-[0.98]"
+                className="flex flex-col items-center justify-center rounded-xl bg-[#10B981] hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed px-3 py-2 text-[#FFFFFF] shadow-[0_0_16px_rgba(16,185,129,0.55)] cursor-pointer active:scale-[0.98]"
               >
                 <span className="inline-flex items-center gap-1 text-xs font-bold">
                   <TrendingUp className="h-3.5 w-3.5" />
@@ -863,15 +878,17 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
+                disabled={!orderMarketStatus.isOpen}
                 onClick={() => handlePlace3StepPyramid('SELL')}
-                className="rounded-lg border border-[#F23645]/40 bg-[#F23645]/10 px-2 py-1 text-[10px] font-bold text-[#F23645] cursor-pointer hover:brightness-110"
+                className="rounded-lg border border-[#F23645]/40 bg-[#F23645]/10 px-2 py-1 text-[10px] font-bold text-[#F23645] cursor-pointer hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 3-Step SELL Scale
               </button>
               <button
                 type="button"
+                disabled={!orderMarketStatus.isOpen}
                 onClick={() => handlePlace3StepPyramid('BUY')}
-                className="rounded-lg border border-[#089981]/40 bg-[#089981]/10 px-2 py-1 text-[10px] font-bold text-[#089981] cursor-pointer hover:brightness-110"
+                className="rounded-lg border border-[#089981]/40 bg-[#089981]/10 px-2 py-1 text-[10px] font-bold text-[#089981] cursor-pointer hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 3-Step BUY Scale
               </button>

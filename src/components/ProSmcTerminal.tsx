@@ -119,9 +119,13 @@ import { ChartCrosshairTooltip } from './ChartCrosshairTooltip';
 import { ChartSettingsModal } from './ChartSettingsModal';
 import {
   getLatestBusPrices,
-  isWeekendGoldSession,
   publishSymbolTickDirect,
 } from '../utils/liveTickBus';
+import {
+  FRIDAY_REAL_CLOSE_GOLD,
+  getMarketStatusInfo,
+  isMarketOpenForSymbol,
+} from '../utils/marketHours';
 
 export type { OmyeEngineState, SmcAnalysisState, ZoneRange } from '../utils/chartAnalysis';
 
@@ -433,8 +437,12 @@ const TIMEFRAME_SECONDS: Record<SmcTimeframe, number> = {
 export function formatCandleCountdown(
   timeframe: SmcTimeframe,
   latestBarTime?: number,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  symbol?: SmcSymbol
 ): string {
+  if (symbol && !isMarketOpenForSymbol(symbol, nowMs)) {
+    return 'CLOSED';
+  }
   const tfSec = TIMEFRAME_SECONDS[timeframe] ?? 900;
   const nowSec = Math.floor(nowMs / 1000);
 
@@ -479,6 +487,29 @@ export function formatCandleCountdown(
   const mm = String(Math.floor(remaining / 60)).padStart(2, '0');
   const ss = String(remaining % 60).padStart(2, '0');
   return `${mm}:${ss}`;
+}
+
+function alignXauCandlesSmoothly(
+  candles: TerminalCandle[],
+  targetClose = FRIDAY_REAL_CLOSE_GOLD,
+  precision = 2
+): { candles: TerminalCandle[]; shift: number } {
+  if (candles.length === 0 || !Number.isFinite(targetClose) || targetClose <= 0) {
+    return { candles, shift: 0 };
+  }
+  const latest = candles[candles.length - 1];
+  const shift = Number((targetClose - latest.close).toFixed(precision));
+  if (Math.abs(shift) <= 0.005 || Math.abs(shift) >= targetClose * 0.25) {
+    return { candles, shift: 0 };
+  }
+  const aligned = candles.map((bar) => ({
+    ...bar,
+    open: Number((bar.open + shift).toFixed(precision)),
+    high: Number((bar.high + shift).toFixed(precision)),
+    low: Number((bar.low + shift).toFixed(precision)),
+    close: Number((bar.close + shift).toFixed(precision)),
+  }));
+  return { candles: aligned, shift };
 }
 
 const GOLD_CFD_PARAMS: Record<SmcTimeframe, { interval: string; range: string }> = {
@@ -632,10 +663,17 @@ async function fetchCandles(
   const batch = await fetchDirectBinance(endMs);
   if (!batch) return { candles: [], hasMore: false };
   const filtered = opts?.before ? batch.filter((c) => c.time < opts.before!) : batch;
+  let cleanedDirect = sanitizeCandles(filtered, tfSec);
+  let directBasis = 0;
+  if (symbol === 'XAUUSD' && !opts?.before && !isMarketOpenForSymbol('XAUUSD') && cleanedDirect.length > 0) {
+    const aligned = alignXauCandlesSmoothly(cleanedDirect, FRIDAY_REAL_CLOSE_GOLD, 2);
+    cleanedDirect = aligned.candles;
+    directBasis = aligned.shift;
+  }
   return {
-    candles: sanitizeCandles(filtered, tfSec),
+    candles: cleanedDirect,
     hasMore: batch.length >= Math.min(1000, reqLimit),
-    paxgBasis: 0,
+    paxgBasis: directBasis,
   };
 }
 
@@ -838,7 +876,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     Map<string, ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>
   >(new Map());
 
-  const [streamStatus, setStreamStatus] = useState<'CONNECTING' | 'LIVE WS' | 'RECONNECTING'>('CONNECTING');
+  const [streamStatus, setStreamStatus] = useState<'CONNECTING' | 'LIVE WS' | 'RECONNECTING' | 'CLOSED'>('CONNECTING');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [smc, setSmc] = useState<SmcAnalysisState | null>(null);
   const [structureOverlay, setStructureOverlay] = useState<ChartStructureOverlayData | null>(null);
@@ -953,6 +991,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   };
 
   const symbolMeta = SYMBOL_OPTIONS.find((s) => s.value === symbol) ?? SYMBOL_OPTIONS[0];
+  const marketStatus = useMemo(() => getMarketStatusInfo(symbol), [symbol]);
   const latestBarTime = latestBarSnapshot?.time;
   const precisionRef = useRef<number>(symbolMeta.precision);
   precisionRef.current = symbolMeta.precision;
@@ -2969,7 +3008,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     }
 
     setLoadError(null);
-    setStreamStatus('CONNECTING');
+    setStreamStatus(isMarketOpenForSymbol(symbol) ? 'CONNECTING' : 'CLOSED');
     setReplayActive(false);
     setReplayPlaying(false);
 
@@ -3094,6 +3133,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           hasMoreHistoryRef.current = false;
           return;
         }
+        if (symbol === 'XAUUSD' && existing.length > 0) {
+          const boundaryDiff = Number((existing[0].open - olderClean[olderClean.length - 1].close).toFixed(2));
+          if (Math.abs(boundaryDiff) > 1.5 && Math.abs(boundaryDiff) < existing[0].open * 0.25) {
+            olderClean = alignXauCandlesSmoothly(olderClean, existing[0].open, 2).candles;
+          }
+        }
         prependChunkToChart(olderClean);
       } catch (err) {
         if ((err as Error)?.name !== 'AbortError' && !disposed) {
@@ -3116,7 +3161,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     let lastRealWsTickAt = 0;
     let paxgBasisOffset = 0;
     let paxgBasisCalibrated = symbol !== 'XAUUSD';
-    let gold60FpsRafId: number | null = null;
     let liveSeriesRafId: number | null = null;
     let pendingSeriesBar: TerminalCandle | null = null;
     let pendingSeriesBull = true;
@@ -3186,6 +3230,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       isSyntheticGoldTick = false
     ) => {
       if (disposed || !candleSeriesRef.current || !historicalLoadedRef.current) return;
+      if (!isMarketOpenForSymbol(activeSym)) return;
       if (
         !Number.isFinite(incomingRaw.time) ||
         !Number.isFinite(incomingRaw.open) ||
@@ -3331,63 +3376,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
     };
 
-    // Native 60fps Weekend/Offline MT5 Gold (XAU/USD) Tick Driver
-    let goldMomentum = 0;
-    const startWeekendOfflineGoldLoop = () => {
-      if (activeSym !== 'XAUUSD' || gold60FpsRafId !== null || disposed) return;
-      const tickFrame = () => {
-        gold60FpsRafId = null;
-        if (disposed) return;
-        if (
-          historicalLoadedRef.current &&
-          !replayActiveRef.current &&
-          candleSeriesRef.current &&
-          !isTouchPanningRef.current &&
-          !isMouseDraggingRef.current
-        ) {
-          const nowMs = Date.now();
-          const use60FpsMt5Driver =
-            isWeekendGoldSession(nowMs) ||
-            (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-            nowMs - lastRealWsTickAt > 1500;
-
-          if (use60FpsMt5Driver) {
-            const fullArr = fullCandlesRef.current;
-            const lastBar = fullArr[fullArr.length - 1];
-            if (lastBar && lastBar.close > 0) {
-              const anchor = goldAnchorPrice ?? lastBar.close;
-              const pullToAnchor = (anchor - lastBar.close) * 0.018;
-              goldMomentum = goldMomentum * 0.72 + (Math.random() - 0.5) * 0.095 + pullToAnchor;
-              const impulse = Math.random() < 0.08 ? (Math.random() - 0.5) * 0.16 : 0;
-              const rawNext = lastBar.close + goldMomentum + impulse;
-              const maxBand = Math.max(4.5, anchor * 0.0022);
-              const clamped = Math.max(anchor - maxBand, Math.min(anchor + maxBand, rawNext));
-              const nextPrice = Number(clamped.toFixed(symbolMeta.precision));
-              const bucket = (Math.floor(Math.floor(nowMs / 1000) / tfSec) * tfSec) as UTCTimestamp;
-              const openPx = lastBar.time === bucket ? lastBar.open : lastBar.close;
-              applyIncomingCandle(
-                {
-                  time: bucket,
-                  open: openPx,
-                  high: lastBar.time === bucket ? Math.max(lastBar.high, openPx, nextPrice) : Math.max(openPx, nextPrice),
-                  low: lastBar.time === bucket ? Math.min(lastBar.low, openPx, nextPrice) : Math.min(openPx, nextPrice),
-                  close: nextPrice,
-                },
-                false,
-                true
-              );
-            }
-          }
-        }
-        if (!disposed) {
-          gold60FpsRafId = window.requestAnimationFrame(tickFrame);
-        }
-      };
-      gold60FpsRafId = window.requestAnimationFrame(tickFrame);
-    };
-
     const syncMissedBarsAfterWake = async () => {
-      if (disposed || !historicalLoadedRef.current || replayActiveRef.current) return;
+      if (disposed || !historicalLoadedRef.current || replayActiveRef.current || !isMarketOpenForSymbol(symbol)) return;
       try {
         const fresh = await fetchCandles(symbol, timeframe, controller.signal, { limit: 250 });
         if (disposed || fresh.candles.length === 0) return;
@@ -3427,9 +3417,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     let goldPollTimer: number | null = null;
     const startGoldFallbackPoll = () => {
-      if (goldPollTimer !== null || disposed) return;
+      if (goldPollTimer !== null || disposed || !isMarketOpenForSymbol(symbol)) return;
       goldPollTimer = window.setInterval(() => {
-        if (disposed) return;
+        if (disposed || !isMarketOpenForSymbol(symbol)) return;
         fetchCandles(symbol, timeframe, controller.signal, { limit: 50 })
           .then((fresh) => {
             if (disposed || fresh.candles.length === 0) return;
@@ -3558,7 +3548,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         ws.onclose = () => {
           if (disposed) return;
           if (!historicalLoadedRef.current) setStreamStatus('CONNECTING');
-          if (!backendOpened && (symbolMeta.isCrypto || symbol === 'XAUUSD')) {
+          if (!backendOpened && symbolMeta.isCrypto) {
             if (connectDirectBinanceWs()) return;
           }
           startGoldFallbackPoll();
@@ -3569,7 +3559,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           ws.close();
         };
       } catch {
-        if ((symbolMeta.isCrypto || symbol === 'XAUUSD') && connectDirectBinanceWs()) return;
+        if (symbolMeta.isCrypto && connectDirectBinanceWs()) return;
         startGoldFallbackPoll();
         scheduleReconnect(connectBackendMarketWs);
       }
@@ -3579,7 +3569,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     let latestRawPaxgTick: number | null = null;
 
     const connectDirectBinanceWs = () => {
-      const binancePair = symbol === 'XAUUSD' ? 'paxgusdt' : symbol.toLowerCase();
+      if (!symbolMeta.isCrypto) return false;
+      const binancePair = symbol.toLowerCase();
       const combinedStreams = `${binancePair}@bookTicker/${binancePair}@aggTrade/${binancePair}@kline_${timeframe}`;
 
       const calibrateGoldBasisOnWs = (rawPrice: number) => {
@@ -3813,13 +3804,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
 
     const connectWebSocket = () => {
-      if (disposed) return;
+      if (disposed || !isMarketOpenForSymbol(symbol)) return;
       connectBackendMarketWs();
     };
 
     // Silent background watchdog: recovers stalled sockets seamlessly without showing 'RECONNECTING' freeze
     watchdogTimer = window.setInterval(() => {
-      if (disposed || !historicalLoadedRef.current) return;
+      if (disposed || !historicalLoadedRef.current || !isMarketOpenForSymbol(symbol)) return;
       if (Date.now() - lastMessageAt > 11000) {
         if (wsRef.current) {
           try {
@@ -3835,7 +3826,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     }, 5000);
 
     const handleVisibilityOrOnline = () => {
-      if (disposed) return;
+      if (disposed || !isMarketOpenForSymbol(symbol)) return;
       if (document.visibilityState === 'visible' && navigator.onLine !== false) {
         void syncMissedBarsAfterWake();
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
@@ -3860,8 +3851,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         paxgBasisCalibrated = symbol !== 'XAUUSD';
       }
       const tfSec = TIMEFRAME_SECONDS[timeframe] ?? 900;
-      const candles = sanitizeCandles(rawCandles, tfSec);
+      let candles = sanitizeCandles(rawCandles, tfSec);
       if (candles.length === 0) return;
+
+      const isSymOpen = isMarketOpenForSymbol(symbol);
+      if (!isSymOpen && symbol === 'XAUUSD' && candles.length > 0) {
+        const aligned = alignXauCandlesSmoothly(candles, FRIDAY_REAL_CLOSE_GOLD, symbolMeta.precision);
+        candles = aligned.candles;
+        if (aligned.shift !== 0) {
+          paxgBasisOffset = Number((paxgBasisOffset + aligned.shift).toFixed(2));
+        }
+      }
 
       fullCandlesRef.current = [...candles];
       latestCandlesRef.current = [...candles];
@@ -3901,7 +3901,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
 
       historicalLoadedRef.current = true;
-      setStreamStatus('LIVE WS');
+      setStreamStatus(isSymOpen ? 'LIVE WS' : 'CLOSED');
       hasMoreHistoryRef.current = apiHasMore;
       apiExhaustedForHistoryRef.current = !apiHasMore;
 
@@ -3932,8 +3932,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         applyInitialRange();
       }, 150);
       runSmcAnalysisRef.current(candles, activeSym, false);
-      connectWebSocket();
-      startWeekendOfflineGoldLoop();
+      if (isSymOpen) {
+        connectWebSocket();
+      }
 
       // Silently prefill real historical candles from API pagination when available
       if (apiHasMore) {
@@ -4015,7 +4016,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       controller.abort();
       document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
       window.removeEventListener('online', handleVisibilityOrOnline);
-      if (gold60FpsRafId !== null) window.cancelAnimationFrame(gold60FpsRafId);
       if (liveSeriesRafId !== null) window.cancelAnimationFrame(liveSeriesRafId);
       if (initFitRaf !== null) window.cancelAnimationFrame(initFitRaf);
       if (initFitTimer !== null) window.clearTimeout(initFitTimer);
@@ -4164,10 +4164,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           const snap = computeOmyeSnapshot(omyeCandlesRef.current, 'SYNCING');
           if (snap) setOmye(snap);
         }
-        connect1mStream();
+        if (isMarketOpenForSymbol(symbol)) {
+          connect1mStream();
+        }
       })
       .catch(() => {
-        if (!disposed) connect1mStream();
+        if (!disposed && isMarketOpenForSymbol(symbol)) connect1mStream();
       });
 
     return () => {
@@ -4581,6 +4583,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
   const handleQuickDemoOrder = (side: 'BUY' | 'SELL') => {
     if (!onExecuteDemoOrder) return;
+    if (!marketStatus.isOpen) {
+      triggerHaptic([35, 30, 35], true);
+      setQuickOrderNote(marketStatus.reopenMessage);
+      return;
+    }
     triggerHaptic(22, true);
     if (marginCallActive || displayBalance <= 0 || displayEquity <= 0) {
       triggerHaptic([35, 30, 35], true);
@@ -4939,7 +4946,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     aria-label="Select trading market"
                     className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#10B981] px-2 font-bold text-[11px] sm:text-xs text-[var(--vp-text)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                   >
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
+                    <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#10B981]' : 'bg-[#F59E0B]'}`} />
                     <span>{symbolMeta.shortLabel}</span>
                     <ChevronDown className="h-3 w-3 text-[var(--vp-muted)] shrink-0" />
                   </button>
@@ -4952,6 +4959,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   </span>
                   <HeaderCountdownChip
                     syncRef={headerCountdownSyncRef}
+                    symbol={symbol}
                     timeframe={timeframe}
                     latestBarTime={latestBarTime}
                     latestBarRef={latestBarRef}
@@ -5027,10 +5035,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         <button
                           ref={fsSellBtnRef}
                           type="button"
-                          disabled={livePrice === null}
+                          disabled={!marketStatus.isOpen || livePrice === null}
                           onClick={() => handleQuickDemoOrder('SELL')}
-                          title={`Sell @ $${formatTerminalPrice(livePrice, symbolMeta.precision)}`}
-                          className="h-[22px] px-2 rounded bg-[#F43F5E] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer flex items-center gap-1 leading-none whitespace-nowrap shrink-0"
+                          title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Sell @ $${formatTerminalPrice(livePrice, symbolMeta.precision)}`}
+                          className="h-[22px] px-2 rounded bg-[#F43F5E] hover:brightness-110 disabled:opacity-50 text-[#FFFFFF] cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 leading-none whitespace-nowrap shrink-0"
                         >
                           <span className="text-[9px] font-extrabold uppercase tracking-wider">SELL</span>
                           <span ref={fsSellPriceSpanRef} className="font-mono-tabular text-[10px] font-extrabold">
@@ -5040,10 +5048,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         <button
                           ref={fsBuyBtnRef}
                           type="button"
-                          disabled={livePrice === null}
+                          disabled={!marketStatus.isOpen || livePrice === null}
                           onClick={() => handleQuickDemoOrder('BUY')}
-                          title={`Buy @ $${formatTerminalPrice(livePrice, symbolMeta.precision)}`}
-                          className="h-[22px] px-2 rounded bg-[#10B981] hover:brightness-110 disabled:opacity-60 text-[#FFFFFF] cursor-pointer flex items-center gap-1 leading-none whitespace-nowrap shrink-0"
+                          title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Buy @ $${formatTerminalPrice(livePrice, symbolMeta.precision)}`}
+                          className="h-[22px] px-2 rounded bg-[#10B981] hover:brightness-110 disabled:opacity-50 text-[#FFFFFF] cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 leading-none whitespace-nowrap shrink-0"
                         >
                           <span className="text-[9px] font-extrabold uppercase tracking-wider">BUY</span>
                           <span ref={fsBuyPriceSpanRef} className="font-mono-tabular text-[10px] font-extrabold">
@@ -5166,23 +5174,29 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     onClick={() => setMarketPickerOpen(true)}
                     className="inline-flex items-center gap-1 shrink min-w-0 max-w-[104px] min-[375px]:max-w-[122px] sm:max-w-[175px] rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#10B981] text-[var(--vp-text)] px-1.5 sm:px-2 py-0.5 text-[9.5px] min-[375px]:text-[10px] sm:text-[11px] font-bold cursor-pointer transition-colors shadow-2xs"
                   >
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
+                    <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#10B981]' : 'bg-[#F59E0B]'}`} />
                     <span className="truncate">{symbolMeta.shortLabel}</span>
                     <ChevronDown className="h-3 w-3 text-[var(--vp-muted)] shrink-0" />
                   </button>
 
                   <span
-                    aria-label="Live market feed and spread"
-                    title={`Live feed (${streamStatus}) • Spread ${(activeSpec.pipSize > 0 ? bidAsk.spread / activeSpec.pipSize : 0).toFixed(1)} pips`}
-                    className="inline-flex items-center gap-0.5 sm:gap-1 rounded-full border border-[#10B981]/50 bg-[#10B981]/12 px-1.5 py-0.5 text-[7.5px] min-[390px]:text-[8.5px] sm:text-[9.5px] font-mono-tabular font-bold text-[#10B981] whitespace-nowrap shrink-0 shadow-[0_0_12px_rgba(16,185,129,0.28)]"
+                    aria-label="Market status and feed"
+                    title={marketStatus.isOpen ? `Live feed (${streamStatus}) • Spread ${(activeSpec.pipSize > 0 ? bidAsk.spread / activeSpec.pipSize : 0).toFixed(1)} pips` : marketStatus.badgeTooltip}
+                    className={`inline-flex items-center gap-0.5 sm:gap-1 rounded-full border px-1.5 py-0.5 text-[7.5px] min-[390px]:text-[8.5px] sm:text-[9.5px] font-mono-tabular font-bold whitespace-nowrap shrink-0 shadow-xs ${marketStatus.pillClasses}`}
                   >
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-pulse shadow-[0_0_6px_#10B981] shrink-0" />
+                    <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${marketStatus.dotClasses}`} />
                     <span>
-                      Live
-                      <span className="hidden min-[380px]:inline">
-                        {' '}• {(activeSpec.pipSize > 0 ? bidAsk.spread / activeSpec.pipSize : 0).toFixed(1)}p
-                      </span>
-                      <span className="hidden sm:inline">ips</span>
+                      {marketStatus.isOpen ? (
+                        <>
+                          Live
+                          <span className="hidden min-[380px]:inline">
+                            {' '}• {(activeSpec.pipSize > 0 ? bidAsk.spread / activeSpec.pipSize : 0).toFixed(1)}p
+                          </span>
+                          <span className="hidden sm:inline">ips</span>
+                        </>
+                      ) : (
+                        marketStatus.badgeShortText
+                      )}
                     </span>
                   </span>
 
@@ -5206,6 +5220,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   </span>
                   <HeaderCountdownChip
                     syncRef={headerCountdownSyncRef}
+                    symbol={symbol}
                     timeframe={timeframe}
                     latestBarTime={latestBarTime}
                     latestBarRef={latestBarRef}
@@ -6820,10 +6835,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 <button
                   ref={sellBtnRef}
                   type="button"
-                  disabled={(livePriceRef.current ?? livePrice) === null || isDepleted}
+                  disabled={!marketStatus.isOpen || (livePriceRef.current ?? livePrice) === null || isDepleted}
                   onClick={() => handleQuickDemoOrder('SELL')}
-                  title={`Sell @ $${syncedPriceStr}`}
-                  className="w-full min-w-0 h-7 min-[400px]:h-8 rounded-lg bg-[#F43F5E] hover:brightness-110 disabled:opacity-50 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-0.5 min-[400px]:gap-1 px-1 min-[400px]:px-2 leading-none overflow-hidden"
+                  title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Sell @ $${syncedPriceStr}`}
+                  className="w-full min-w-0 h-7 min-[400px]:h-8 rounded-lg bg-[#F43F5E] hover:brightness-110 disabled:opacity-50 text-[#FFFFFF] cursor-pointer disabled:cursor-not-allowed active:scale-95 transition-transform duration-100 flex items-center justify-center gap-0.5 min-[400px]:gap-1 px-1 min-[400px]:px-2 leading-none overflow-hidden"
                 >
                   <span className="text-[8.5px] min-[400px]:text-[10.5px] font-extrabold uppercase tracking-tight min-[400px]:tracking-wide shrink-0">SELL</span>
                   <span ref={sellPriceSpanRef} className="font-mono-tabular text-[8.5px] min-[375px]:text-[9.5px] min-[400px]:text-[11px] font-extrabold opacity-95 truncate min-w-0">
@@ -6867,10 +6882,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 <button
                   ref={buyBtnRef}
                   type="button"
-                  disabled={(livePriceRef.current ?? livePrice) === null || isDepleted}
+                  disabled={!marketStatus.isOpen || (livePriceRef.current ?? livePrice) === null || isDepleted}
                   onClick={() => handleQuickDemoOrder('BUY')}
-                  title={`Buy @ $${syncedPriceStr}`}
-                  className="w-full min-w-0 h-7 min-[400px]:h-8 rounded-lg bg-[#10B981] hover:brightness-110 disabled:opacity-50 text-[#FFFFFF] cursor-pointer active:scale-95 transition-transform duration-100 flex items-center justify-center gap-0.5 min-[400px]:gap-1 px-1 min-[400px]:px-2 leading-none overflow-hidden"
+                  title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Buy @ $${syncedPriceStr}`}
+                  className="w-full min-w-0 h-7 min-[400px]:h-8 rounded-lg bg-[#10B981] hover:brightness-110 disabled:opacity-50 text-[#FFFFFF] cursor-pointer disabled:cursor-not-allowed active:scale-95 transition-transform duration-100 flex items-center justify-center gap-0.5 min-[400px]:gap-1 px-1 min-[400px]:px-2 leading-none overflow-hidden"
                 >
                   <span className="text-[8.5px] min-[400px]:text-[10.5px] font-extrabold uppercase tracking-tight min-[400px]:tracking-wide shrink-0">BUY</span>
                   <span ref={buyPriceSpanRef} className="font-mono-tabular text-[8.5px] min-[375px]:text-[9.5px] min-[400px]:text-[11px] font-extrabold opacity-95 truncate min-w-0">
@@ -6880,6 +6895,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               </div>
             );
           })()}
+
+          {!marketStatus.isOpen && (
+            <div className="w-full rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-2 py-1 text-center text-[10px] font-extrabold text-[#D97706] shadow-xs">
+              {marketStatus.reopenMessage}
+            </div>
+          )}
 
         <div className="w-full max-w-full rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] overflow-hidden">
           <div className="flex flex-nowrap items-center justify-between gap-1 sm:gap-2 px-1 sm:px-3 py-1 min-w-0 overflow-x-auto no-scrollbar">
@@ -7383,6 +7404,7 @@ export const ProSmcTerminal = memo(ProSmcTerminalInner);
 
 interface HeaderCountdownChipProps {
   syncRef?: React.MutableRefObject<(() => void) | null>;
+  symbol: SmcSymbol;
   timeframe: SmcTimeframe;
   latestBarTime?: number;
   latestBarRef?: React.MutableRefObject<TerminalCandle | null>;
@@ -7392,23 +7414,33 @@ interface HeaderCountdownChipProps {
 }
 
 const HeaderCountdownChip: React.FC<HeaderCountdownChipProps> = memo(
-  ({ syncRef, timeframe, latestBarTime, latestBarRef, currentTfLabel, isBullTick, isBullTickRef }) => {
+  ({ syncRef, symbol, timeframe, latestBarTime, latestBarRef, currentTfLabel, isBullTick, isBullTickRef }) => {
     const chipRef = useRef<HTMLSpanElement | null>(null);
     const textSpanRef = useRef<HTMLSpanElement | null>(null);
-    const propsRef = useRef({ timeframe, latestBarTime, isBullTick });
-    propsRef.current = { timeframe, latestBarTime, isBullTick };
+    const propsRef = useRef({ symbol, timeframe, latestBarTime, isBullTick });
+    propsRef.current = { symbol, timeframe, latestBarTime, isBullTick };
 
     const syncDom = useCallback(() => {
       const chip = chipRef.current;
       const textEl = textSpanRef.current;
       if (!chip || !textEl) return;
+      const sym = propsRef.current.symbol;
       const lbt = latestBarRef?.current?.time ?? propsRef.current.latestBarTime;
       const bull = isBullTickRef?.current ?? propsRef.current.isBullTick;
-      const next = formatCandleCountdown(propsRef.current.timeframe, lbt);
+      const isOpen = isMarketOpenForSymbol(sym);
+      const next = formatCandleCountdown(propsRef.current.timeframe, lbt, Date.now(), sym);
       if (textEl.textContent !== next) textEl.textContent = next;
-      const borderClr = bull ? 'rgba(8, 153, 129, 0.45)' : 'rgba(242, 54, 69, 0.45)';
-      const bgClr = bull ? 'rgba(8, 153, 129, 0.12)' : 'rgba(242, 54, 69, 0.12)';
-      const fgClr = bull ? 'var(--vp-bull)' : 'var(--vp-bear)';
+      const borderClr = !isOpen
+        ? 'rgba(245, 158, 11, 0.45)'
+        : bull
+          ? 'rgba(8, 153, 129, 0.45)'
+          : 'rgba(242, 54, 69, 0.45)';
+      const bgClr = !isOpen
+        ? 'rgba(245, 158, 11, 0.12)'
+        : bull
+          ? 'rgba(8, 153, 129, 0.12)'
+          : 'rgba(242, 54, 69, 0.12)';
+      const fgClr = !isOpen ? '#D97706' : bull ? 'var(--vp-bull)' : 'var(--vp-bear)';
       if (chip.style.borderColor !== borderClr) chip.style.borderColor = borderClr;
       if (chip.style.backgroundColor !== bgClr) chip.style.backgroundColor = bgClr;
       if (chip.style.color !== fgClr) chip.style.color = fgClr;
@@ -7426,21 +7458,30 @@ const HeaderCountdownChip: React.FC<HeaderCountdownChipProps> = memo(
           syncRef.current = null;
         }
       };
-    }, [syncRef, syncDom, timeframe, latestBarTime]);
+    }, [syncRef, syncDom, symbol, timeframe, latestBarTime]);
 
+    const initialOpen = isMarketOpenForSymbol(symbol);
     return (
       <span
         ref={chipRef}
         aria-label="Candle closing countdown"
-        title={`Time remaining until current ${currentTfLabel} candle closes`}
+        title={initialOpen ? `Time remaining until current ${currentTfLabel} candle closes` : 'Market Closed — Countdown frozen'}
         className="hidden min-[385px]:inline-flex items-center gap-1 rounded-md border px-1 sm:px-1.5 py-0.5 font-mono-tabular text-[9.5px] sm:text-[11px] font-bold tracking-tight whitespace-nowrap shrink-0"
         style={{
-          borderColor: isBullTick ? 'rgba(8, 153, 129, 0.45)' : 'rgba(242, 54, 69, 0.45)',
-          backgroundColor: isBullTick ? 'rgba(8, 153, 129, 0.12)' : 'rgba(242, 54, 69, 0.12)',
-          color: isBullTick ? 'var(--vp-bull)' : 'var(--vp-bear)',
+          borderColor: !initialOpen
+            ? 'rgba(245, 158, 11, 0.45)'
+            : isBullTick
+              ? 'rgba(8, 153, 129, 0.45)'
+              : 'rgba(242, 54, 69, 0.45)',
+          backgroundColor: !initialOpen
+            ? 'rgba(245, 158, 11, 0.12)'
+            : isBullTick
+              ? 'rgba(8, 153, 129, 0.12)'
+              : 'rgba(242, 54, 69, 0.12)',
+          color: !initialOpen ? '#D97706' : isBullTick ? 'var(--vp-bull)' : 'var(--vp-bear)',
         }}
       >
-        <span ref={textSpanRef}>{formatCandleCountdown(timeframe, latestBarTime)}</span>
+        <span ref={textSpanRef}>{formatCandleCountdown(timeframe, latestBarTime, Date.now(), symbol)}</span>
       </span>
     );
   }
@@ -7559,7 +7600,7 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
       const nextTransform = `translate3d(${left}px, ${Math.round(top)}px, 0)`;
       const nextBg = bull ? '#089981' : '#F23645';
       const nextPriceText = lp.toFixed(prec);
-      const nextTimerText = formatCandleCountdown(tf, lbt);
+      const nextTimerText = formatCandleCountdown(tf, lbt, Date.now(), propsRef.current.symbol);
 
       if (el.style.display !== 'flex') el.style.display = 'flex';
       if (el.style.transform !== nextTransform) el.style.transform = nextTransform;
@@ -7580,7 +7621,9 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
         if (!timerEl) return;
         const next = formatCandleCountdown(
           propsRef.current.timeframe,
-          propsRef.current.latestBarTime
+          propsRef.current.latestBarTime,
+          Date.now(),
+          propsRef.current.symbol
         );
         if (timerEl.textContent !== next) timerEl.textContent = next;
       }, 1000);

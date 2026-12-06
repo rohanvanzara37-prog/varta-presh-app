@@ -7,6 +7,29 @@ export interface OhlcBar {
   volume?: number;
 }
 
+export const FRIDAY_REAL_CLOSE_GOLD = 3794.76;
+
+export function isServerXauMarketOpen(nowMs = Date.now()): boolean {
+  const d = new Date(nowMs);
+  const day = d.getUTCDay();
+  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+  if (day === 6) return false;
+  if (day === 0) return mins >= 22 * 60;
+  if (day === 5) return mins < 22 * 60;
+  return true;
+}
+
+function shiftBarsUniformly(bars: OhlcBar[], offset: number, precision = 2): OhlcBar[] {
+  if (!Number.isFinite(offset) || Math.abs(offset) <= 0.0001) return bars;
+  return bars.map((bar) => ({
+    ...bar,
+    open: Number((bar.open + offset).toFixed(precision)),
+    high: Number((bar.high + offset).toFixed(precision)),
+    low: Number((bar.low + offset).toFixed(precision)),
+    close: Number((bar.close + offset).toFixed(precision)),
+  }));
+}
+
 export interface KlineSymbolSpec {
   source: 'binance' | 'yahoo' | 'spot-cfd';
   ticker: string;
@@ -882,7 +905,8 @@ function normalizeUtcGoldBars(rawBars: OhlcBar[], intervalSec: number, maxBars =
         b.open > 0 &&
         b.high > 0 &&
         b.low > 0 &&
-        b.close > 0
+        b.close > 0 &&
+        Math.abs(b.high - b.low) <= b.close * 0.08
     )
     .sort((a, b) => a.time - b.time);
 
@@ -1001,28 +1025,31 @@ export async function fetchAllTimePaginatedKlines(
   if (spec.source === 'spot-cfd') {
     const goldSpec = GOLD_INTERVAL_SPEC[iv];
     if (!goldSpec) return { source: 'spot-cfd', candles: [], hasMore: false };
+    const xauOpen = isServerXauMarketOpen();
 
     if (iv === '1d' || iv === '1w') {
       const [dailyArchive, spotInfo] = await Promise.all([
         getYahooAllTimeDailyArchive('GC=F', 2),
-        !before ? fetchLiveGoldCfdPriceWithProvider() : Promise.resolve(null),
+        !before && xauOpen ? fetchLiveGoldCfdPriceWithProvider() : Promise.resolve(null),
       ]);
 
       if (dailyArchive.length > 0) {
-        const seriesBars =
+        let seriesBars =
           iv === '1w' ? aggregateDailyToWeekly(dailyArchive, 2) : dailyArchive.map((b) => ({ ...b }));
-        if (spotInfo && seriesBars.length > 0 && !before) {
-          const last = seriesBars[seriesBars.length - 1];
-          if (Math.abs(spotInfo.price - last.close) < spotInfo.price * 0.05) {
-            last.close = spotInfo.price;
-            last.high = Number(Math.max(last.high, spotInfo.price).toFixed(2));
-            last.low = Number(Math.min(last.low, spotInfo.price).toFixed(2));
+        if (!before && seriesBars.length > 0) {
+          const targetPrice = xauOpen ? spotInfo?.price ?? null : FRIDAY_REAL_CLOSE_GOLD;
+          if (targetPrice !== null) {
+            const last = seriesBars[seriesBars.length - 1];
+            const delta = Number((targetPrice - last.close).toFixed(2));
+            if (Math.abs(delta) > 0.005 && Math.abs(delta) < targetPrice * 0.15) {
+              seriesBars = shiftBarsUniformly(seriesBars, delta, 2);
+            }
           }
         }
         const eligible = before ? seriesBars.filter((c) => c.time < before) : seriesBars;
         const startIdx = Math.max(0, eligible.length - limit);
         return storeAndReturn({
-          source: spotInfo ? `yahoo-gcf+${spotInfo.provider}` : 'yahoo-gcf-inception',
+          source: !xauOpen ? 'yahoo-gcf-fri-close' : spotInfo ? `yahoo-gcf+${spotInfo.provider}` : 'yahoo-gcf-inception',
           candles: eligible.slice(startIdx),
           hasMore: startIdx > 0,
           inceptionDate: spec.inceptionLabel,
@@ -1037,10 +1064,10 @@ export async function fetchAllTimePaginatedKlines(
         const endMs = (before - 1) * 1000;
         const binanceHistLimit = Math.min(1000, limit);
         const binanceHistUrls = [
-          `https://data-api.binance.vision/api/v3/klines?symbol=PAXGUSDT&interval=${encodeURIComponent(
+          `https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=${encodeURIComponent(
             goldSpec.binanceInterval
           )}&limit=${binanceHistLimit}&endTime=${endMs}`,
-          `https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=${encodeURIComponent(
+          `https://data-api.binance.vision/api/v3/klines?symbol=PAXGUSDT&interval=${encodeURIComponent(
             goldSpec.binanceInterval
           )}&limit=${binanceHistLimit}&endTime=${endMs}`,
         ];
@@ -1061,24 +1088,39 @@ export async function fetchAllTimePaginatedKlines(
             }
             let candles = normalizeUtcGoldBars(rawBars, goldSpec.sec, limit);
             if (candles.length > 0) {
-              if (
-                lastPaxgSpotBasisCache.updatedAt > Date.now() - 300_000 &&
-                Math.abs(lastPaxgSpotBasisCache.offset) > 0.01
-              ) {
-                const shift = lastPaxgSpotBasisCache.offset;
-                candles = candles.map((bar) => ({
-                  ...bar,
-                  open: Number((bar.open + shift).toFixed(2)),
-                  high: Number((bar.high + shift).toFixed(2)),
-                  low: Number((bar.low + shift).toFixed(2)),
-                  close: Number((bar.close + shift).toFixed(2)),
-                }));
+              let shift =
+                lastPaxgSpotBasisCache.updatedAt > Date.now() - 300_000
+                  ? lastPaxgSpotBasisCache.offset
+                  : 0;
+              if (Math.abs(shift) <= 0.01) {
+                const latestPaxgRows = await fetchJsonTimeout<Array<[number, string, string, string, string]>>(
+                  'https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=5m&limit=2',
+                  3200
+                );
+                const latestPaxgClose =
+                  Array.isArray(latestPaxgRows) && latestPaxgRows.length > 0
+                    ? Number(latestPaxgRows[latestPaxgRows.length - 1][4])
+                    : NaN;
+                const spotTarget = xauOpen
+                  ? (await fetchLiveGoldCfdPriceWithProvider())?.price ?? null
+                  : FRIDAY_REAL_CLOSE_GOLD;
+                if (spotTarget !== null && Number.isFinite(latestPaxgClose) && latestPaxgClose > 0) {
+                  const calibrated = Number((spotTarget - latestPaxgClose).toFixed(2));
+                  if (Math.abs(calibrated) > 0.01 && Math.abs(calibrated) < spotTarget * 0.25) {
+                    shift = calibrated;
+                    lastPaxgSpotBasisCache = { offset: shift, updatedAt: Date.now() };
+                  }
+                }
+              }
+              if (Math.abs(shift) > 0.01) {
+                candles = shiftBarsUniformly(candles, shift, 2);
               }
               return storeAndReturn({
                 source: 'paxg-gold-archive',
                 candles,
                 hasMore: true, // Pre-Aug 2020 seamlessly continues via GC=F Aug 2000 archive
                 inceptionDate: spec.inceptionLabel,
+                paxgBasis: shift,
               });
             }
           }
@@ -1110,18 +1152,32 @@ export async function fetchAllTimePaginatedKlines(
     // Check TwelveData / Finnhub real XAU/USD OHLC feeds first when API keys are configured
     const tdLive = await fetchTwelveDataBars('XAUUSD', iv, 2, limit);
     if (tdLive && tdLive.length >= 10) {
+      let alignedTd = tdLive.slice(-limit);
+      if (!xauOpen && alignedTd.length > 0) {
+        const d = Number((FRIDAY_REAL_CLOSE_GOLD - alignedTd[alignedTd.length - 1].close).toFixed(2));
+        if (Math.abs(d) > 0.005 && Math.abs(d) < FRIDAY_REAL_CLOSE_GOLD * 0.15) {
+          alignedTd = shiftBarsUniformly(alignedTd, d, 2);
+        }
+      }
       return storeAndReturn({
         source: 'twelvedata-xauusd',
-        candles: tdLive.slice(-limit),
+        candles: alignedTd,
         hasMore: true,
         inceptionDate: spec.inceptionLabel,
       });
     }
     const fhLive = await fetchFinnhubForexBars('XAUUSD', iv, 2);
     if (fhLive && fhLive.length >= 10) {
+      let alignedFh = fhLive.slice(-limit);
+      if (!xauOpen && alignedFh.length > 0) {
+        const d = Number((FRIDAY_REAL_CLOSE_GOLD - alignedFh[alignedFh.length - 1].close).toFixed(2));
+        if (Math.abs(d) > 0.005 && Math.abs(d) < FRIDAY_REAL_CLOSE_GOLD * 0.15) {
+          alignedFh = shiftBarsUniformly(alignedFh, d, 2);
+        }
+      }
       return storeAndReturn({
         source: 'finnhub-oanda-xauusd',
-        candles: fhLive.slice(-limit),
+        candles: alignedFh,
         hasMore: true,
         inceptionDate: spec.inceptionLabel,
       });
@@ -1146,7 +1202,7 @@ export async function fetchAllTimePaginatedKlines(
     };
 
     const [spotInfo, paxgRes] = await Promise.all([
-      fetchLiveGoldCfdPriceWithProvider(),
+      xauOpen ? fetchLiveGoldCfdPriceWithProvider() : Promise.resolve(null),
       fetchPaxgLatest(),
     ]);
 
@@ -1200,17 +1256,14 @@ export async function fetchAllTimePaginatedKlines(
     }
     if (candles.length === 0) {
       return { source: 'spot-cfd', candles: [], hasMore: false, inceptionDate: spec.inceptionLabel };
-    } else if (spotInfo && candles.length > 0) {
+    }
+
+    const targetClose = xauOpen ? spotInfo?.price ?? null : FRIDAY_REAL_CLOSE_GOLD;
+    if (targetClose !== null && candles.length > 0) {
       const latest = candles[candles.length - 1];
-      const basis = Number((spotInfo.price - latest.close).toFixed(2));
-      if (Math.abs(basis) > 0.01 && Math.abs(basis) < spotInfo.price * 0.05) {
-        candles = candles.map((bar) => ({
-          ...bar,
-          open: Number((bar.open + basis).toFixed(2)),
-          high: Number((bar.high + basis).toFixed(2)),
-          low: Number((bar.low + basis).toFixed(2)),
-          close: Number((bar.close + basis).toFixed(2)),
-        }));
+      const basis = Number((targetClose - latest.close).toFixed(2));
+      if (Math.abs(basis) > 0.005 && Math.abs(basis) < targetClose * 0.25) {
+        candles = shiftBarsUniformly(candles, basis, 2);
       }
     }
 
@@ -1223,7 +1276,7 @@ export async function fetchAllTimePaginatedKlines(
     }
 
     return storeAndReturn({
-      source: spotInfo ? `${spotInfo.provider}-cfd-utc` : 'paxg-spot-utc',
+      source: !xauOpen ? 'binance-paxg-fri-close' : spotInfo ? `${spotInfo.provider}-cfd-utc` : 'paxg-spot-utc',
       candles,
       hasMore: true,
       inceptionDate: spec.inceptionLabel,

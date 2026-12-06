@@ -9,11 +9,13 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   ALLOWED_KLINE_INTERVALS,
+  FRIDAY_REAL_CLOSE_GOLD,
   INTERVAL_SECONDS,
   KLINE_SYMBOL_MAP,
   fetchAllTimePaginatedKlines,
   fetchLiveGoldCfdPriceWithProvider,
   fetchSpotForKlineSymbol,
+  isServerXauMarketOpen,
   type OhlcBar,
 } from './api/_historyEngine.js';
 
@@ -146,8 +148,10 @@ async function getLiveMarketsPayload(): Promise<LiveMarketsPayload> {
       fetchYahooQuote('CL=F'),
     ]);
 
-  const xauUsd =
-    typeof xauRes?.price === 'number' && xauRes.price > 500
+  const xauMarketOpen = isServerXauMarketOpen();
+  const xauUsd = !xauMarketOpen
+    ? FRIDAY_REAL_CLOSE_GOLD
+    : typeof xauRes?.price === 'number' && xauRes.price > 500
       ? Number(xauRes.price.toFixed(2))
       : sqXau ?? xauYQuote?.price ?? 2664.8;
   const xagUsd =
@@ -199,13 +203,15 @@ async function getLiveMarketsPayload(): Promise<LiveMarketsPayload> {
         category: 'Metals',
         livePrice: xauUsd,
         changePct24h: xauYQuote?.changePct ?? 0.64,
-        provider: xauRes?.price
-          ? 'Gold-API Spot'
-          : sqXau
-            ? 'Swissquote Spot'
-            : xauYQuote
-              ? 'COMEX Live'
-              : 'Bullion Snapshot',
+        provider: !xauMarketOpen
+          ? 'Market Closed (Fri Close)'
+          : xauRes?.price
+            ? 'Gold-API Spot'
+            : sqXau
+              ? 'Swissquote Spot'
+              : xauYQuote
+                ? 'COMEX Live'
+                : 'Bullion Snapshot',
         unitLabel: 'oz',
       },
       {
@@ -1357,8 +1363,13 @@ async function startServer() {
   });
 
   app.get('/api/markets/live', async (_req, res) => {
-    const payload = await getLiveMarketsPayload();
-    res.json(payload);
+    try {
+      const payload = await getLiveMarketsPayload();
+      res.json(payload);
+    } catch (err) {
+      console.error('[/api/markets/live] failed:', err);
+      res.status(502).json({ error: 'Unable to load market quotes.' });
+    }
   });
 
   let allQuotesCache: {
@@ -1368,6 +1379,7 @@ async function startServer() {
   } | null = null;
 
   app.get('/api/markets/quotes', async (_req, res) => {
+    try {
     if (allQuotesCache && allQuotesCache.expiresAt > Date.now()) {
       res.json({ updatedAt: allQuotesCache.updatedAt, quotes: allQuotesCache.quotes });
       return;
@@ -1446,6 +1458,34 @@ async function startServer() {
       }),
     ]);
 
+    const isServerMarketOpen = (symbol: string, nowMs = Date.now()): boolean => {
+      const sp = KLINE_SYMBOL_MAP[symbol];
+      if (!sp) return false;
+      if (sp.category === 'Crypto') return true;
+      const d = new Date(nowMs);
+      const day = d.getUTCDay();
+      const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+      if (sp.category === 'Indian Stocks' || symbol === 'NIFTY50' || symbol === 'BANKNIFTY') {
+        if (day === 0 || day === 6) return false;
+        return mins >= 225 && mins <= 600;
+      }
+      if (sp.category === 'US Stocks') {
+        if (day === 0 || day === 6) return false;
+        return mins >= 810 && mins <= 1200;
+      }
+      if (day === 6) return false;
+      if (day === 0) return mins >= 22 * 60;
+      if (day === 5) return mins < 22 * 60;
+      return true;
+    };
+
+    if (!isServerMarketOpen('XAUUSD')) {
+      quotes['XAUUSD'] = {
+        price: 3794.76,
+        changePct24h: quotes['XAUUSD']?.changePct24h ?? 0,
+      };
+    }
+
     const updatedAt = new Date().toISOString();
     allQuotesCache = {
       expiresAt: Date.now() + 12_000,
@@ -1453,6 +1493,14 @@ async function startServer() {
       updatedAt,
     };
     res.json({ updatedAt, quotes });
+    } catch (err) {
+      console.error('[/api/markets/quotes] failed:', err);
+      if (allQuotesCache) {
+        res.json({ updatedAt: allQuotesCache.updatedAt, quotes: allQuotesCache.quotes });
+        return;
+      }
+      res.status(502).json({ error: 'Unable to fetch market quotes.' });
+    }
   });
 
   async function fetchKlinesWithSourceForSymbol(
@@ -1475,90 +1523,113 @@ async function startServer() {
   }
 
   app.get('/api/klines', async (req, res) => {
-    const rawSym = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : 'XAUUSD';
-    const rawIv = typeof req.query.interval === 'string' ? req.query.interval.trim().toLowerCase() : '15m';
-    const rawBefore = typeof req.query.before === 'string' ? Number(req.query.before) : undefined;
-    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
+    try {
+      const rawSym = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : 'XAUUSD';
+      const rawIv = typeof req.query.interval === 'string' ? req.query.interval.trim().toLowerCase() : '15m';
+      const rawBefore = typeof req.query.before === 'string' ? Number(req.query.before) : undefined;
+      const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
 
-    const spec = KLINE_SYMBOL_MAP[rawSym];
-    if (!spec || !ALLOWED_KLINE_INTERVALS.has(rawIv)) {
-      res.status(400).json({ error: 'Invalid symbol or interval.' });
-      return;
+      const spec = KLINE_SYMBOL_MAP[rawSym];
+      if (!spec || !ALLOWED_KLINE_INTERVALS.has(rawIv)) {
+        res.status(400).json({ error: 'Invalid symbol or interval.' });
+        return;
+      }
+
+      const { source, candles, hasMore, inceptionDate, paxgBasis } = await fetchKlinesWithSourceForSymbol(rawSym, rawIv, {
+        before: rawBefore && Number.isFinite(rawBefore) && rawBefore > 0 ? rawBefore : undefined,
+        limit: rawLimit && Number.isFinite(rawLimit) ? rawLimit : undefined,
+      });
+      if (candles.length === 0 && !rawBefore) {
+        res.status(502).json({ error: `Unable to fetch live candles for ${rawSym}.` });
+        return;
+      }
+
+      res.json({
+        symbol: rawSym,
+        interval: rawIv,
+        source,
+        candles,
+        hasMore,
+        inceptionDate,
+        ...(paxgBasis !== undefined ? { paxgBasis } : {}),
+      });
+    } catch (err) {
+      console.error('[/api/klines] failed:', err);
+      res.status(502).json({ error: 'Unable to fetch market candles.' });
     }
-
-    const { source, candles, hasMore, inceptionDate, paxgBasis } = await fetchKlinesWithSourceForSymbol(rawSym, rawIv, {
-      before: rawBefore && Number.isFinite(rawBefore) && rawBefore > 0 ? rawBefore : undefined,
-      limit: rawLimit && Number.isFinite(rawLimit) ? rawLimit : undefined,
-    });
-    if (candles.length === 0 && !rawBefore) {
-      res.status(502).json({ error: `Unable to fetch live candles for ${rawSym}.` });
-      return;
-    }
-
-    res.json({
-      symbol: rawSym,
-      interval: rawIv,
-      source,
-      candles,
-      hasMore,
-      inceptionDate,
-      ...(paxgBasis !== undefined ? { paxgBasis } : {}),
-    });
   });
 
   app.get('/api/gold', async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Cache-Control', 'no-store, max-age=0');
-    const rawParam = typeof req.query.interval === 'string' ? req.query.interval.trim().toLowerCase() : '15m';
-    const normalizedIv = rawParam === '60m' ? '1h' : rawParam;
-    if (!ALLOWED_KLINE_INTERVALS.has(normalizedIv)) {
-      res.status(400).json({ error: 'Invalid interval.' });
-      return;
+    try {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'no-store, max-age=0');
+      const rawParam = typeof req.query.interval === 'string' ? req.query.interval.trim().toLowerCase() : '15m';
+      const normalizedIv = rawParam === '60m' ? '1h' : rawParam;
+      if (!ALLOWED_KLINE_INTERVALS.has(normalizedIv)) {
+        res.status(400).json({ error: 'Invalid interval.' });
+        return;
+      }
+
+      const allowedRanges = new Set(['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y', 'max']);
+      const rawRange = typeof req.query.range === 'string' ? req.query.range.trim().toLowerCase() : '';
+      const rangeOverride = allowedRanges.has(rawRange) ? rawRange : undefined;
+      const rawBefore = typeof req.query.before === 'string' ? Number(req.query.before) : undefined;
+      const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
+
+      const { source, candles, hasMore, inceptionDate, paxgBasis } = await fetchKlinesWithSourceForSymbol('XAUUSD', normalizedIv, {
+        rangeOverride,
+        before: rawBefore && Number.isFinite(rawBefore) && rawBefore > 0 ? rawBefore : undefined,
+        limit: rawLimit && Number.isFinite(rawLimit) ? rawLimit : undefined,
+      });
+      if (candles.length === 0 && !rawBefore) {
+        res.status(502).json({ error: 'Unable to fetch live Spot Gold CFD (XAU/USD) candles.' });
+        return;
+      }
+
+      res.json({
+        symbol: 'XAUUSD',
+        interval: rawParam,
+        range:
+          rangeOverride ??
+          (normalizedIv === '1m'
+            ? '1d'
+            : normalizedIv === '5m' || normalizedIv === '15m'
+              ? '5d'
+              : normalizedIv === '30m' || normalizedIv === '1h'
+                ? '1mo'
+                : normalizedIv === '4h'
+                  ? '3mo'
+                  : 'max'),
+        timezone: 'UTC',
+        source,
+        spotPrice: candles.length > 0 ? candles[candles.length - 1].close : undefined,
+        candles,
+        hasMore,
+        inceptionDate,
+        ...(paxgBasis !== undefined ? { paxgBasis } : {}),
+      });
+    } catch (err) {
+      console.error('[/api/gold] failed:', err);
+      res.status(502).json({ error: 'Unable to fetch Spot Gold CFD (XAU/USD) candles.' });
     }
-
-    const allowedRanges = new Set(['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y', 'max']);
-    const rawRange = typeof req.query.range === 'string' ? req.query.range.trim().toLowerCase() : '';
-    const rangeOverride = allowedRanges.has(rawRange) ? rawRange : undefined;
-    const rawBefore = typeof req.query.before === 'string' ? Number(req.query.before) : undefined;
-    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
-
-    const { source, candles, hasMore, inceptionDate, paxgBasis } = await fetchKlinesWithSourceForSymbol('XAUUSD', normalizedIv, {
-      rangeOverride,
-      before: rawBefore && Number.isFinite(rawBefore) && rawBefore > 0 ? rawBefore : undefined,
-      limit: rawLimit && Number.isFinite(rawLimit) ? rawLimit : undefined,
-    });
-    if (candles.length === 0 && !rawBefore) {
-      res.status(502).json({ error: 'Unable to fetch live Spot Gold CFD (XAU/USD) candles.' });
-      return;
-    }
-
-    res.json({
-      symbol: 'XAUUSD',
-      interval: rawParam,
-      range:
-        rangeOverride ??
-        (normalizedIv === '1m'
-          ? '1d'
-          : normalizedIv === '5m' || normalizedIv === '15m'
-            ? '5d'
-            : normalizedIv === '30m' || normalizedIv === '1h'
-              ? '1mo'
-              : normalizedIv === '4h'
-                ? '3mo'
-                : 'max'),
-      timezone: 'UTC',
-      source,
-      spotPrice: candles.length > 0 ? candles[candles.length - 1].close : undefined,
-      candles,
-      hasMore,
-      inceptionDate,
-      ...(paxgBasis !== undefined ? { paxgBasis } : {}),
-    });
   });
 
   app.get('/api/gold/spot', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, max-age=0');
     try {
+      if (!isServerXauMarketOpen()) {
+        const mid = FRIDAY_REAL_CLOSE_GOLD;
+        res.json({
+          symbol: 'XAUUSD',
+          bid: Number((mid - 0.14).toFixed(2)),
+          ask: Number((mid + 0.14).toFixed(2)),
+          mid,
+          spread: 0.28,
+          provider: 'Market Closed (Fri Close)',
+          ts: Date.now(),
+        });
+        return;
+      }
       const [spotInfo, paxgQuote] = await Promise.all([
         fetchLiveGoldCfdPriceWithProvider(),
         (async () => {
@@ -2430,12 +2501,18 @@ async function startServer() {
     }
   );
 
+  let viteInstance: { close: () => Promise<void> } | null = null;
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ...(disableHmr ? { hmr: false, ws: false, watch: null } : {}),
+      },
       appType: 'spa',
     });
+    viteInstance = vite;
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
@@ -2452,6 +2529,9 @@ async function startServer() {
 
   const server = http.createServer(app);
   const marketWss = new WebSocketServer({ noServer: true });
+  marketWss.on('error', (err) => {
+    console.error('[marketWss] error:', err);
+  });
 
   interface StreamHub {
     symbol: string;
@@ -2470,7 +2550,11 @@ async function startServer() {
     const serialized = JSON.stringify(payload);
     for (const client of hub.clients) {
       if (client.readyState === WebSocket.OPEN) {
-        client.send(serialized);
+        try {
+          client.send(serialized);
+        } catch {
+          // ignore closed/errored client socket
+        }
       }
     }
   };
@@ -2491,10 +2575,32 @@ async function startServer() {
     streamHubs.delete(key);
   };
 
+  const isServerMarketOpen = (symbol: string, nowMs = Date.now()): boolean => {
+    const sp = KLINE_SYMBOL_MAP[symbol];
+    if (!sp) return false;
+    if (sp.category === 'Crypto') return true;
+    const d = new Date(nowMs);
+    const day = d.getUTCDay();
+    const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+    if (sp.category === 'Indian Stocks' || symbol === 'NIFTY50' || symbol === 'BANKNIFTY') {
+      if (day === 0 || day === 6) return false;
+      return mins >= 225 && mins <= 600;
+    }
+    if (sp.category === 'US Stocks') {
+      if (day === 0 || day === 6) return false;
+      return mins >= 810 && mins <= 1200;
+    }
+    if (day === 6) return false;
+    if (day === 0) return mins >= 22 * 60;
+    if (day === 5) return mins < 22 * 60;
+    return true;
+  };
+
   const startHubFeed = async (key: string, hub: StreamHub) => {
     const spec = KLINE_SYMBOL_MAP[hub.symbol];
     if (!spec) return;
     const intervalSec = INTERVAL_SECONDS[hub.interval] ?? 900;
+    const marketOpen = isServerMarketOpen(hub.symbol);
     let paxgBasisOffset = 0;
     let paxgBasisCalibrated = hub.symbol !== 'XAUUSD';
 
@@ -2506,18 +2612,42 @@ async function startServer() {
         paxgBasisCalibrated = true;
       }
       if (seedRes.candles.length > 0 && !hub.disposed) {
-        hub.lastBar = { ...seedRes.candles[seedRes.candles.length - 1] };
+        let last = { ...seedRes.candles[seedRes.candles.length - 1] };
+        if (!marketOpen && hub.symbol === 'XAUUSD') {
+          const delta = Number((FRIDAY_REAL_CLOSE_GOLD - last.close).toFixed(2));
+          if (Math.abs(delta) > 0.005 && Math.abs(delta) < FRIDAY_REAL_CLOSE_GOLD * 0.25) {
+            last = {
+              ...last,
+              open: Number((last.open + delta).toFixed(2)),
+              high: Number((last.high + delta).toFixed(2)),
+              low: Number((last.low + delta).toFixed(2)),
+              close: FRIDAY_REAL_CLOSE_GOLD,
+            };
+          }
+        }
+        hub.lastBar = last;
         broadcastToHub(hub, {
           type: 'kline',
           symbol: hub.symbol,
           interval: hub.interval,
           candle: hub.lastBar,
           isClosed: false,
-          streamSource: spec.source === 'binance' || hub.symbol === 'XAUUSD' ? 'binance-ws' : 'spot-ws',
+          streamSource: !marketOpen ? 'market-closed' : spec.category === 'Crypto' ? 'binance-ws' : 'spot-ws',
         });
       }
     } catch {
       // ignore initial seed error
+    }
+
+    if (!marketOpen) {
+      // Real market closed (e.g. weekend for Gold/Forex/Stocks) — freeze price completely and do not start fake tick loop
+      if (!hub.heartbeatTimer) {
+        hub.heartbeatTimer = setInterval(() => {
+          if (hub.disposed || hub.clients.size === 0) return;
+          broadcastToHub(hub, { type: 'heartbeat', ts: Date.now() });
+        }, 4500);
+      }
+      return;
     }
 
     const startSpotTicker = () => {
@@ -2617,7 +2747,11 @@ async function startServer() {
     };
 
     const startBinanceWsUpstream = () => {
-      const upstreamPair = hub.symbol === 'XAUUSD' ? 'paxgusdt' : spec.ticker.toLowerCase();
+      if (spec.category !== 'Crypto') {
+        // 24/7 live WebSocket streaming strictly reserved for Crypto pairs
+        return;
+      }
+      const upstreamPair = spec.ticker.toLowerCase();
       let lastFastEmitMs = 0;
       let latestRawPaxgPrice: number | null = null;
       let goldReconcileTimer: NodeJS.Timeout | null = null;
@@ -2941,7 +3075,8 @@ async function startServer() {
 
     const startKeylessForexOrMetalFallback = () => {
       if (hub.disposed || hub.clients.size === 0) return;
-      if (spec.source === 'binance' || hub.symbol === 'XAUUSD') {
+      if (!isServerMarketOpen(hub.symbol)) return;
+      if (spec.category === 'Crypto') {
         startBinanceWsUpstream();
       } else {
         startSpotTicker();
@@ -3120,7 +3255,7 @@ async function startServer() {
       // Streaming live Finnhub WS (Forex, XAU/USD, Crypto) with automatic Binance fallback on restriction
     } else if (tdKey && tdSymbol && startTwelveDataWsUpstream(tdKey, tdSymbol)) {
       // Streaming live TwelveData WS
-    } else if (spec.source === 'binance' || hub.symbol === 'XAUUSD') {
+    } else if (spec.category === 'Crypto') {
       startBinanceWsUpstream();
     } else {
       startSpotTicker();
@@ -3140,7 +3275,11 @@ async function startServer() {
     const rawIv = (reqUrl.searchParams.get('interval') ?? '15m').trim().toLowerCase();
 
     if (!KLINE_SYMBOL_MAP[rawSym] || !ALLOWED_KLINE_INTERVALS.has(rawIv)) {
-      ws.send(JSON.stringify({ type: 'error', message: 'Unsupported symbol or interval' }));
+      try {
+        ws.send(JSON.stringify({ type: 'error', message: 'Unsupported symbol or interval' }));
+      } catch {
+        // ignore send error
+      }
       ws.close();
       return;
     }
@@ -3164,16 +3303,20 @@ async function startServer() {
     } else {
       hub.clients.add(ws);
       if (hub.lastBar && ws.readyState === WebSocket.OPEN) {
-        ws.send(
-          JSON.stringify({
-            type: 'kline',
-            symbol: hub.symbol,
-            interval: hub.interval,
-            candle: hub.lastBar,
-            isClosed: false,
-            streamSource: 'spot-ws',
-          })
-        );
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'kline',
+              symbol: hub.symbol,
+              interval: hub.interval,
+              candle: hub.lastBar,
+              isClosed: false,
+              streamSource: 'spot-ws',
+            })
+          );
+        } catch {
+          // ignore send error
+        }
       }
     }
 
@@ -3187,7 +3330,31 @@ async function startServer() {
     });
   });
 
+  server.on('clientError', (_err, socket) => {
+    try {
+      if (socket.writable) {
+        socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+      }
+    } catch {
+      // ignore socket cleanup error
+    }
+  });
+
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    console.error('[server] HTTP server error:', err);
+    if (err.code === 'EADDRINUSE') {
+      process.exit(1);
+    }
+  });
+
   server.on('upgrade', (request, socket, head) => {
+    socket.on('error', () => {
+      try {
+        socket.destroy();
+      } catch {
+        // ignore
+      }
+    });
     try {
       const reqUrl = new URL(request.url ?? '/', 'http://localhost');
       if (reqUrl.pathname === '/ws/market') {
@@ -3199,12 +3366,57 @@ async function startServer() {
     } catch {
       // ignore invalid URL
     }
-    socket.destroy();
+    try {
+      socket.destroy();
+    } catch {
+      // ignore
+    }
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`[server] Received ${signal}, shutting down cleanly...`);
+    for (const [key, hub] of streamHubs.entries()) {
+      hub.disposed = true;
+      if (hub.pollTimer) clearTimeout(hub.pollTimer);
+      if (hub.heartbeatTimer) clearInterval(hub.heartbeatTimer);
+      if (hub.upstreamWs) {
+        try {
+          hub.upstreamWs.close();
+        } catch {
+          // ignore
+        }
+      }
+      streamHubs.delete(key);
+    }
+    try {
+      marketWss.close();
+    } catch {
+      // ignore
+    }
+    void Promise.resolve(viteInstance?.close()).catch(() => {});
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`TREDAURA server listening on http://0.0.0.0:${PORT}`);
   });
 }
 
-startServer();
+process.on('unhandledRejection', (reason) => {
+  console.error('[server] Unhandled promise rejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[server] Uncaught exception:', err);
+});
+
+startServer().catch((err) => {
+  console.error('[server] Fatal startup error:', err);
+  process.exit(1);
+});

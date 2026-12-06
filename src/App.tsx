@@ -75,6 +75,11 @@ import {
 import { getLatestBusPrices, publishAccountTickDirect } from './utils/liveTickBus';
 import { fetchAllLiveMarkets } from './utils/marketFeeds';
 import {
+  FRIDAY_REAL_CLOSE_GOLD,
+  getMarketStatusInfo,
+  isMarketOpenForSymbol,
+} from './utils/marketHours';
+import {
   getPushPermission,
   requestPushPermission,
   sendPushNotification,
@@ -700,7 +705,19 @@ export default function App() {
       else if (asset.tvSymbol.includes('USOIL')) merged.USOIL = asset.livePrice;
     }
     const now = Date.now();
+    if (!isMarketOpenForSymbol('XAUUSD', now)) {
+      merged.XAUUSD = FRIDAY_REAL_CLOSE_GOLD;
+      liveSymbolPricesRef.current.XAUUSD = FRIDAY_REAL_CLOSE_GOLD;
+    }
     (Object.keys(merged) as SmcSymbol[]).forEach((sym) => {
+      if (!isMarketOpenForSymbol(sym, now)) {
+        if (sym === 'XAUUSD') {
+          liveSymbolPricesRef.current.XAUUSD = FRIDAY_REAL_CLOSE_GOLD;
+        } else if (liveSymbolPricesRef.current[sym] === undefined && merged[sym] !== undefined) {
+          liveSymbolPricesRef.current[sym] = merged[sym];
+        }
+        return;
+      }
       const lastTick = lastLiveTickAtRef.current[sym] ?? 0;
       if (now - lastTick > 3000 && merged[sym] !== undefined) {
         liveSymbolPricesRef.current[sym] = merged[sym];
@@ -745,6 +762,7 @@ export default function App() {
   const handleLivePriceTick = useCallback(
     (sym: SmcSymbol, price: number, isBullHint?: boolean) => {
       if (!Number.isFinite(price) || price <= 0) return;
+      if (!isMarketOpenForSymbol(sym)) return;
       const spec = DEMO_SYMBOL_SPECS[sym];
       if (spec && (price > spec.defaultPrice * 4 || price < spec.defaultPrice * 0.25)) {
         return;
@@ -1068,6 +1086,10 @@ export default function App() {
 
   const handleExecuteDemoOrder = useCallback(
     (sym: SmcSymbol, side: 'BUY' | 'SELL', lots: number, opts?: ExecuteOrderOptions): string | null => {
+      const marketStatus = getMarketStatusInfo(sym);
+      if (!marketStatus.isOpen) {
+        return marketStatus.reopenMessage;
+      }
       const acct = demoAccountRef.current;
       const livePricesNow = { ...liveSymbolPrices, ...getLatestBusPrices(), ...liveSymbolPricesRef.current };
       const liveMetricsNow = computeDemoAccountMetrics(acct, livePricesNow);
@@ -1151,6 +1173,10 @@ export default function App() {
       sl?: number,
       label?: string
     ): string | null => {
+      const marketStatus = getMarketStatusInfo(sym);
+      if (!marketStatus.isOpen) {
+        return marketStatus.reopenMessage;
+      }
       const acct = demoAccountRef.current;
       if (marginCallActiveRef.current || acct.balance <= 0) {
         return 'Balance Depleted — Reset Demo Account first';

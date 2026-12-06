@@ -20,9 +20,9 @@ export interface MarketSelectorAsset {
   category: MarketCategoryRaw;
 }
 
-type FilterTab = 'Favorites' | 'All' | 'Metals' | 'Forex' | 'Indices' | 'Stocks' | 'Crypto';
+type FilterTab = 'Fav' | 'All' | 'Gold' | 'Forex' | 'Crypto' | 'Indices';
 
-const FILTER_TABS: FilterTab[] = ['Favorites', 'All', 'Metals', 'Forex', 'Indices', 'Stocks', 'Crypto'];
+const FILTER_TABS: FilterTab[] = ['Fav', 'All', 'Gold', 'Forex', 'Crypto', 'Indices'];
 const FAVORITES_STORAGE_KEY = 'tredaura_favorite_markets_v1';
 const DEFAULT_FAVORITES: SmcSymbol[] = ['XAUUSD', 'BTCUSDT', 'EURUSD'];
 
@@ -53,13 +53,12 @@ function matchesTab(
   tab: FilterTab,
   favoritesSet: Set<SmcSymbol>
 ): boolean {
-  if (tab === 'Favorites') return favoritesSet.has(asset.value);
+  if (tab === 'Fav') return favoritesSet.has(asset.value);
   if (tab === 'All') return true;
-  if (tab === 'Metals') return asset.category === 'Metals & Oil';
+  if (tab === 'Gold') return asset.value === 'XAUUSD' || asset.value === 'XAGUSD';
   if (tab === 'Forex') return asset.category === 'Forex';
-  if (tab === 'Indices') return asset.category === 'Indices';
-  if (tab === 'Stocks') return asset.category === 'US Stocks' || asset.category === 'Indian Stocks';
   if (tab === 'Crypto') return asset.category === 'Crypto';
+  if (tab === 'Indices') return asset.category === 'Indices';
   return true;
 }
 
@@ -418,18 +417,19 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                 {filteredAssets.length}
               </span>
               <span
-                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[9.5px] font-bold whitespace-nowrap ${
+                title={selectedMarketOpen ? 'Market Open' : 'Market Closed (Weekend)'}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap ${
                   selectedMarketOpen
                     ? 'border-emerald-500/25 bg-emerald-500/10 text-[#059669] dark:text-[#10B981]'
-                    : 'border-rose-500/25 bg-rose-500/10 text-[#E11D48] dark:text-[#F43F5E]'
+                    : 'border-amber-500/35 bg-amber-500/10 text-[#D97706] dark:text-[#F59E0B]'
                 }`}
               >
                 <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    selectedMarketOpen ? 'bg-[#10B981]' : 'bg-[#F43F5E]'
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    selectedMarketOpen ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
                   }`}
                 />
-                <span>{selectedMarketOpen ? 'Market Open' : 'Market Closed'}</span>
+                <span>{selectedMarketOpen ? 'Live' : 'Closed'}</span>
               </span>
             </div>
             <button
@@ -466,15 +466,15 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
             )}
           </div>
 
-          {/* Category Filter Tabs (Smooth Horizontal Scroll, No Right-Edge Cutoff) */}
+          {/* Category Filter Tabs (Compact Single Row, Fits Cleanly Without Clipping) */}
           <div
             role="tablist"
             aria-label="Market categories"
-            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar scroll-smooth pb-0.5 pr-4 -mx-0.5 px-0.5"
+            className="flex items-center justify-between gap-1 w-full"
           >
             {FILTER_TABS.map((tab) => {
               const active = activeTab === tab;
-              const isFav = tab === 'Favorites';
+              const isFav = tab === 'Fav';
               return (
                 <button
                   key={tab}
@@ -482,30 +482,13 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setActiveTab(tab)}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
+                  className={`inline-flex items-center justify-center rounded-full border px-1.5 sm:px-2.5 py-1 text-xs font-bold whitespace-nowrap cursor-pointer transition-all ${
                     active
                       ? 'border-[#10B981] bg-[#10B981] text-[#FFFFFF] shadow-[0_3px_10px_rgba(16,185,129,0.28)]'
                       : 'border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/6 text-slate-600 dark:text-slate-300 hover:border-slate-300 hover:bg-slate-100 dark:hover:bg-white/12'
                   }`}
                 >
-                  {isFav ? (
-                    <>
-                      <span>★ Favorites</span>
-                      {favorites.length > 0 && (
-                        <span
-                          className={`rounded px-1 font-mono-tabular text-[9px] ${
-                            active
-                              ? 'bg-white/25 text-white'
-                              : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                          }`}
-                        >
-                          {favorites.length}
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    <span>{tab}</span>
-                  )}
+                  {isFav ? '★ Fav' : tab}
                 </button>
               );
             })}
@@ -517,10 +500,10 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
           {filteredAssets.length === 0 ? (
             <div className="py-10 text-center space-y-1">
               <p className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                {activeTab === 'Favorites' ? 'No favorite markets yet' : 'No markets found'}
+                {activeTab === 'Fav' ? 'No favorite markets yet' : 'No markets found'}
               </p>
               <p className="text-[11px] text-slate-400">
-                {activeTab === 'Favorites'
+                {activeTab === 'Fav'
                   ? 'Tap the star icon on any market row to pin it here.'
                   : 'Try searching another symbol or switching category.'}
               </p>

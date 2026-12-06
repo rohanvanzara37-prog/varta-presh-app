@@ -41,7 +41,12 @@ import { AutoDrawingEditBar } from './AutoDrawingEditBar';
 import { ChartCanvasOverlay } from './ChartCanvasOverlay';
 import { ChartCrosshairTooltip } from './ChartCrosshairTooltip';
 import { MarketSelectorModal, type MarketSelectorAsset } from './MarketSelectorModal';
-import { isWeekendGoldSession, publishSymbolTickDirect } from '../utils/liveTickBus';
+import { publishSymbolTickDirect } from '../utils/liveTickBus';
+import {
+  FRIDAY_REAL_CLOSE_GOLD,
+  getMarketStatusInfo,
+  isMarketOpenForSymbol,
+} from '../utils/marketHours';
 
 const EMPTY_NUM_ARRAY: Array<{ time: UTCTimestamp; value: number }> = [];
 
@@ -451,6 +456,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   });
 
   const activeAssetSpec = AI_SUITE_ASSETS.find((a) => a.symbol === symbol) ?? AI_SUITE_ASSETS[0];
+  const marketStatus = useMemo(() => getMarketStatusInfo(symbol), [symbol]);
   const isDark = themeMode === 'dark';
 
   const fitRecentCandles = useCallback((barsCount?: number) => {
@@ -547,13 +553,16 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     const syncCountdown = () => {
       const el = countdownTextRef.current;
       if (!el) return;
-      const next = `Close ${formatMmSs(getCandleRemainingSec(timeframe))}`;
+      const next = isMarketOpenForSymbol(symbol)
+        ? `Close ${formatMmSs(getCandleRemainingSec(timeframe))}`
+        : 'CLOSED';
       if (el.textContent !== next) el.textContent = next;
     };
     syncCountdown();
+    if (!isMarketOpenForSymbol(symbol)) return;
     const timer = window.setInterval(syncCountdown, 1000);
     return () => window.clearInterval(timer);
-  }, [timeframe]);
+  }, [symbol, timeframe]);
 
   // Initialize Lightweight Chart instance with explicit Android WebView resize handling
   useEffect(() => {
@@ -1379,8 +1388,24 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         }
       }
 
+      let cleaned = sanitizeCandles(raw, tfSec);
+      if (sym === 'XAUUSD' && !opts?.before && !isMarketOpenForSymbol('XAUUSD') && cleaned.length > 0) {
+        const lastRawClose = cleaned[cleaned.length - 1].close;
+        const shift = Number((FRIDAY_REAL_CLOSE_GOLD - lastRawClose).toFixed(2));
+        if (Math.abs(shift) > 0.005 && Math.abs(shift) < FRIDAY_REAL_CLOSE_GOLD * 0.25) {
+          cleaned = cleaned.map((bar) => ({
+            ...bar,
+            open: Number((bar.open + shift).toFixed(2)),
+            high: Number((bar.high + shift).toFixed(2)),
+            low: Number((bar.low + shift).toFixed(2)),
+            close: Number((bar.close + shift).toFixed(2)),
+          }));
+          paxgBasis = Number(((paxgBasis ?? 0) + shift).toFixed(2));
+        }
+      }
+
       return {
-        candles: sanitizeCandles(raw, tfSec),
+        candles: cleaned,
         isLive,
         hasMore,
         ...(paxgBasis !== undefined ? { paxgBasis } : {}),
@@ -1588,12 +1613,25 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         setIsAnalyzing(false);
         return;
       }
-      const cleaned = mainValue;
+      let cleaned = mainValue.map((b) => ({ ...b }));
+      const symMarketOpen = isMarketOpenForSymbol(currentSymbol);
+      if (!symMarketOpen && currentSymbol === 'XAUUSD' && cleaned.length > 0) {
+        const shift = Number((FRIDAY_REAL_CLOSE_GOLD - cleaned[cleaned.length - 1].close).toFixed(currentPrecision));
+        if (Math.abs(shift) > 0.005 && Math.abs(shift) < FRIDAY_REAL_CLOSE_GOLD * 0.25) {
+          cleaned = cleaned.map((bar) => ({
+            ...bar,
+            open: Number((bar.open + shift).toFixed(currentPrecision)),
+            high: Number((bar.high + shift).toFixed(currentPrecision)),
+            low: Number((bar.low + shift).toFixed(currentPrecision)),
+            close: Number((bar.close + shift).toFixed(currentPrecision)),
+          }));
+        }
+      }
       hasMoreHistoryRef.current = mainHasMore;
       apiExhaustedForHistoryRef.current = !mainHasMore;
       historicalLoadedRef.current = true;
       candlesRef.current = cleaned;
-      setIsLiveFeed(liveOk);
+      setIsLiveFeed(symMarketOpen && liveOk);
       setCandles(cleaned);
 
       const c15m =
@@ -1847,6 +1885,18 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           hasMoreHistoryRef.current = false;
           return;
         }
+        if (activeSym === 'XAUUSD' && existing.length > 0) {
+          const boundaryDiff = Number((existing[0].open - olderClean[olderClean.length - 1].close).toFixed(2));
+          if (Math.abs(boundaryDiff) > 1.5 && Math.abs(boundaryDiff) < existing[0].open * 0.25) {
+            olderClean = olderClean.map((bar) => ({
+              ...bar,
+              open: Number((bar.open + boundaryDiff).toFixed(2)),
+              high: Number((bar.high + boundaryDiff).toFixed(2)),
+              low: Number((bar.low + boundaryDiff).toFixed(2)),
+              close: Number((bar.close + boundaryDiff).toFixed(2)),
+            }));
+          }
+        }
         applyOlderChunk(olderClean);
       } catch {
         // Transient error: keep existing real candles intact without inventing simulated bars
@@ -1872,8 +1922,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     return () => window.removeEventListener('tredaura-refresh-charts', onRefresh);
   }, [loadCandlesAndAnalyze]);
 
-  // Keep AI Analysis chart ticks live at 0ms arrival + 60fps overlay/Gold RAF with zero per-tick React re-renders
+  // Keep AI Analysis chart ticks live at 0ms arrival ONLY when market is open (24/7 for Crypto, real market hours for Gold/Forex/Stocks)
   useEffect(() => {
+    if (!isMarketOpenForSymbol(symbol)) {
+      setIsLiveFeed(false);
+      return;
+    }
+
     let disposed = false;
     const isCrypto = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'].includes(symbol);
     let ws: WebSocket | null = null;
@@ -1881,7 +1936,6 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     let liveFeedMarked = false;
     const tfSec = TF_SEC[timeframe] ?? 900;
     let liveChartRafId: number | null = null;
-    let gold60FpsRafId: number | null = null;
     let lastRenderedSig = '';
     const offlineXauCacheKey = `tredaura_offline_xau_candles_v1_${timeframe}`;
     let pendingChartBar: TerminalCandle | null = null;
@@ -1958,7 +2012,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       incomingLowRaw?: number,
       isSyntheticGoldTick = false
     ) => {
-      if (disposed || !Number.isFinite(nextCloseRaw) || nextCloseRaw <= 0) return;
+      if (disposed || !isMarketOpenForSymbol(symbol) || !Number.isFinite(nextCloseRaw) || nextCloseRaw <= 0) return;
       if (!isSyntheticGoldTick) {
         goldAnchorRef.current = nextCloseRaw;
         lastRealWsTickAtRef.current = Date.now();
@@ -2091,8 +2145,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     };
 
     const connectDirectBinanceWs = () => {
-      if (!isCrypto && symbol !== 'XAUUSD') return false;
-      const binancePair = symbol === 'XAUUSD' ? 'paxgusdt' : symbol.toLowerCase();
+      if (!isCrypto) return false;
+      const binancePair = symbol.toLowerCase();
       const combinedStreams = `${binancePair}@bookTicker/${binancePair}@aggTrade/${binancePair}@kline_${timeframe}`;
 
       const calibrateAiGoldBasis = (rawPrice: number) => {
@@ -2240,48 +2294,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
     connectBackendWs();
 
-    // Native 60fps Weekend/Offline MT5 Gold (XAU/USD) Tick Driver
-    let goldMomentum = 0;
-    if (symbol === 'XAUUSD') {
-      const tickGoldFrame = () => {
-        gold60FpsRafId = null;
-        if (disposed) return;
-        if (
-          historicalLoadedRef.current &&
-          candleSeriesRef.current &&
-          !isInteractingRef.current &&
-          !isMouseDraggingRef.current
-        ) {
-          const nowMs = Date.now();
-          const use60FpsMt5Driver =
-            isWeekendGoldSession(nowMs) ||
-            (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-            nowMs - lastRealWsTickAtRef.current > 1500;
-          if (use60FpsMt5Driver) {
-            const prev = candlesRef.current;
-            const lastBar = prev[prev.length - 1];
-            if (lastBar && lastBar.close > 0) {
-              const anchor = goldAnchorRef.current ?? lastBar.close;
-              const pull = (anchor - lastBar.close) * 0.018;
-              goldMomentum = goldMomentum * 0.72 + (Math.random() - 0.5) * 0.055 + pull;
-              const impulse = Math.random() < 0.06 ? (Math.random() - 0.5) * 0.14 : 0;
-              const maxBand = Math.max(4.5, anchor * 0.0022);
-              const clamped = Math.max(anchor - maxBand, Math.min(anchor + maxBand, lastBar.close + goldMomentum + impulse));
-              pushLiveClose(clamped, Math.floor(nowMs / 1000), undefined, undefined, true);
-            }
-          }
-        }
-        if (!disposed) {
-          gold60FpsRafId = window.requestAnimationFrame(tickGoldFrame);
-        }
-      };
-      gold60FpsRafId = window.requestAnimationFrame(tickGoldFrame);
-    }
-
     const goldSpotFallbackTimer =
       symbol === 'XAUUSD'
         ? window.setInterval(async () => {
-            if (disposed || wsConnected) return;
+            if (disposed || wsConnected || !isMarketOpenForSymbol(symbol)) return;
             try {
               const res = await fetch(apiUrl('/api/gold/spot'), { cache: 'no-store' });
               if (!res.ok || disposed) return;
@@ -2302,7 +2318,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         : null;
 
     const pollTimer = window.setInterval(async () => {
-      if (disposed || wsConnected) return;
+      if (disposed || wsConnected || !isMarketOpenForSymbol(symbol)) return;
       try {
         const res = await fetch(
           apiUrl(`/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(timeframe)}&limit=5`),
@@ -2322,7 +2338,6 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     return () => {
       disposed = true;
       if (liveChartRafId !== null) window.cancelAnimationFrame(liveChartRafId);
-      if (gold60FpsRafId !== null) window.cancelAnimationFrame(gold60FpsRafId);
       if (goldSpotFallbackTimer !== null) window.clearInterval(goldSpotFallbackTimer);
       window.clearInterval(pollTimer);
       ws?.close();
@@ -2671,6 +2686,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
   const handleExecuteAiTrade = useCallback(() => {
     if (executeLockRef.current) return;
+    if (!marketStatus.isOpen) {
+      setExecNotice(marketStatus.reopenMessage);
+      return;
+    }
     if (isSignalLocked) {
       setPricingModalOpen(true);
       return;
@@ -2766,6 +2785,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       setTradeToast(null);
     }, 3400);
   }, [
+    marketStatus.isOpen,
+    marketStatus.reopenMessage,
     isSignalLocked,
     vipSignal,
     symbol,
@@ -2809,7 +2830,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               onClick={() => setMarketPickerOpen(true)}
               className="inline-flex items-center gap-1 shrink min-w-0 max-w-[116px] min-[375px]:max-w-[144px] sm:max-w-[200px] rounded-lg border border-[#10B981]/50 bg-[#FFFFFF] dark:bg-[var(--vp-elevated)] hover:border-[#10B981] px-2 py-0.5 text-[10px] sm:text-[11px] font-extrabold text-slate-900 dark:text-white cursor-pointer shadow-2xs transition-colors"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
+              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#10B981]' : 'bg-[#F59E0B]'}`} />
               <span className="truncate">{activeAssetSpec.label.split('·')[0].trim()}</span>
               <ChevronDown className="h-3 w-3 text-[#10B981] shrink-0" />
             </button>
@@ -2823,21 +2844,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             </span>
 
             <span
-              aria-label="Live market feed and spread"
-              title={`${isLiveFeed ? 'Live' : 'Sim'} • ${spreadPips}p`}
-              className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[8.5px] sm:text-[9px] font-mono-tabular font-bold whitespace-nowrap shrink-0"
-              style={{
-                borderColor: isLiveFeed ? 'rgba(16,185,129,0.5)' : 'rgba(245,158,11,0.5)',
-                backgroundColor: isLiveFeed ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.12)',
-                color: isLiveFeed ? '#10B981' : '#F59E0B',
-              }}
+              aria-label="Market status and spread"
+              title={marketStatus.isOpen ? `${isLiveFeed ? 'Live' : 'Connecting'} • ${spreadPips}p` : marketStatus.badgeTooltip}
+              className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[8.5px] sm:text-[9px] font-mono-tabular font-bold whitespace-nowrap shrink-0 ${marketStatus.pillClasses}`}
             >
-              <span
-                className="h-1.5 w-1.5 rounded-full animate-pulse shrink-0"
-                style={{ backgroundColor: isLiveFeed ? '#10B981' : '#F59E0B' }}
-              />
-              <span className="hidden xs:inline">{isLiveFeed ? 'Live' : 'Sim'}</span>
-              <span className="hidden sm:inline">• {spreadPips}p</span>
+              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${marketStatus.dotClasses}`} />
+              <span>{marketStatus.isOpen ? 'Live' : marketStatus.badgeShortText}</span>
+              {marketStatus.isOpen && <span className="hidden sm:inline">• {spreadPips}p</span>}
             </span>
 
             <span
@@ -3098,8 +3111,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
         {/* Bottom-Left Candle Close Countdown & Live Snap Pill Positioned Clearly Above Time Axis */}
         <div className="absolute bottom-8 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-bold text-[var(--vp-text)] shadow-sm">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B] animate-pulse" />
-          <span ref={countdownTextRef}>Close {formatMmSs(getCandleRemainingSec(timeframe))}</span>
+          <span
+            className={`h-1.5 w-1.5 rounded-full bg-[#F59E0B] ${
+              isMarketOpenForSymbol(symbol) ? 'animate-pulse' : ''
+            }`}
+          />
+          <span ref={countdownTextRef}>
+            {isMarketOpenForSymbol(symbol) ? `Close ${formatMmSs(getCandleRemainingSec(timeframe))}` : 'CLOSED'}
+          </span>
           <button
             type="button"
             onClick={() => fitRecentCandles()}
@@ -3437,20 +3456,23 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           <button
             type="button"
             onClick={handleExecuteAiTrade}
-            disabled={(!isSignalLocked && !vipSignal.actionable) || tradeConfirmBusy}
+            disabled={!marketStatus.isOpen || (!isSignalLocked && !vipSignal.actionable) || tradeConfirmBusy}
+            title={!marketStatus.isOpen ? marketStatus.reopenMessage : undefined}
             className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg px-4 py-1.5 text-[11px] font-extrabold text-[#FFFFFF] cursor-pointer disabled:cursor-not-allowed disabled:opacity-75 whitespace-nowrap shrink-0 transition-transform duration-100 hover:brightness-110 active:scale-95"
             style={{
-              backgroundColor: isSignalLocked
-                ? '#0F172A'
-                : !vipSignal.actionable
-                  ? '#64748B'
-                  : tradeConfirmBusy
-                    ? '#059669'
-                    : vipSignal.direction === 'BUY'
-                      ? '#10B981'
-                      : '#F43F5E',
+              backgroundColor: !marketStatus.isOpen
+                ? '#64748B'
+                : isSignalLocked
+                  ? '#0F172A'
+                  : !vipSignal.actionable
+                    ? '#64748B'
+                    : tradeConfirmBusy
+                      ? '#059669'
+                      : vipSignal.direction === 'BUY'
+                        ? '#10B981'
+                        : '#F43F5E',
               boxShadow:
-                !vipSignal.actionable && !isSignalLocked
+                !marketStatus.isOpen || (!vipSignal.actionable && !isSignalLocked)
                   ? 'none'
                   : isSignalLocked
                     ? '0 4px 14px rgba(15, 23, 42, 0.25)'
@@ -3459,7 +3481,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                       : '0 0 18px rgba(244, 63, 94, 0.55)',
             }}
           >
-            {isSignalLocked ? (
+            {!marketStatus.isOpen ? (
+              <span>{marketStatus.reopenMessage}</span>
+            ) : isSignalLocked ? (
               <>
                 <Lock className="h-3.5 w-3.5 text-[#F59E0B]" />
                 <span>UNLOCK PRO TO EXECUTE AI TRADE</span>
