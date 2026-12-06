@@ -86,7 +86,20 @@
     </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div
+        aria-label="Loading TREDAURA"
+        style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#FFFFFF;color:#0F172A;font-family:'Inter',-apple-system,BlinkMacSystemFont,sans-serif;gap:14px;"
+      >
+        <div style="width:76px;height:76px;border-radius:18px;border:1px solid #E2E8F0;background:#FFFFFF;box-shadow:0 12px 32px rgba(15,23,42,0.08);display:flex;align-items:center;justify-content:center;">
+          <img src="/logo.png" alt="TREDAURA" style="width:54px;height:54px;border-radius:9999px;object-fit:cover;" />
+        </div>
+        <div style="text-align:center;">
+          <div style="font-size:24px;font-weight:800;letter-spacing:-0.02em;">TRED<span style="color:#F59E0B;">AURA</span></div>
+          <div style="font-size:12px;font-weight:600;color:#475569;margin-top:4px;">Educational Market Analysis &amp; Simulator</div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

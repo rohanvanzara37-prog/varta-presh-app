@@ -32,11 +32,11 @@ interface InteractiveChartStageProps {
 }
 
 const VIEW_W = 720;
-const VIEW_H_SINGLE = 380;
-const VIEW_H_WITH_RSI = 448;
+const VIEW_H_SINGLE = 420;
+const VIEW_H_WITH_RSI = 490;
 const PAD_L = 14;
 const PAD_R = 76;
-const PAD_T = 26;
+const PAD_T = 14;
 const PLOT_W = VIEW_W - PAD_L - PAD_R;
 
 function formatPrice(val: number, decimals: number): string {
@@ -122,10 +122,10 @@ export const InteractiveChartStage: React.FC<InteractiveChartStageProps> = ({
   const showRsiSubPane = learningMode === 'Intermediate' && layers.showRsiPane;
   const VIEW_H = showRsiSubPane ? VIEW_H_WITH_RSI : VIEW_H_SINGLE;
   const RSI_H = showRsiSubPane ? 76 : 0;
-  const PAD_B = showRsiSubPane ? RSI_H + 22 : 24;
+  const PAD_B = showRsiSubPane ? RSI_H + 16 : 16;
   const PLOT_H = VIEW_H - PAD_T - PAD_B;
-  const RSI_TOP = PAD_T + PLOT_H + 18;
-  const RSI_PLOT_H = showRsiSubPane ? VIEW_H - RSI_TOP - 14 : 0;
+  const RSI_TOP = PAD_T + PLOT_H + 14;
+  const RSI_PLOT_H = showRsiSubPane ? VIEW_H - RSI_TOP - 12 : 0;
 
   const decisionIdx = Math.max(0, initialCount - 1);
 
@@ -143,7 +143,7 @@ export const InteractiveChartStage: React.FC<InteractiveChartStageProps> = ({
     if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) {
       return { minPrice: 0, maxPrice: 100 };
     }
-    const pad = (hi - lo) * 0.14;
+    const pad = (hi - lo) * 0.08;
     return { minPrice: lo - pad, maxPrice: hi + pad };
   }, [visibleCandles, decisionSubmitted, entry, tp, sl]);
 
@@ -327,7 +327,10 @@ export const InteractiveChartStage: React.FC<InteractiveChartStageProps> = ({
   const latestRsi = analytics.rsiValues[analytics.rsiValues.length - 1] ?? 50;
 
   return (
-    <div className="w-full h-[350px] sm:h-[430px] lg:h-[470px] rounded-2xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] p-1.5 sm:p-2 shadow-[var(--vp-card-shadow)] flex flex-col overflow-hidden relative">
+    <div
+      style={{ aspectRatio: `${VIEW_W} / ${VIEW_H}` }}
+      className="w-full max-h-[470px] rounded-2xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] p-1 sm:p-1.5 shadow-[var(--vp-card-shadow)] flex flex-col overflow-hidden relative"
+    >
       <svg
         viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
         className={`w-full h-full select-none rounded-xl ${drawToolActive ? 'cursor-crosshair' : ''}`}

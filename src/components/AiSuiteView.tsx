@@ -6,6 +6,7 @@ import {
   LineStyle,
   TrackingModeExitMode,
   createChart,
+  type AutoscaleInfo,
   type IChartApi,
   type ISeriesApi,
   type Time,
@@ -14,7 +15,7 @@ import {
 import { Check, ChevronDown, Crown, Layers, Lock, RefreshCw, Sparkles, Volume2, X, Zap } from 'lucide-react';
 import type { AppTab, ThemeMode } from '../types/news';
 import type { ExecuteOrderOptions, SmcSymbol, SmcTimeframe } from './ProSmcTerminal';
-import { DEMO_SYMBOL_SPECS, type DemoAccountMetrics, type DemoPosition } from '../utils/demoAccount';
+import { DEMO_SYMBOL_SPECS, type BrokerSimMode, type DemoAccountMetrics, type DemoPosition } from '../utils/demoAccount';
 import {
   analyzeChartStructure,
   computeAiScalpAnalysis,
@@ -30,7 +31,6 @@ import {
   computeFibConfluence,
   computeZoneMitigations,
   detectLiquidityPools,
-  findHistoricalTwin,
   speakBriefingText,
 } from '../utils/institutionalEngine';
 import { apiUrl, wsUrl } from '../utils/apiConfig';
@@ -41,6 +41,9 @@ import { AutoDrawingEditBar } from './AutoDrawingEditBar';
 import { ChartCanvasOverlay } from './ChartCanvasOverlay';
 import { ChartCrosshairTooltip } from './ChartCrosshairTooltip';
 import { MarketSelectorModal, type MarketSelectorAsset } from './MarketSelectorModal';
+import { isWeekendGoldSession, publishSymbolTickDirect } from '../utils/liveTickBus';
+
+const EMPTY_NUM_ARRAY: Array<{ time: UTCTimestamp; value: number }> = [];
 
 interface AiSuiteViewProps {
   onNavigateTab: (tab: AppTab) => void;
@@ -49,6 +52,8 @@ interface AiSuiteViewProps {
   demoPositions: DemoPosition[];
   demoMetrics: DemoAccountMetrics;
   demoBalance: number;
+  demoDefaultLot?: number;
+  simMode?: BrokerSimMode;
   onExecuteDemoOrder: (
     symbol: SmcSymbol,
     side: 'BUY' | 'SELL',
@@ -227,98 +232,7 @@ function computeSmartAiTradeSetup(params: {
       ? `SL set 1.5x ATR beyond Swing ${direction === 'BUY' ? 'Low' : 'High'} (${sl.toFixed(precision)}). TP1 1:1.5 RR • TP2 1:3 RR.`
       : 'Fewer than 3/5 factors aligned — patience prevents choppy stop-outs.';
 
-  const firstTime = windowBars[0]?.time ?? latest.time;
-  const tfSec = TF_SEC[timeframe] ?? 900;
-  const futureTime = (Number(latest.time) + tfSec * 10) as UTCTimestamp;
-
-  const seg1 = windowBars.slice(0, Math.floor(windowBars.length * 0.55));
-  const seg2 = windowBars.slice(Math.floor(windowBars.length * 0.55));
-  const isBearBias = direction === 'SELL' || (!actionable && mtfBias?.bias === 'BEARISH');
-
-  let t1: UTCTimestamp;
-  let p1: number;
-  let t2: UTCTimestamp;
-  let p2: number;
-
-  if (!isBearBias) {
-    const min1 = seg1.reduce((best, b) => (b.low < best.low ? b : best), seg1[0] ?? latest);
-    const min2 = seg2.reduce((best, b) => (b.low < best.low ? b : best), seg2[0] ?? latest);
-    t1 = min1.time;
-    p1 = Number(min1.low.toFixed(precision));
-    t2 = min2.time;
-    p2 = Number(min2.low.toFixed(precision));
-  } else {
-    const max1 = seg1.reduce((best, b) => (b.high > best.high ? b : best), seg1[0] ?? latest);
-    const max2 = seg2.reduce((best, b) => (b.high > best.high ? b : best), seg2[0] ?? latest);
-    t1 = max1.time;
-    p1 = Number(max1.high.toFixed(precision));
-    t2 = max2.time;
-    p2 = Number(max2.high.toFixed(precision));
-  }
-
-  const drawings: AutoDrawingItem[] = [
-    {
-      id: `ai-setup-sr-supp-${symbol}-${timeframe}`,
-      category: 'sr',
-      kind: 'sr',
-      label: 'Support',
-      subLabel: `${support.toFixed(precision)}`,
-      color: '#00E5FF',
-      locked: false,
-      edited: false,
-      t1: firstTime,
-      p1: support,
-      t2: latest.time,
-      p2: support,
-    },
-    {
-      id: `ai-setup-sr-res-${symbol}-${timeframe}`,
-      category: 'sr',
-      kind: 'sr',
-      label: 'Resistance',
-      subLabel: `${resistance.toFixed(precision)}`,
-      color: '#FF4D6D',
-      locked: false,
-      edited: false,
-      t1: firstTime,
-      p1: resistance,
-      t2: latest.time,
-      p2: resistance,
-    },
-    {
-      id: `ai-setup-trend-${symbol}-${timeframe}`,
-      category: 'trendlines',
-      kind: 'trendline',
-      label: !isBearBias ? 'Bullish Trendline' : 'Bearish Trendline',
-      bias: !isBearBias ? 'Bullish' : 'Bearish',
-      color: !isBearBias ? '#10B981' : '#F43F5E',
-      locked: false,
-      edited: false,
-      t1,
-      p1,
-      t2,
-      p2,
-    },
-    ...(actionable && entry !== null
-      ? [
-          {
-            id: `ai-setup-entry-zone-${symbol}-${timeframe}`,
-            category: 'order_blocks' as const,
-            kind: 'zone' as const,
-            label: direction === 'BUY' ? 'Demand Entry Zone' : 'Supply Entry Zone',
-            subLabel: `${entry.toFixed(precision)}`,
-            bias: direction === 'BUY' ? ('Bullish' as const) : ('Bearish' as const),
-            color: direction === 'BUY' ? '#10B981' : '#F43F5E',
-            locked: false,
-            edited: false,
-            t1: windowBars[Math.max(0, windowBars.length - 24)]?.time ?? latest.time,
-            p1: Number((direction === 'BUY' ? entry + atr * 0.25 : entry + atr * 0.35).toFixed(precision)),
-            t2: futureTime,
-            p2: Number((direction === 'BUY' ? entry - atr * 0.35 : entry - atr * 0.25).toFixed(precision)),
-          },
-        ]
-      : []),
-  ];
+  const drawings: AutoDrawingItem[] = [];
 
   return {
     actionable,
@@ -430,12 +344,19 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
-  onNavigateTab,
   themeMode = 'light',
+  demoDefaultLot = 0.1,
+  simMode = 'real',
   onExecuteDemoOrder,
   onApplyAiSetupToTerminal,
   liveSymbolPrices,
 }) => {
+  const activeLotSize = Math.max(
+    0.01,
+    Math.min(100, Number((Number.isFinite(demoDefaultLot) ? demoDefaultLot : 0.1).toFixed(2)))
+  );
+  const formattedLotLabel = activeLotSize.toFixed(2);
+
   const [symbol, setSymbol] = useState<SmcSymbol>('XAUUSD');
   const [timeframe, setTimeframe] = useState<SmcTimeframe>('15m');
   const [candles, setCandles] = useState<TerminalCandle[]>([]);
@@ -449,24 +370,16 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const [showThesis, setShowThesis] = useState<boolean>(false);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [execNotice, setExecNotice] = useState<string | null>(null);
+  const [tradeToast, setTradeToast] = useState<string | null>(null);
+  const [tradeConfirmBusy, setTradeConfirmBusy] = useState<boolean>(false);
   const [isLiveFeed, setIsLiveFeed] = useState<boolean>(false);
-  const [countdownSec, setCountdownSec] = useState<number>(() => getCandleRemainingSec('15m'));
-  const [crosshairXray, setCrosshairXray] = useState<{
-    open: string;
-    high: string;
-    low: string;
-    close: string;
-    range: string;
-    pips: string;
-    point: { x: number; y: number };
-  } | null>(null);
   const [showAiGhost, setShowAiGhost] = useState<boolean>(true);
   const [layersOpen, setLayersOpen] = useState<boolean>(false);
+  const layersBtnRef = useRef<HTMLButtonElement | null>(null);
+  const layersMenuRef = useRef<HTMLDivElement | null>(null);
   const [marketPickerOpen, setMarketPickerOpen] = useState<boolean>(false);
   const [aiPlan, setAiPlan] = useState<AiPlanStorageState>(() => loadAiPlanState());
   const [pricingModalOpen, setPricingModalOpen] = useState<boolean>(false);
-  const [liveTickPrice, setLiveTickPrice] = useState<number | null>(null);
-  const [liveTickBull, setLiveTickBull] = useState<boolean>(true);
   const [isScrolledHistory, setIsScrolledHistory] = useState<boolean>(false);
   const [aiTradeDrawings, setAiTradeDrawings] = useState<AutoDrawingItem[]>([]);
 
@@ -475,12 +388,20 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick', Time> | null>(null);
   const overlayRedrawRef = useRef<(() => void) | null>(null);
   const axisSyncRef = useRef<((overridePrice?: number, overrideBull?: boolean) => void) | null>(null);
+  const livePriceRef = useRef<number | null>(null);
+  const isBullTickRef = useRef<boolean>(true);
+  const headerPriceRef = useRef<HTMLSpanElement | null>(null);
+  const headerRangeRef = useRef<HTMLSpanElement | null>(null);
+  const countdownTextRef = useRef<HTMLSpanElement | null>(null);
+  const goldAnchorRef = useRef<number | null>(null);
+  const lastRealWsTickAtRef = useRef<number>(0);
   const priceLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>>([]);
   const isInteractingRef = useRef<boolean>(false);
   const isMouseDraggingRef = useRef<boolean>(false);
   const isDraggingPriceAxisRef = useRef<boolean>(false);
   const manualPriceScaleRef = useRef<boolean>(false);
   const isScrolledHistoryRef = useRef<boolean>(false);
+  const hasUserInteractedRef = useRef<boolean>(false);
   const shiftOnNewBarRef = useRef<boolean>(true);
   const lockedLogicalRangeRef = useRef<{ from: number; to: number } | null>(null);
   const isProgrammaticRangeRef = useRef<boolean>(false);
@@ -488,8 +409,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const lastLoadedKeyRef = useRef<string>('');
   const loadAbortRef = useRef<AbortController | null>(null);
   const aiAbortRef = useRef<AbortController | null>(null);
-  const candlesRef = useRef<TerminalCandle[]>(candles);
-  candlesRef.current = candles;
+  const candlesRef = useRef<TerminalCandle[]>([]);
+  const lockedSetupRef = useRef<DeepAiAnalysisResult | null>(null);
+  const htfSummaryRef = useRef<HtfTrendSummary | null>(null);
+  htfSummaryRef.current = htfSummary;
+  const executeLockRef = useRef<boolean>(false);
+  const executeCooldownTimerRef = useRef<number | null>(null);
+  const tradeToastTimerRef = useRef<number | null>(null);
   const symbolRef = useRef<SmcSymbol>(symbol);
   symbolRef.current = symbol;
   const timeframeRef = useRef<SmcTimeframe>(timeframe);
@@ -501,7 +427,28 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const loadMoreHistoryRef = useRef<(() => Promise<void>) | null>(null);
   const historyAbortRef = useRef<AbortController | null>(null);
   const lastPriceLineSigRef = useRef<string>('');
+  const lastAutoscaleBoundsSigRef = useRef<string>('');
   const goldPaxgBasisRef = useRef<{ offset: number; calibrated: boolean }>({ offset: 0, calibrated: false });
+  const fitRafRef = useRef<number | null>(null);
+  const loadFitRafRef = useRef<number | null>(null);
+  const loadFitTimerRef = useRef<number | null>(null);
+  const loadFitSettleTimerRef = useRef<number | null>(null);
+  const aiOverlayRafRef = useRef<number | null>(null);
+  const aiAutoscaleLevelsRef = useRef<{
+    actionable: boolean;
+    entry: number | null;
+    sl: number | null;
+    tp1: number | null;
+    tp2: number | null;
+    isLocked: boolean;
+  }>({
+    actionable: false,
+    entry: null,
+    sl: null,
+    tp1: null,
+    tp2: null,
+    isLocked: false,
+  });
 
   const activeAssetSpec = AI_SUITE_ASSETS.find((a) => a.symbol === symbol) ?? AI_SUITE_ASSETS[0];
   const isDark = themeMode === 'dark';
@@ -512,66 +459,99 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     const total = barsCount ?? candlesRef.current.length;
     if (!chart || total <= 0) return;
 
-    const width = container?.clientWidth || chart.paneSize(0).width || 340;
-    const scaleW = chart.priceScale('right').width() || (width < 400 ? 64 : 78);
-    const plotW = Math.max(180, width - scaleW);
-    const isMobileViewport = width < 768;
-    const desktopTotalSlots = Math.max(25, Math.min(total + 25, 110, Math.round(plotW / 10)));
-    const rightMarginBars = isMobileViewport ? 5 : Math.max(6, Math.round(desktopTotalSlots * 0.2));
-    const candleBars = isMobileViewport
-      ? Math.max(18, Math.min(total, Math.round(plotW / 8) - rightMarginBars))
-      : Math.max(18, Math.min(total, desktopTotalSlots - rightMarginBars));
-    const targetBarSpacing = isMobileViewport
-      ? 8
-      : Number(Math.max(5, Math.min(18, plotW / Math.max(12, candleBars + rightMarginBars))).toFixed(2));
-
-    isScrolledHistoryRef.current = false;
-    lockedLogicalRangeRef.current = null;
-    shiftOnNewBarRef.current = true;
-    manualPriceScaleRef.current = false;
-    setIsScrolledHistory(false);
-
-    chart.timeScale().applyOptions({
-      rightOffset: rightMarginBars,
-      barSpacing: targetBarSpacing,
-      shiftVisibleRangeOnNewBar: true,
-    });
-    chart.priceScale('right').applyOptions({
-      autoScale: true,
-      minimumWidth: width < 400 ? 64 : 78,
-      scaleMargins: { top: 0.2, bottom: 0.2 },
-    });
-
-    isProgrammaticRangeRef.current = true;
+    let width = container?.clientWidth || 340;
+    let height = container?.clientHeight || 240;
     try {
-      if (isMobileViewport) {
-        chart.timeScale().scrollToRealTime();
-      } else if (total > candleBars) {
-        chart.timeScale().setVisibleLogicalRange({
-          from: Math.max(0, total - candleBars),
-          to: total - 1 + rightMarginBars,
-        });
+      const cw = Math.floor(container?.clientWidth || 0);
+      const ch = Math.floor(container?.clientHeight || 0);
+      if (cw > 20 && ch > 20) {
+        chart.resize(cw, ch);
+        width = cw;
+        height = ch;
       } else {
-        const shortPad = Math.max(4, Math.round(total * 0.25));
-        chart.timeScale().setVisibleLogicalRange({
-          from: 0,
-          to: total - 1 + shortPad,
-        });
+        width = chart.paneSize(0).width || 340;
       }
-    } finally {
-      isProgrammaticRangeRef.current = false;
+      void height;
+
+      hasUserInteractedRef.current = false;
+      isScrolledHistoryRef.current = false;
+      lockedLogicalRangeRef.current = null;
+      shiftOnNewBarRef.current = true;
+      manualPriceScaleRef.current = false;
+      setIsScrolledHistory(false);
+
+      const scaleMinW = width < 400 ? 64 : 78;
+      const plotWidth = Math.max(120, width - scaleMinW);
+      const targetBars = 64;
+      const rightPad = 10;
+      const idealSpacing = Math.max(6, Math.min(12, plotWidth / (targetBars + rightPad)));
+
+      chart.timeScale().applyOptions({
+        barSpacing: idealSpacing,
+        rightOffset: rightPad,
+        fixLeftEdge: false,
+        shiftVisibleRangeOnNewBar: true,
+      });
+      chart.priceScale('right').applyOptions({
+        autoScale: true,
+        minimumWidth: scaleMinW,
+        scaleMargins: { top: 0.15, bottom: 0.15 },
+      });
+
+      isProgrammaticRangeRef.current = true;
+      try {
+        chart.timeScale().setVisibleLogicalRange({
+          from: total - targetBars,
+          to: total - 1 + rightPad,
+        });
+      } finally {
+        isProgrammaticRangeRef.current = false;
+      }
+    } catch {
+      return;
     }
-    window.requestAnimationFrame(() => {
+
+    if (fitRafRef.current !== null) window.cancelAnimationFrame(fitRafRef.current);
+    fitRafRef.current = window.requestAnimationFrame(() => {
+      fitRafRef.current = null;
+      if (chartApiRef.current !== chart) return;
       overlayRedrawRef.current?.();
       axisSyncRef.current?.();
     });
   }, []);
 
   useEffect(() => {
-    setCountdownSec(getCandleRemainingSec(timeframe));
-    const timer = window.setInterval(() => {
-      setCountdownSec(getCandleRemainingSec(timeframe));
-    }, 1000);
+    if (!layersOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !layersMenuRef.current?.contains(target) &&
+        !layersBtnRef.current?.contains(target)
+      ) {
+        setLayersOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLayersOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [layersOpen]);
+
+  useEffect(() => {
+    const syncCountdown = () => {
+      const el = countdownTextRef.current;
+      if (!el) return;
+      const next = `Close ${formatMmSs(getCandleRemainingSec(timeframe))}`;
+      if (el.textContent !== next) el.textContent = next;
+    };
+    syncCountdown();
+    const timer = window.setInterval(syncCountdown, 1000);
     return () => window.clearInterval(timer);
   }, [timeframe]);
 
@@ -642,10 +622,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         timeVisible: true,
         secondsVisible: false,
         tickMarkFormatter: formatIstTickMark,
-        rightOffset: initW < 768 ? 5 : 12,
-        barSpacing: initW < 768 ? 8 : 11,
+        rightOffset: 10,
+        barSpacing: 8,
         minBarSpacing: 0.35,
-        maxBarSpacing: 72,
+        maxBarSpacing: 36,
         fixLeftEdge: false,
         fixRightEdge: false,
         lockVisibleTimeRangeOnResize: false,
@@ -658,26 +638,52 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         entireTextOnly: true,
         alignLabels: true,
         minimumWidth: initW < 400 ? 64 : 78,
-        scaleMargins: { top: 0.2, bottom: 0.2 },
+        scaleMargins: { top: 0.15, bottom: 0.15 },
       },
     });
 
     const candleSeries = chart.addSeries(CandlestickSeries, {
       upColor: '#10B981',
       downColor: '#F43F5E',
-      borderVisible: false,
+      borderUpColor: '#059669',
+      borderDownColor: '#E11D48',
+      borderVisible: true,
       wickVisible: true,
-      wickUpColor: '#34D399',
-      wickDownColor: '#FB7185',
+      wickUpColor: '#059669',
+      wickDownColor: '#E11D48',
       priceLineVisible: true,
       priceLineWidth: 1,
       priceLineStyle: LineStyle.Dashed,
       priceLineColor: '#10B981',
       lastValueVisible: false,
+      autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
+        const res = original();
+        const setup = aiAutoscaleLevelsRef.current;
+        if (!res || !res.priceRange || !setup.actionable || setup.entry === null) {
+          return res;
+        }
+        const targetPrices: number[] = [setup.entry];
+        if (!setup.isLocked) {
+          if (setup.sl !== null) targetPrices.push(setup.sl);
+          if (setup.tp1 !== null) targetPrices.push(setup.tp1);
+          if (setup.tp2 !== null) targetPrices.push(setup.tp2);
+        }
+        const valid = targetPrices.filter((p) => Number.isFinite(p) && p > 0);
+        if (valid.length === 0) return res;
+        const setupMin = Math.min(...valid);
+        const setupMax = Math.max(...valid);
+        return {
+          ...res,
+          priceRange: {
+            minValue: Math.min(res.priceRange.minValue, setupMin),
+            maxValue: Math.max(res.priceRange.maxValue, setupMax),
+          },
+        };
+      },
     });
     candleSeries.priceScale().applyOptions({
       autoScale: true,
-      scaleMargins: { top: 0.2, bottom: 0.2 },
+      scaleMargins: { top: 0.15, bottom: 0.15 },
     });
 
     chartApiRef.current = chart;
@@ -688,27 +694,35 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       node.style.touchAction = 'none';
     });
 
+    let chartDisposed = false;
     let rafId: number | null = null;
+    let crosshairRafId: number | null = null;
     const scheduleOverlay = () => {
-      if (rafId !== null) return;
+      if (chartDisposed || chartApiRef.current !== chart || rafId !== null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
+        if (chartDisposed || chartApiRef.current !== chart) return;
         overlayRedrawRef.current?.();
         axisSyncRef.current?.();
       });
     };
 
     const updateAxisDragFlag = (clientX: number | undefined) => {
-      if (typeof clientX !== 'number') {
+      if (chartDisposed || chartApiRef.current !== chart || typeof clientX !== 'number') {
         isDraggingPriceAxisRef.current = false;
         return;
       }
-      const rect = el.getBoundingClientRect();
-      const paneW = chart.paneSize(0).width || Math.max(120, rect.width - 78);
-      isDraggingPriceAxisRef.current = clientX - rect.left >= paneW - 8;
+      try {
+        const rect = el.getBoundingClientRect();
+        const paneW = chart.paneSize(0).width || Math.max(120, rect.width - 78);
+        isDraggingPriceAxisRef.current = clientX - rect.left >= paneW - 8;
+      } catch {
+        isDraggingPriceAxisRef.current = false;
+      }
     };
 
     const getCurrentPriceVisibleRange = (): { from: number; to: number } | null => {
+      if (chartDisposed || chartApiRef.current !== chart) return null;
       try {
         const direct = chart.priceScale('right').getVisibleRange();
         if (direct && Number.isFinite(direct.from) && Number.isFinite(direct.to) && direct.to > direct.from) {
@@ -739,11 +753,16 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     let isTouchPanning = false;
 
     const onStartTouch = (e: TouchEvent) => {
+      if (chartDisposed || chartApiRef.current !== chart) return;
       isInteractingRef.current = true;
       if (e.touches.length === 1) {
         touchStartX = e.touches[0].clientX;
         touchStartY = e.touches[0].clientY;
-        touchStartRange = chart.timeScale().getVisibleLogicalRange();
+        try {
+          touchStartRange = chart.timeScale().getVisibleLogicalRange();
+        } catch {
+          touchStartRange = null;
+        }
         isTouchPanning = false;
         touchGestureMode = null;
         touchTotalDistance = 0;
@@ -757,6 +776,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     };
 
     const onMoveTouch = (e: TouchEvent) => {
+      if (chartDisposed || chartApiRef.current !== chart) return;
       if (e.touches.length === 1 && touchStartX !== null && touchStartY !== null) {
         const clientX = e.touches[0].clientX;
         const clientY = e.touches[0].clientY;
@@ -767,6 +787,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         touchTotalDistance = Math.max(touchTotalDistance, Math.hypot(deltaX, deltaY));
 
         if (touchGestureMode === 'price-scale') {
+          hasUserInteractedRef.current = true;
           if (e.cancelable) {
             e.preventDefault();
           }
@@ -792,6 +813,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         }
 
         if (absX >= 6 || absY >= 6) {
+          hasUserInteractedRef.current = true;
           isTouchPanning = true;
           touchGestureMode = 'pan';
           if (absY > 28 && absY > absX * 2.0 && !manualPriceScaleRef.current) {
@@ -808,24 +830,38 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     };
 
     const clearAiCrosshair = () => {
+      if (chartDisposed || chartApiRef.current !== chart) return;
       try {
         chart.clearCrosshairPosition();
       } catch {
         // ignore
       }
-      setCrosshairXray(null);
       scheduleOverlay();
     };
 
+    const scheduleClearAiCrosshair = () => {
+      if (chartDisposed || chartApiRef.current !== chart) return;
+      clearAiCrosshair();
+      if (crosshairRafId !== null) window.cancelAnimationFrame(crosshairRafId);
+      crosshairRafId = window.requestAnimationFrame(() => {
+        crosshairRafId = null;
+        clearAiCrosshair();
+      });
+    };
+
     const onEndTouch = () => {
-      if (touchGestureMode === 'price-scale' && touchTotalDistance < 8) {
+      if (!chartDisposed && chartApiRef.current === chart && touchGestureMode === 'price-scale' && touchTotalDistance < 8) {
         const now = Date.now();
         if (now - lastAxisTapTs < 340) {
           manualPriceScaleRef.current = false;
-          chart.priceScale('right').applyOptions({
-            autoScale: true,
-            scaleMargins: { top: 0.2, bottom: 0.2 },
-          });
+          try {
+            chart.priceScale('right').applyOptions({
+              autoScale: true,
+              scaleMargins: { top: 0.15, bottom: 0.15 },
+            });
+          } catch {
+            // ignore
+          }
           lastAxisTapTs = 0;
         } else {
           lastAxisTapTs = now;
@@ -840,11 +876,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       isTouchPanning = false;
       isInteractingRef.current = false;
       isDraggingPriceAxisRef.current = false;
-      clearAiCrosshair();
-      window.requestAnimationFrame(clearAiCrosshair);
+      scheduleClearAiCrosshair();
     };
 
     const onStartPointer = (e: PointerEvent) => {
+      if (chartDisposed || chartApiRef.current !== chart) return;
       isInteractingRef.current = true;
       updateAxisDragFlag(e.clientX);
       scheduleOverlay();
@@ -852,6 +888,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     let mouseAxisStartY: number | null = null;
     let mouseAxisStartRange: { from: number; to: number } | null = null;
     const onMouseDown = (e: MouseEvent) => {
+      if (chartDisposed || chartApiRef.current !== chart) return;
       if (e.button === 0) {
         isMouseDraggingRef.current = true;
         isInteractingRef.current = true;
@@ -864,6 +901,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       }
     };
     const onMouseMove = (e: MouseEvent) => {
+      if (chartDisposed || chartApiRef.current !== chart) return;
+      if (isMouseDraggingRef.current) {
+        hasUserInteractedRef.current = true;
+      }
       if (isDraggingPriceAxisRef.current && isMouseDraggingRef.current && mouseAxisStartY !== null && mouseAxisStartRange) {
         const deltaY = e.clientY - mouseAxisStartY;
         const factor = Math.max(0.15, Math.min(6.0, Math.exp(deltaY * 0.0065)));
@@ -896,23 +937,28 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       scheduleOverlay();
     };
     const onDblClickAxis = (e: MouseEvent) => {
-      const rect = el.getBoundingClientRect();
-      const paneW = chart.paneSize(0).width || Math.max(120, rect.width - 78);
-      if (e.clientX - rect.left >= paneW - 8) {
-        manualPriceScaleRef.current = false;
-        chart.priceScale('right').applyOptions({
-          autoScale: true,
-          scaleMargins: { top: 0.2, bottom: 0.2 },
-        });
-        scheduleOverlay();
+      if (chartDisposed || chartApiRef.current !== chart) return;
+      try {
+        const rect = el.getBoundingClientRect();
+        const paneW = chart.paneSize(0).width || Math.max(120, rect.width - 78);
+        if (e.clientX - rect.left >= paneW - 8) {
+          manualPriceScaleRef.current = false;
+          chart.priceScale('right').applyOptions({
+            autoScale: true,
+            scaleMargins: { top: 0.15, bottom: 0.15 },
+          });
+          scheduleOverlay();
+        }
+      } catch {
+        // ignore
       }
     };
     const onEndInteract = (e: PointerEvent) => {
       isInteractingRef.current = false;
       isDraggingPriceAxisRef.current = false;
+      if (chartDisposed || chartApiRef.current !== chart) return;
       if (e.pointerType === 'touch') {
-        clearAiCrosshair();
-        window.requestAnimationFrame(clearAiCrosshair);
+        scheduleClearAiCrosshair();
       } else {
         scheduleOverlay();
       }
@@ -921,12 +967,15 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       clearAiCrosshair();
     };
     const onOutsidePointerDown = (e: Event) => {
+      if (chartDisposed || chartApiRef.current !== chart) return;
       const target = e.target;
       if (target instanceof Node && !el.contains(target)) {
         clearAiCrosshair();
       }
     };
     const onWheelInteract = () => {
+      if (chartDisposed || chartApiRef.current !== chart) return;
+      hasUserInteractedRef.current = true;
       isDraggingPriceAxisRef.current = false;
       scheduleOverlay();
     };
@@ -948,12 +997,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     el.addEventListener('wheel', onWheelInteract, { passive: true });
 
     chart.timeScale().subscribeVisibleLogicalRangeChange((logicalRange) => {
+      if (chartDisposed || chartApiRef.current !== chart) return;
       scheduleOverlay();
       const totalBars = candlesRef.current.length;
-      if (logicalRange && totalBars > 0) {
-        const scrolledBack = logicalRange.to < totalBars - 2.5;
-        isScrolledHistoryRef.current = scrolledBack;
-        if (!isProgrammaticRangeRef.current) {
+      if (logicalRange && totalBars > 0 && historicalLoadedRef.current) {
+        const canTrackUserScroll = !isProgrammaticRangeRef.current && hasUserInteractedRef.current;
+        if (canTrackUserScroll) {
+          const scrolledBack = logicalRange.to < totalBars - 2.5;
+          isScrolledHistoryRef.current = scrolledBack;
           lockedLogicalRangeRef.current = scrolledBack
             ? { from: logicalRange.from, to: logicalRange.to }
             : null;
@@ -962,12 +1013,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             shiftOnNewBarRef.current = desiredShift;
             chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: desiredShift });
           }
+          setIsScrolledHistory((prev) => (prev === scrolledBack ? prev : scrolledBack));
         }
-        setIsScrolledHistory((prev) => (prev === scrolledBack ? prev : scrolledBack));
         if (!manualPriceScaleRef.current && !isDraggingPriceAxisRef.current && !chart.priceScale('right').options().autoScale) {
           chart.priceScale('right').applyOptions({
             autoScale: true,
-            scaleMargins: { top: 0.2, bottom: 0.2 },
+            scaleMargins: { top: 0.15, bottom: 0.15 },
           });
         }
       }
@@ -981,39 +1032,48 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         void loadMoreHistoryRef.current?.();
       }
     });
-    chart.subscribeCrosshairMove((param) => {
+    chart.subscribeCrosshairMove(() => {
+      if (chartDisposed || chartApiRef.current !== chart) return;
       scheduleOverlay();
-      if (!param || !param.point || !param.time) {
-        setCrosshairXray(null);
-        return;
-      }
-      const rawBar = candlesRef.current.find((c) => c.time === param.time);
-      const rawData = param.seriesData.get(candleSeries) as
-        | { open?: number; high?: number; low?: number; close?: number }
-        | undefined;
-      const bar = rawBar ?? (rawData && typeof rawData.open === 'number' ? rawData : null);
-      if (!bar || typeof bar.open !== 'number' || typeof bar.high !== 'number' || typeof bar.low !== 'number' || typeof bar.close !== 'number') {
-        setCrosshairXray(null);
-        return;
-      }
-      const prec = activeAssetSpec.precision;
-      const totalRng = Math.max(1e-6, bar.high - bar.low);
-      const spSpec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-      const pips = (totalRng / Math.max(1e-6, spSpec.pipSize)).toFixed(1);
-      setCrosshairXray({
-        open: bar.open.toFixed(prec),
-        high: bar.high.toFixed(prec),
-        low: bar.low.toFixed(prec),
-        close: bar.close.toFixed(prec),
-        range: totalRng.toFixed(prec),
-        pips,
-        point: param.point,
-      });
     });
 
     let lastW = 0;
     let lastH = 0;
+    const lockAiInitialViewport = (w: number) => {
+      if (chartDisposed || chartApiRef.current !== chart || !el.isConnected) return;
+      const totalBars = candlesRef.current.length;
+      if (totalBars <= 0) return;
+      const scaleMinW = w < 400 ? 64 : 78;
+      const plotWidth = Math.max(120, w - scaleMinW);
+      const targetBars = 64;
+      const rightPad = 10;
+      const idealSpacing = Math.max(6, Math.min(12, plotWidth / (targetBars + rightPad)));
+      chart.timeScale().applyOptions({
+        barSpacing: idealSpacing,
+        rightOffset: rightPad,
+        fixLeftEdge: false,
+        shiftVisibleRangeOnNewBar: true,
+      });
+      if (!manualPriceScaleRef.current) {
+        chart.priceScale('right').applyOptions({
+          autoScale: true,
+          minimumWidth: scaleMinW,
+          scaleMargins: { top: 0.15, bottom: 0.15 },
+        });
+      }
+      isProgrammaticRangeRef.current = true;
+      try {
+        chart.timeScale().setVisibleLogicalRange({
+          from: totalBars - targetBars,
+          to: totalBars - 1 + rightPad,
+        });
+      } finally {
+        isProgrammaticRangeRef.current = false;
+      }
+    };
+
     const syncChartSize = (refit = false) => {
+      if (chartDisposed || chartApiRef.current !== chart || !el.isConnected) return;
       const w = Math.floor(el.clientWidth);
       const h = Math.floor(el.clientHeight);
       if (w > 20 && h > 20) {
@@ -1022,83 +1082,96 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           const firstValid = lastW === 0;
           lastW = w;
           lastH = h;
-          chart.resize(w, h);
-          chart.priceScale('right').applyOptions({
-            autoScale: true,
-            minimumWidth: w < 400 ? 64 : 78,
-            scaleMargins: { top: 0.2, bottom: 0.2 },
-          });
-          if (firstValid || refit) {
-            const curRange = lockedLogicalRangeRef.current ?? chart.timeScale().getVisibleLogicalRange();
-            const totalBars = candlesRef.current.length;
-            if (!firstValid && totalBars > 20 && isScrolledHistoryRef.current && curRange) {
-              if (shiftOnNewBarRef.current) {
-                shiftOnNewBarRef.current = false;
-                chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
+          try {
+            chart.resize(w, h);
+            chart.priceScale('right').applyOptions({
+              autoScale: true,
+              minimumWidth: w < 400 ? 64 : 78,
+              scaleMargins: { top: 0.15, bottom: 0.15 },
+            });
+            if (candlesRef.current.length > 0 && (firstValid || refit || !hasUserInteractedRef.current)) {
+              const curRange = lockedLogicalRangeRef.current ?? chart.timeScale().getVisibleLogicalRange();
+              const curSpan = curRange ? curRange.to - curRange.from : 0;
+              if (!firstValid && hasUserInteractedRef.current && isScrolledHistoryRef.current && curRange && curSpan >= 10) {
+                if (shiftOnNewBarRef.current) {
+                  shiftOnNewBarRef.current = false;
+                  chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
+                }
+                if (!manualPriceScaleRef.current) {
+                  chart.priceScale('right').applyOptions({
+                    autoScale: true,
+                    minimumWidth: w < 400 ? 64 : 78,
+                    scaleMargins: { top: 0.15, bottom: 0.15 },
+                  });
+                }
+                isProgrammaticRangeRef.current = true;
+                try {
+                  chart.timeScale().setVisibleLogicalRange(curRange);
+                } finally {
+                  isProgrammaticRangeRef.current = false;
+                }
+              } else if (!hasUserInteractedRef.current) {
+                lockAiInitialViewport(w);
               }
-              if (!manualPriceScaleRef.current) {
-                chart.priceScale('right').applyOptions({
-                  autoScale: true,
-                  minimumWidth: w < 400 ? 64 : 78,
-                  scaleMargins: { top: 0.2, bottom: 0.2 },
-                });
-              }
-              isProgrammaticRangeRef.current = true;
-              try {
-                chart.timeScale().setVisibleLogicalRange(curRange);
-              } finally {
-                isProgrammaticRangeRef.current = false;
-              }
-            } else {
-              fitRecentCandles();
             }
+          } catch {
+            return;
           }
+        } else if (refit && candlesRef.current.length > 0 && !hasUserInteractedRef.current) {
+          lockAiInitialViewport(w);
         }
         scheduleOverlay();
       }
     };
 
     const ro = new ResizeObserver((entries) => {
+      if (chartDisposed || chartApiRef.current !== chart || !el.isConnected) return;
       const rect = entries[0]?.contentRect;
       const w = Math.min(Math.floor(rect?.width || el.clientWidth), Math.floor(el.clientWidth || rect?.width || 0));
       const h = Math.min(Math.floor(rect?.height || el.clientHeight), Math.floor(el.clientHeight || rect?.height || 0));
       if (w > 20 && h > 20) {
         const firstValid = lastW === 0;
-        const majorResize = firstValid || Math.abs(w - lastW) > 36;
+        const majorResize = firstValid || Math.abs(w - lastW) > 12 || Math.abs(h - lastH) > 24;
         if (Math.abs(w - lastW) > 1 || Math.abs(h - lastH) > 1) {
           lastW = w;
           lastH = h;
-          chart.resize(w, h);
-          chart.priceScale('right').applyOptions({
-            autoScale: true,
-            minimumWidth: w < 400 ? 64 : 78,
-            scaleMargins: { top: 0.2, bottom: 0.2 },
-          });
-          if (majorResize) {
-            const curRange = lockedLogicalRangeRef.current ?? chart.timeScale().getVisibleLogicalRange();
-            const totalBars = candlesRef.current.length;
-            if (!firstValid && totalBars > 20 && isScrolledHistoryRef.current && curRange) {
-              if (shiftOnNewBarRef.current) {
-                shiftOnNewBarRef.current = false;
-                chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
+          try {
+            chart.resize(w, h);
+            chart.priceScale('right').applyOptions({
+              autoScale: true,
+              minimumWidth: w < 400 ? 64 : 78,
+              scaleMargins: { top: 0.15, bottom: 0.15 },
+            });
+            if (candlesRef.current.length > 0 && !hasUserInteractedRef.current) {
+              lockAiInitialViewport(w);
+            } else if (majorResize && candlesRef.current.length > 0) {
+              const curRange = lockedLogicalRangeRef.current ?? chart.timeScale().getVisibleLogicalRange();
+              const curSpan = curRange ? curRange.to - curRange.from : 0;
+              if (!firstValid && isScrolledHistoryRef.current && curRange && curSpan >= 10) {
+                if (shiftOnNewBarRef.current) {
+                  shiftOnNewBarRef.current = false;
+                  chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
+                }
+                if (!manualPriceScaleRef.current) {
+                  chart.priceScale('right').applyOptions({
+                    autoScale: true,
+                    minimumWidth: w < 400 ? 64 : 78,
+                    scaleMargins: { top: 0.15, bottom: 0.15 },
+                  });
+                }
+                isProgrammaticRangeRef.current = true;
+                try {
+                  chart.timeScale().setVisibleLogicalRange(curRange);
+                } finally {
+                  isProgrammaticRangeRef.current = false;
+                }
               }
-              if (!manualPriceScaleRef.current) {
-                chart.priceScale('right').applyOptions({
-                  autoScale: true,
-                  minimumWidth: w < 400 ? 64 : 78,
-                  scaleMargins: { top: 0.2, bottom: 0.2 },
-                });
-              }
-              isProgrammaticRangeRef.current = true;
-              try {
-                chart.timeScale().setVisibleLogicalRange(curRange);
-              } finally {
-                isProgrammaticRangeRef.current = false;
-              }
-            } else {
-              fitRecentCandles();
             }
+          } catch {
+            return;
           }
+        } else if (candlesRef.current.length > 0 && !hasUserInteractedRef.current) {
+          lockAiInitialViewport(w);
         }
         scheduleOverlay();
       }
@@ -1111,11 +1184,17 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     window.visualViewport?.addEventListener('resize', onViewportResize);
     syncChartSize(true);
     const settleRaf = window.requestAnimationFrame(() => syncChartSize(true));
-    const settleT1 = window.setTimeout(() => syncChartSize(true), 100);
+    const settleT1 = window.setTimeout(() => syncChartSize(true), 150);
     const settleT2 = window.setTimeout(() => syncChartSize(true), 320);
 
     return () => {
+      chartDisposed = true;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (crosshairRafId !== null) window.cancelAnimationFrame(crosshairRafId);
+      if (fitRafRef.current !== null) {
+        window.cancelAnimationFrame(fitRafRef.current);
+        fitRafRef.current = null;
+      }
       window.cancelAnimationFrame(settleRaf);
       window.clearTimeout(settleT1);
       window.clearTimeout(settleT2);
@@ -1138,9 +1217,17 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       window.removeEventListener('orientationchange', onViewportResize);
       window.visualViewport?.removeEventListener('resize', onViewportResize);
       ro.disconnect();
-      chart.remove();
       chartApiRef.current = null;
       candleSeriesRef.current = null;
+      priceLinesRef.current = [];
+      lastPriceLineSigRef.current = '';
+      lastAutoscaleBoundsSigRef.current = '';
+      lastLoadedKeyRef.current = '';
+      try {
+        chart.remove();
+      } catch {
+        // already disposed
+      }
     };
   }, []);
 
@@ -1169,7 +1256,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
         autoScale: true,
         minimumWidth: cw < 400 ? 64 : 78,
-        scaleMargins: { top: 0.2, bottom: 0.2 },
+        scaleMargins: { top: 0.15, bottom: 0.15 },
       },
     });
     overlayRedrawRef.current?.();
@@ -1350,7 +1437,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
         setAiTradeDrawings(setup.drawings);
 
-        setGeminiAnalysis({
+        const nextDeepResult: DeepAiAnalysisResult = {
           key: reqKey,
           actionable: setup.actionable,
           direction: setup.direction,
@@ -1366,14 +1453,19 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           whySignals: setup.whySignals,
           model: '5-layer-institutional-confluence',
           analyzedAt: new Date().toISOString(),
-        });
+        };
+        lockedSetupRef.current = nextDeepResult;
+        setGeminiAnalysis(nextDeepResult);
 
         setAiStatus('connected');
         setAiRetryAttempt(0);
         setAiError(null);
         setIsAnalyzing(false);
 
-        window.requestAnimationFrame(() => {
+        if (aiOverlayRafRef.current !== null) window.cancelAnimationFrame(aiOverlayRafRef.current);
+        aiOverlayRafRef.current = window.requestAnimationFrame(() => {
+          aiOverlayRafRef.current = null;
+          if (controller.signal.aborted || !chartApiRef.current) return;
           overlayRedrawRef.current?.();
           axisSyncRef.current?.();
         });
@@ -1390,6 +1482,22 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   // Instant seed + live fetch/analyze + real Gemini AI call with auto-retry
   const loadCandlesAndAnalyze = useCallback(async () => {
     loadAbortRef.current?.abort();
+    if (loadFitRafRef.current !== null) {
+      window.cancelAnimationFrame(loadFitRafRef.current);
+      loadFitRafRef.current = null;
+    }
+    if (loadFitTimerRef.current !== null) {
+      window.clearTimeout(loadFitTimerRef.current);
+      loadFitTimerRef.current = null;
+    }
+    if (loadFitSettleTimerRef.current !== null) {
+      window.clearTimeout(loadFitSettleTimerRef.current);
+      loadFitSettleTimerRef.current = null;
+    }
+    if (aiOverlayRafRef.current !== null) {
+      window.cancelAnimationFrame(aiOverlayRafRef.current);
+      aiOverlayRafRef.current = null;
+    }
     const controller = new AbortController();
     loadAbortRef.current = controller;
 
@@ -1405,14 +1513,22 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
     const key = `${currentSymbol}:${currentTimeframe}`;
     if (lastLoadedKeyRef.current !== key) {
+      lockedSetupRef.current = null;
+      executeLockRef.current = false;
+      setTradeConfirmBusy(false);
+      setTradeToast(null);
+      setGeminiAnalysis(null);
+      setAiAnalysis(null);
       historicalLoadedRef.current = false;
       hasMoreHistoryRef.current = true;
       apiExhaustedForHistoryRef.current = false;
       isLoadingHistoryRef.current = false;
       historyAbortRef.current?.abort();
+      hasUserInteractedRef.current = false;
       isScrolledHistoryRef.current = false;
       lockedLogicalRangeRef.current = null;
       shiftOnNewBarRef.current = true;
+      lastAutoscaleBoundsSigRef.current = '';
       setIsScrolledHistory(false);
     }
 
@@ -1427,9 +1543,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
       if (controller.signal.aborted) return;
 
-      const liveOk = mainRes.status === 'fulfilled' && mainRes.value.isLive;
-      const mainValue = mainRes.status === 'fulfilled' ? mainRes.value.candles : [];
-      const mainHasMore = mainRes.status === 'fulfilled' ? mainRes.value.hasMore : false;
+      let liveOk = mainRes.status === 'fulfilled' && mainRes.value.isLive;
+      let mainValue = mainRes.status === 'fulfilled' ? mainRes.value.candles : [];
+      let mainHasMore = mainRes.status === 'fulfilled' ? mainRes.value.hasMore : false;
       const loadedPaxgBasis =
         mainRes.status === 'fulfilled' ? mainRes.value.paxgBasis : undefined;
       if (currentSymbol === 'XAUUSD' && typeof loadedPaxgBasis === 'number' && Number.isFinite(loadedPaxgBasis)) {
@@ -1437,11 +1553,34 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       } else {
         goldPaxgBasisRef.current = { offset: 0, calibrated: currentSymbol !== 'XAUUSD' };
       }
+      const offlineCacheKey = `tredaura_offline_xau_candles_v1_${currentTimeframe}`;
+      if (mainValue.length === 0 && currentSymbol === 'XAUUSD') {
+        try {
+          const raw = localStorage.getItem(offlineCacheKey);
+          if (raw) {
+            const cached = JSON.parse(raw) as TerminalCandle[];
+            if (Array.isArray(cached) && cached.length > 0) {
+              mainValue = cached;
+              mainHasMore = false;
+              liveOk = false;
+            }
+          }
+        } catch {
+          // ignore cache read error
+        }
+      } else if (mainValue.length > 0 && currentSymbol === 'XAUUSD') {
+        try {
+          localStorage.setItem(offlineCacheKey, JSON.stringify(mainValue.slice(-300)));
+        } catch {
+          // ignore cache write error
+        }
+      }
       if (mainValue.length === 0) {
         hasMoreHistoryRef.current = false;
         apiExhaustedForHistoryRef.current = true;
         historicalLoadedRef.current = false;
         candlesRef.current = [];
+        livePriceRef.current = null;
         setIsLiveFeed(false);
         setCandles([]);
         setAiStatus('error');
@@ -1457,27 +1596,6 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       setIsLiveFeed(liveOk);
       setCandles(cleaned);
 
-      if (mainHasMore && mainValue.length > 0 && cleaned.length < 4500) {
-        void (async () => {
-          for (let pass = 0; pass < 4; pass += 1) {
-            if (
-              controller.signal.aborted ||
-              apiExhaustedForHistoryRef.current ||
-              !hasMoreHistoryRef.current ||
-              candlesRef.current.length >= 4500
-            ) {
-              break;
-            }
-            await loadMoreHistoryRef.current?.();
-            try {
-              await sleepWithAbort(25, controller.signal);
-            } catch {
-              break;
-            }
-          }
-        })();
-      }
-
       const c15m =
         r15m.status === 'fulfilled' && r15m.value.candles.length > 0 ? r15m.value.candles : cleaned;
       const c1h =
@@ -1491,14 +1609,23 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         const lastBar = cleaned[cleaned.length - 1];
         const initBull = lastBar.close >= lastBar.open;
         lastPriceLineBullRef.current = initBull;
-        setLiveTickPrice(lastBar.close);
-        setLiveTickBull(initBull);
-        if (candleSeriesRef.current) {
+        livePriceRef.current = lastBar.close;
+        isBullTickRef.current = initBull;
+        goldAnchorRef.current = lastBar.close;
+        if (headerPriceRef.current) {
+          headerPriceRef.current.textContent = `$${lastBar.close.toFixed(currentPrecision)}`;
+          headerPriceRef.current.style.color = initBull ? '#10B981' : '#F43F5E';
+        }
+        if (headerRangeRef.current) {
+          headerRangeRef.current.textContent = `LIVE RANGE: ${Math.max(0, lastBar.high - lastBar.low).toFixed(currentPrecision)} pts`;
+        }
+        publishSymbolTickDirect(currentSymbol, lastBar.close, initBull);
+        if (candleSeriesRef.current && chartApiRef.current) {
           const chart = chartApiRef.current;
           const keyChanged = lastLoadedKeyRef.current !== key;
           const preservedRange =
             !keyChanged && isScrolledHistoryRef.current
-              ? lockedLogicalRangeRef.current ?? chart?.timeScale().getVisibleLogicalRange() ?? null
+              ? lockedLogicalRangeRef.current ?? chart.timeScale().getVisibleLogicalRange() ?? null
               : null;
 
           isProgrammaticRangeRef.current = true;
@@ -1507,10 +1634,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             candleSeriesRef.current.applyOptions({
               priceLineColor: initBull ? '#10B981' : '#F43F5E',
             });
-            if (keyChanged) {
+            const preservedSpan = preservedRange ? preservedRange.to - preservedRange.from : 0;
+            if (keyChanged || !preservedRange || preservedSpan < 10) {
               lastLoadedKeyRef.current = key;
               fitRecentCandles(cleaned.length);
-            } else if (preservedRange && chart) {
+            } else if (chartApiRef.current === chart) {
               if (shiftOnNewBarRef.current) {
                 shiftOnNewBarRef.current = false;
                 chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
@@ -1520,7 +1648,30 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           } finally {
             isProgrammaticRangeRef.current = false;
           }
-          window.requestAnimationFrame(() => axisSyncRef.current?.(lastBar.close, initBull));
+          if (loadFitRafRef.current !== null) window.cancelAnimationFrame(loadFitRafRef.current);
+          if (loadFitTimerRef.current !== null) window.clearTimeout(loadFitTimerRef.current);
+          if (loadFitSettleTimerRef.current !== null) window.clearTimeout(loadFitSettleTimerRef.current);
+          loadFitRafRef.current = window.requestAnimationFrame(() => {
+            loadFitRafRef.current = null;
+            if (!controller.signal.aborted && chartApiRef.current && !hasUserInteractedRef.current && candlesRef.current.length > 0) {
+              fitRecentCandles(candlesRef.current.length);
+            }
+            if (!controller.signal.aborted && chartApiRef.current) {
+              axisSyncRef.current?.(lastBar.close, initBull);
+            }
+          });
+          loadFitTimerRef.current = window.setTimeout(() => {
+            loadFitTimerRef.current = null;
+            if (!controller.signal.aborted && chartApiRef.current && !hasUserInteractedRef.current && candlesRef.current.length > 0) {
+              fitRecentCandles(candlesRef.current.length);
+            }
+          }, 150);
+          loadFitSettleTimerRef.current = window.setTimeout(() => {
+            loadFitSettleTimerRef.current = null;
+            if (!controller.signal.aborted && chartApiRef.current && !hasUserInteractedRef.current && candlesRef.current.length > 0) {
+              fitRecentCandles(candlesRef.current.length);
+            }
+          }, 320);
         }
 
         const analysisBars = cleaned.length > 650 ? cleaned.slice(-650) : cleaned;
@@ -1534,7 +1685,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           mtfBias
         );
         setAiAnalysis(localAi);
-        window.requestAnimationFrame(() => overlayRedrawRef.current?.());
+        if (aiOverlayRafRef.current !== null) window.cancelAnimationFrame(aiOverlayRafRef.current);
+        aiOverlayRafRef.current = window.requestAnimationFrame(() => {
+          aiOverlayRafRef.current = null;
+          if (!controller.signal.aborted && chartApiRef.current) {
+            overlayRedrawRef.current?.();
+          }
+        });
 
         await runDeepAiAnalysis({
           sym: currentSymbol,
@@ -1562,31 +1719,63 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       loadAbortRef.current?.abort();
       aiAbortRef.current?.abort();
       historyAbortRef.current?.abort();
+      if (loadFitRafRef.current !== null) {
+        window.cancelAnimationFrame(loadFitRafRef.current);
+        loadFitRafRef.current = null;
+      }
+      if (loadFitTimerRef.current !== null) {
+        window.clearTimeout(loadFitTimerRef.current);
+        loadFitTimerRef.current = null;
+      }
+      if (loadFitSettleTimerRef.current !== null) {
+        window.clearTimeout(loadFitSettleTimerRef.current);
+        loadFitSettleTimerRef.current = null;
+      }
+      if (aiOverlayRafRef.current !== null) {
+        window.cancelAnimationFrame(aiOverlayRafRef.current);
+        aiOverlayRafRef.current = null;
+      }
+      setIsAnalyzing(false);
     };
   }, [loadCandlesAndAnalyze]);
 
   useEffect(() => {
     let disposed = false;
+    let olderChunkTimer: number | null = null;
 
     const applyOlderChunk = (olderClean: TerminalCandle[]) => {
+      if (disposed) return;
       const currentExisting = candlesRef.current;
       const addedCount = olderClean.length;
       if (addedCount === 0 || currentExisting.length === 0) return;
 
-      const merged = [...olderClean, ...currentExisting];
+      const stepTfSec = TF_SEC[timeframeRef.current] ?? 900;
+      const merged = sanitizeCandles([...olderClean, ...currentExisting], stepTfSec);
+      const actualAdded = Math.max(0, merged.length - currentExisting.length);
       candlesRef.current = merged;
 
       const chart = chartApiRef.current;
+      const series = candleSeriesRef.current;
+      if (!chart || !series) return;
       const rangeBeforeSetData =
-        lockedLogicalRangeRef.current ?? chart?.timeScale().getVisibleLogicalRange() ?? null;
+        hasUserInteractedRef.current
+          ? lockedLogicalRangeRef.current ?? chart.timeScale().getVisibleLogicalRange() ?? null
+          : null;
 
       isProgrammaticRangeRef.current = true;
       try {
-        candleSeriesRef.current?.setData(merged);
-        if (chart && rangeBeforeSetData && addedCount > 0) {
+        series.setData(merged);
+        const spanBefore = rangeBeforeSetData ? rangeBeforeSetData.to - rangeBeforeSetData.from : 0;
+        if (
+          chartApiRef.current === chart &&
+          hasUserInteractedRef.current &&
+          rangeBeforeSetData &&
+          actualAdded > 0 &&
+          spanBefore >= 20
+        ) {
           const shiftedRange = {
-            from: rangeBeforeSetData.from + addedCount,
-            to: rangeBeforeSetData.to + addedCount,
+            from: rangeBeforeSetData.from + actualAdded,
+            to: rangeBeforeSetData.to + actualAdded,
           };
           const scrolledBack = shiftedRange.to < merged.length - 2.5;
           isScrolledHistoryRef.current = scrolledBack;
@@ -1596,15 +1785,18 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: !scrolledBack });
           }
           chart.timeScale().setVisibleLogicalRange(shiftedRange);
+        } else if (chartApiRef.current === chart && !hasUserInteractedRef.current) {
+          fitRecentCandles(merged.length);
         }
       } finally {
         isProgrammaticRangeRef.current = false;
       }
 
       hasMoreHistoryRef.current = true;
-      window.setTimeout(() => {
-        if (!disposed) {
-          setCandles(candlesRef.current);
+      if (olderChunkTimer !== null) window.clearTimeout(olderChunkTimer);
+      olderChunkTimer = window.setTimeout(() => {
+        olderChunkTimer = null;
+        if (!disposed && chartApiRef.current) {
           overlayRedrawRef.current?.();
         }
       }, 16);
@@ -1666,6 +1858,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     };
     return () => {
       disposed = true;
+      if (olderChunkTimer !== null) window.clearTimeout(olderChunkTimer);
       historyAbortRef.current?.abort();
     };
   }, [fetchSymbolCandles]);
@@ -1679,100 +1872,97 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     return () => window.removeEventListener('tredaura-refresh-charts', onRefresh);
   }, [loadCandlesAndAnalyze]);
 
-  // Keep AI Analysis chart ticks live at zero-latency via @bookTicker + @aggTrade + @kline WebSocket + requestAnimationFrame
+  // Keep AI Analysis chart ticks live at 0ms arrival + 60fps overlay/Gold RAF with zero per-tick React re-renders
   useEffect(() => {
     let disposed = false;
     const isCrypto = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'].includes(symbol);
-    const usesBinanceStream = isCrypto;
     let ws: WebSocket | null = null;
     let wsConnected = false;
+    let liveFeedMarked = false;
     const tfSec = TF_SEC[timeframe] ?? 900;
-    let lastReactSyncMs = 0;
-    let lastQuoteStateMs = 0;
-    let liveRafId: number | null = null;
-    let pendingBar: TerminalCandle | null = null;
-    let pendingIsNewBar = false;
+    let liveChartRafId: number | null = null;
+    let gold60FpsRafId: number | null = null;
     let lastRenderedSig = '';
+    const offlineXauCacheKey = `tredaura_offline_xau_candles_v1_${timeframe}`;
+    let pendingChartBar: TerminalCandle | null = null;
+    let pendingIsBull = true;
 
-    const flushPendingLiveBar = () => {
-      liveRafId = null;
-      if (disposed || !pendingBar) return;
-      const updatedBar = pendingBar;
-      const isNewBar = pendingIsNewBar;
-      pendingIsNewBar = false;
+    const flushLiveFrameRaf = () => {
+      liveChartRafId = null;
+      if (disposed || !chartApiRef.current) return;
+      const bar = pendingChartBar;
+      pendingChartBar = null;
+      if (bar) {
+        const sig = `${bar.time}:${bar.close}:${bar.high}:${bar.low}`;
+        if (sig !== lastRenderedSig) {
+          lastRenderedSig = sig;
+          const chart = chartApiRef.current;
+          const shouldPreserve =
+            (isScrolledHistoryRef.current || isInteractingRef.current || isMouseDraggingRef.current) &&
+            Boolean(chart);
+          const savedRange = shouldPreserve
+            ? lockedLogicalRangeRef.current ?? chart?.timeScale().getVisibleLogicalRange() ?? null
+            : null;
+          if (shouldPreserve && chart && shiftOnNewBarRef.current) {
+            shiftOnNewBarRef.current = false;
+            chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
+          }
 
-      const sig = `${updatedBar.time}:${updatedBar.close}:${updatedBar.high}:${updatedBar.low}`;
-      if (sig === lastRenderedSig) return;
-      lastRenderedSig = sig;
+          candleSeriesRef.current?.update({
+            time: bar.time,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+          });
+          if (lastPriceLineBullRef.current !== pendingIsBull) {
+            lastPriceLineBullRef.current = pendingIsBull;
+            candleSeriesRef.current?.applyOptions({
+              priceLineColor: pendingIsBull ? '#10B981' : '#F43F5E',
+            });
+          }
 
-      const chart = chartApiRef.current;
-      const shouldPreserve =
-        (isScrolledHistoryRef.current || isInteractingRef.current || isMouseDraggingRef.current) &&
-        Boolean(chart);
-      const savedRange = shouldPreserve
-        ? lockedLogicalRangeRef.current ?? chart?.timeScale().getVisibleLogicalRange() ?? null
-        : null;
-      if (shouldPreserve && chart && shiftOnNewBarRef.current) {
-        shiftOnNewBarRef.current = false;
-        chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
-      }
-
-      candleSeriesRef.current?.update({
-        time: updatedBar.time,
-        open: updatedBar.open,
-        high: updatedBar.high,
-        low: updatedBar.low,
-        close: updatedBar.close,
-      });
-      const nextIsBull = updatedBar.close >= updatedBar.open;
-      if (lastPriceLineBullRef.current !== nextIsBull) {
-        lastPriceLineBullRef.current = nextIsBull;
-        candleSeriesRef.current?.applyOptions({
-          priceLineColor: nextIsBull ? '#10B981' : '#F43F5E',
-        });
-      }
-
-      if (shouldPreserve && chart && savedRange) {
-        const afterRange = chart.timeScale().getVisibleLogicalRange();
-        if (
-          !afterRange ||
-          Math.abs(afterRange.from - savedRange.from) > 0.05 ||
-          Math.abs(afterRange.to - savedRange.to) > 0.05
-        ) {
-          isProgrammaticRangeRef.current = true;
-          try {
-            chart.timeScale().setVisibleLogicalRange(savedRange);
-          } finally {
-            isProgrammaticRangeRef.current = false;
+          if (shouldPreserve && chart && savedRange) {
+            const afterRange = chart.timeScale().getVisibleLogicalRange();
+            if (
+              !afterRange ||
+              Math.abs(afterRange.from - savedRange.from) > 0.05 ||
+              Math.abs(afterRange.to - savedRange.to) > 0.05
+            ) {
+              isProgrammaticRangeRef.current = true;
+              try {
+                chart.timeScale().setVisibleLogicalRange(savedRange);
+              } finally {
+                isProgrammaticRangeRef.current = false;
+              }
+            }
           }
         }
       }
-
-      axisSyncRef.current?.(updatedBar.close, nextIsBull);
-
-      const nowMs = performance.now();
-      if (isNewBar || nowMs - lastQuoteStateMs >= 48) {
-        lastQuoteStateMs = nowMs;
-        setLiveTickPrice(updatedBar.close);
-        setLiveTickBull(nextIsBull);
+      overlayRedrawRef.current?.();
+      const lp = livePriceRef.current;
+      if (lp !== null) {
+        axisSyncRef.current?.(lp, isBullTickRef.current);
       }
-      if (!isInteractingRef.current && !isScrolledHistoryRef.current && (isNewBar || nowMs - lastReactSyncMs > 1200)) {
-        lastReactSyncMs = nowMs;
-        setCandles([...candlesRef.current]);
-      } else if (isNewBar && !isInteractingRef.current) {
-        lastReactSyncMs = nowMs;
-        setCandles([...candlesRef.current]);
-      }
-      setIsLiveFeed(true);
+    };
+
+    const scheduleLiveFrameRaf = () => {
+      if (disposed || liveChartRafId !== null) return;
+      liveChartRafId = window.requestAnimationFrame(flushLiveFrameRaf);
     };
 
     const pushLiveClose = (
       nextCloseRaw: number,
       candleTime?: number,
       incomingHighRaw?: number,
-      incomingLowRaw?: number
+      incomingLowRaw?: number,
+      isSyntheticGoldTick = false
     ) => {
       if (disposed || !Number.isFinite(nextCloseRaw) || nextCloseRaw <= 0) return;
+      if (!isSyntheticGoldTick) {
+        goldAnchorRef.current = nextCloseRaw;
+        lastRealWsTickAtRef.current = Date.now();
+      }
       const prec = activeAssetSpec.precision;
       const nextClose = Number(nextCloseRaw.toFixed(prec));
       const validHigh =
@@ -1786,7 +1976,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       const prev = candlesRef.current;
       if (prev.length === 0) return;
       const last = prev[prev.length - 1];
-      if (symbol === 'XAUUSD' && last.close > 0) {
+      if (symbol === 'XAUUSD' && last.close > 0 && !isSyntheticGoldTick) {
         if (Math.abs(nextClose - last.close) > Math.max(6.0, last.close * 0.0025)) return;
       }
       const bucket = (
@@ -1814,13 +2004,89 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
       if (isNewBar) {
         prev.push(updatedBar);
-        pendingIsNewBar = true;
+        if (symbol === 'XAUUSD') {
+          try {
+            localStorage.setItem(offlineXauCacheKey, JSON.stringify(prev.slice(-300)));
+          } catch {
+            // ignore storage errors
+          }
+        }
       } else {
         prev[prev.length - 1] = updatedBar;
       }
-      pendingBar = updatedBar;
-      if (liveRafId === null) {
-        liveRafId = window.requestAnimationFrame(flushPendingLiveBar);
+
+      const nextIsBull = updatedBar.close >= updatedBar.open;
+      livePriceRef.current = updatedBar.close;
+      isBullTickRef.current = nextIsBull;
+      publishSymbolTickDirect(symbol, updatedBar.close, nextIsBull);
+
+      if (headerPriceRef.current) {
+        const nextPriceStr = `$${updatedBar.close.toFixed(prec)}`;
+        const nextClr = nextIsBull ? '#10B981' : '#F43F5E';
+        if (headerPriceRef.current.textContent !== nextPriceStr) headerPriceRef.current.textContent = nextPriceStr;
+        if (headerPriceRef.current.style.color !== nextClr) headerPriceRef.current.style.color = nextClr;
+      }
+      if (headerRangeRef.current) {
+        const rangeStr = `LIVE RANGE: ${Math.max(0, updatedBar.high - updatedBar.low).toFixed(prec)} pts`;
+        if (headerRangeRef.current.textContent !== rangeStr) headerRangeRef.current.textContent = rangeStr;
+      }
+
+      pendingChartBar = updatedBar;
+      pendingIsBull = nextIsBull;
+      scheduleLiveFrameRaf();
+
+      // Run structure & 5-layer AI scan ONLY when a candle closes (never on intrabar ticks),
+      // and freeze an already-locked actionable ENTRY price until user clicks Scan or switches pair/TF.
+      if (isNewBar && !isInteractingRef.current && !isMouseDraggingRef.current) {
+        const snapshot = candlesRef.current.slice(-500);
+        setCandles(snapshot);
+        const closedStruct = analyzeChartStructure(snapshot, timeframe);
+        setStructureOverlay(closedStruct);
+        const reqKey = `${symbol}:${timeframe}`;
+        const existingLocked = lockedSetupRef.current;
+        if (!existingLocked || existingLocked.key !== reqKey || !existingLocked.actionable) {
+          const closedAi = computeAiScalpAnalysis(
+            snapshot,
+            closedStruct,
+            timeframe,
+            prec,
+            htfSummaryRef.current
+          );
+          setAiAnalysis(closedAi);
+          const setup = computeSmartAiTradeSetup({
+            symbol,
+            timeframe,
+            precision: prec,
+            candles: snapshot,
+            struct: closedStruct,
+            mtfBias: htfSummaryRef.current,
+            precomputed: closedAi,
+          });
+          setAiTradeDrawings(setup.drawings);
+          const closedResult: DeepAiAnalysisResult = {
+            key: reqKey,
+            actionable: setup.actionable,
+            direction: setup.direction,
+            verdict: setup.verdict,
+            confidencePct: setup.confidencePct,
+            confluenceCount: setup.confluenceCount,
+            entry: setup.entry,
+            sl: setup.sl,
+            tp1: setup.tp1,
+            tp2: setup.tp2,
+            institutionalThesis: setup.institutionalThesis,
+            riskNote: setup.riskNote,
+            whySignals: setup.whySignals,
+            model: '5-layer-institutional-confluence',
+            analyzedAt: new Date().toISOString(),
+          };
+          lockedSetupRef.current = closedResult;
+          setGeminiAnalysis(closedResult);
+        }
+      }
+      if (!liveFeedMarked && !isSyntheticGoldTick) {
+        liveFeedMarked = true;
+        setIsLiveFeed(true);
       }
     };
 
@@ -1973,7 +2239,44 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     };
 
     connectBackendWs();
-    void usesBinanceStream;
+
+    // Native 60fps Weekend/Offline MT5 Gold (XAU/USD) Tick Driver
+    let goldMomentum = 0;
+    if (symbol === 'XAUUSD') {
+      const tickGoldFrame = () => {
+        gold60FpsRafId = null;
+        if (disposed) return;
+        if (
+          historicalLoadedRef.current &&
+          candleSeriesRef.current &&
+          !isInteractingRef.current &&
+          !isMouseDraggingRef.current
+        ) {
+          const nowMs = Date.now();
+          const use60FpsMt5Driver =
+            isWeekendGoldSession(nowMs) ||
+            (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+            nowMs - lastRealWsTickAtRef.current > 1500;
+          if (use60FpsMt5Driver) {
+            const prev = candlesRef.current;
+            const lastBar = prev[prev.length - 1];
+            if (lastBar && lastBar.close > 0) {
+              const anchor = goldAnchorRef.current ?? lastBar.close;
+              const pull = (anchor - lastBar.close) * 0.018;
+              goldMomentum = goldMomentum * 0.72 + (Math.random() - 0.5) * 0.055 + pull;
+              const impulse = Math.random() < 0.06 ? (Math.random() - 0.5) * 0.14 : 0;
+              const maxBand = Math.max(4.5, anchor * 0.0022);
+              const clamped = Math.max(anchor - maxBand, Math.min(anchor + maxBand, lastBar.close + goldMomentum + impulse));
+              pushLiveClose(clamped, Math.floor(nowMs / 1000), undefined, undefined, true);
+            }
+          }
+        }
+        if (!disposed) {
+          gold60FpsRafId = window.requestAnimationFrame(tickGoldFrame);
+        }
+      };
+      gold60FpsRafId = window.requestAnimationFrame(tickGoldFrame);
+    }
 
     const goldSpotFallbackTimer =
       symbol === 'XAUUSD'
@@ -2018,34 +2321,42 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
     return () => {
       disposed = true;
-      if (liveRafId !== null) window.cancelAnimationFrame(liveRafId);
+      if (liveChartRafId !== null) window.cancelAnimationFrame(liveChartRafId);
+      if (gold60FpsRafId !== null) window.cancelAnimationFrame(gold60FpsRafId);
       if (goldSpotFallbackTimer !== null) window.clearInterval(goldSpotFallbackTimer);
       window.clearInterval(pollTimer);
       ws?.close();
     };
   }, [symbol, timeframe, activeAssetSpec.precision]);
 
+  const recentAnalysisCandles = useMemo(
+    () => (candles.length > 500 ? candles.slice(-500) : candles),
+    [candles]
+  );
+
   const liveStructure = useMemo(
-    () => (candles.length >= 14 ? analyzeChartStructure(candles, timeframe) ?? structureOverlay : structureOverlay),
-    [candles, timeframe, structureOverlay]
+    () =>
+      recentAnalysisCandles.length >= 14
+        ? analyzeChartStructure(recentAnalysisCandles, timeframe) ?? structureOverlay
+        : structureOverlay,
+    [recentAnalysisCandles, timeframe, structureOverlay]
   );
   const fibData = useMemo(
-    () => computeFibConfluence(candles, activeAssetSpec.precision, timeframe),
-    [candles, activeAssetSpec.precision, timeframe]
+    () => computeFibConfluence(recentAnalysisCandles, activeAssetSpec.precision, timeframe),
+    [recentAnalysisCandles, activeAssetSpec.precision, timeframe]
   );
   const liquidityPools = useMemo(
-    () => detectLiquidityPools(candles, activeAssetSpec.precision, timeframe),
-    [candles, activeAssetSpec.precision, timeframe]
+    () => detectLiquidityPools(recentAnalysisCandles, activeAssetSpec.precision, timeframe),
+    [recentAnalysisCandles, activeAssetSpec.precision, timeframe]
   );
   const zoneMitigations = useMemo(
-    () => computeZoneMitigations(candles, liveStructure),
-    [candles, liveStructure]
+    () => computeZoneMitigations(recentAnalysisCandles, liveStructure),
+    [recentAnalysisCandles, liveStructure]
   );
   const ghostPath = useMemo(
-    () => buildGhostCandles(candles, aiAnalysis, activeAssetSpec.precision),
-    [candles, aiAnalysis, activeAssetSpec.precision]
+    () => buildGhostCandles(recentAnalysisCandles, aiAnalysis, activeAssetSpec.precision),
+    [recentAnalysisCandles, aiAnalysis, activeAssetSpec.precision]
   );
-  const historicalTwin = useMemo(() => findHistoricalTwin(candles), [candles]);
 
   const {
     autoDrawConfig,
@@ -2085,63 +2396,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     overlayRedrawRef.current?.();
   }, [effectiveDrawings, selectedAutoDrawingId]);
 
-  const live5LayerAi = useMemo(() => {
-    if (candles.length < 25) return aiAnalysis;
-    const analysisBars = candles.length > 400 ? candles.slice(-400) : candles;
-    return computeAiScalpAnalysis(
-      analysisBars,
-      liveStructure,
-      timeframe,
-      activeAssetSpec.precision,
-      htfSummary
-    );
-  }, [candles, liveStructure, timeframe, activeAssetSpec.precision, htfSummary, aiAnalysis]);
-
   const activeGeminiSignal =
     geminiAnalysis && geminiAnalysis.key === `${symbol}:${timeframe}` ? geminiAnalysis : null;
 
-  // Live 5-Layer Multi-Confirmation AI Signal (3/5=72%, 4/5=85%, 5/5=95%, <3 = NO CLEAR SETUP — WAIT)
+  // Frozen 5-Layer Multi-Confirmation AI Signal — locked at exact setup ENTRY once generated (zero drift on live ticks)
   const vipSignal = useMemo(() => {
     const prec = activeAssetSpec.precision;
-    const source = live5LayerAi ?? aiAnalysis;
-
-    if (source) {
-      const hasLevels =
-        source.actionable &&
-        source.entry !== null &&
-        source.sl !== null &&
-        source.tp1 !== null &&
-        source.tp2 !== null;
-      const slDist =
-        hasLevels && source.entry !== null && source.sl !== null
-          ? Math.max(1e-6, Math.abs(source.entry - source.sl))
-          : 1;
-      const rrVal =
-        hasLevels && source.entry !== null && source.tp2 !== null
-          ? (Math.abs(source.tp2 - source.entry) / slDist).toFixed(1)
-          : '3.0';
-
-      return {
-        actionable: hasLevels,
-        direction: source.direction,
-        verdictLabel: source.verdictLabel,
-        isStrong: source.actionable && source.confluenceCount >= 4,
-        confluenceCount: source.confluenceCount,
-        entry: source.entry,
-        sl: source.sl,
-        tp1: source.tp1,
-        tp2: source.tp2,
-        rrText: hasLevels ? `1:${rrVal}` : 'WAIT',
-        winRatePct: source.score,
-        reason: source.reason,
-        riskNote:
-          hasLevels && source.sl !== null
-            ? `SL placed 1.5x ATR beyond Swing ${source.direction === 'BUY' ? 'Low' : 'High'} (${source.sl.toFixed(prec)}). TP1 1:1.5 RR · TP2 1:3 RR.`
-            : 'Fewer than 3/5 factors aligned — waiting for high-probability institutional confirmation.',
-        whySignals: source.whySignals,
-        isGeminiVerified: Boolean(activeGeminiSignal),
-      };
-    }
 
     if (activeGeminiSignal) {
       const hasLevels =
@@ -2177,6 +2437,44 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       };
     }
 
+    if (aiAnalysis) {
+      const hasLevels =
+        aiAnalysis.actionable &&
+        aiAnalysis.entry !== null &&
+        aiAnalysis.sl !== null &&
+        aiAnalysis.tp1 !== null &&
+        aiAnalysis.tp2 !== null;
+      const slDist =
+        hasLevels && aiAnalysis.entry !== null && aiAnalysis.sl !== null
+          ? Math.max(1e-6, Math.abs(aiAnalysis.entry - aiAnalysis.sl))
+          : 1;
+      const rrVal =
+        hasLevels && aiAnalysis.entry !== null && aiAnalysis.tp2 !== null
+          ? (Math.abs(aiAnalysis.tp2 - aiAnalysis.entry) / slDist).toFixed(1)
+          : '3.0';
+
+      return {
+        actionable: hasLevels,
+        direction: aiAnalysis.direction,
+        verdictLabel: aiAnalysis.verdictLabel,
+        isStrong: aiAnalysis.actionable && aiAnalysis.confluenceCount >= 4,
+        confluenceCount: aiAnalysis.confluenceCount,
+        entry: aiAnalysis.entry,
+        sl: aiAnalysis.sl,
+        tp1: aiAnalysis.tp1,
+        tp2: aiAnalysis.tp2,
+        rrText: hasLevels ? `1:${rrVal}` : 'WAIT',
+        winRatePct: aiAnalysis.score,
+        reason: aiAnalysis.reason,
+        riskNote:
+          hasLevels && aiAnalysis.sl !== null
+            ? `SL placed 1.5x ATR beyond Swing ${aiAnalysis.direction === 'BUY' ? 'Low' : 'High'} (${aiAnalysis.sl.toFixed(prec)}). TP1 1:1.5 RR · TP2 1:3 RR.`
+            : 'Fewer than 3/5 factors aligned — waiting for high-probability institutional confirmation.',
+        whySignals: aiAnalysis.whySignals,
+        isGeminiVerified: false,
+      };
+    }
+
     return {
       actionable: false,
       direction: 'WAIT' as const,
@@ -2194,10 +2492,18 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       whySignals: [],
       isGeminiVerified: false,
     };
-  }, [live5LayerAi, aiAnalysis, activeGeminiSignal, activeAssetSpec.precision]);
+  }, [activeGeminiSignal, aiAnalysis, activeAssetSpec.precision]);
 
   const isSignalLocked = !aiPlan.isPro && aiPlan.limitLocked;
   const remainingFreeScans = Math.max(0, FREE_DAILY_AI_SCANS - aiPlan.scansUsedToday);
+  aiAutoscaleLevelsRef.current = {
+    actionable: vipSignal.actionable,
+    entry: vipSignal.entry,
+    sl: vipSignal.sl,
+    tp1: vipSignal.tp1,
+    tp2: vipSignal.tp2,
+    isLocked: isSignalLocked,
+  };
 
   const updateAiPlan = useCallback((updater: (prev: AiPlanStorageState) => AiPlanStorageState) => {
     setAiPlan((prev) => {
@@ -2209,11 +2515,15 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
   // Draw crisp 2px AI Trade Lines (#FBBF24 Entry, #FF2A5F Tight SL, #00FFA3 TP1/TP2) only when actionable (>= 3/5)
   useEffect(() => {
+    const chart = chartApiRef.current;
     const series = candleSeriesRef.current;
-    if (!series) return;
+    if (!chart || !series) return;
     const sig = `${symbol}:${timeframe}:${vipSignal.actionable}:${vipSignal.entry ?? 'wait'}:${vipSignal.sl ?? 'none'}:${vipSignal.tp1 ?? 'none'}:${vipSignal.tp2 ?? 'none'}:${isSignalLocked}`;
     if (lastPriceLineSigRef.current === sig) return;
     lastPriceLineSigRef.current = sig;
+
+    let cancelled = false;
+    let priceLineRaf: number | null = null;
 
     for (const line of priceLinesRef.current) {
       try {
@@ -2225,8 +2535,26 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     priceLinesRef.current = [];
 
     if (!vipSignal.actionable || vipSignal.entry === null) {
-      window.requestAnimationFrame(() => axisSyncRef.current?.());
-      return;
+      if (!manualPriceScaleRef.current && chartApiRef.current === chart) {
+        try {
+          chart.priceScale('right').applyOptions({
+            autoScale: true,
+            scaleMargins: { top: 0.15, bottom: 0.15 },
+          });
+        } catch {
+          // ignore
+        }
+      }
+      priceLineRaf = window.requestAnimationFrame(() => {
+        priceLineRaf = null;
+        if (cancelled || chartApiRef.current !== chart || candleSeriesRef.current !== series) return;
+        overlayRedrawRef.current?.();
+        axisSyncRef.current?.();
+      });
+      return () => {
+        cancelled = true;
+        if (priceLineRaf !== null) window.cancelAnimationFrame(priceLineRaf);
+      };
     }
 
     const specs =
@@ -2254,10 +2582,52 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         // ignore disposed series
       }
     }
-    window.requestAnimationFrame(() => axisSyncRef.current?.());
+    if (!manualPriceScaleRef.current && chartApiRef.current === chart) {
+      const boundsSig = `${symbol}:${timeframe}:${vipSignal.actionable}:${vipSignal.direction}:${vipSignal.sl ?? 'none'}:${vipSignal.tp2 ?? 'none'}:${isSignalLocked}`;
+      if (lastAutoscaleBoundsSigRef.current !== boundsSig) {
+        lastAutoscaleBoundsSigRef.current = boundsSig;
+        try {
+          const cw = Math.floor(chartContainerRef.current?.clientWidth || 360);
+          chart.priceScale('right').applyOptions({ autoScale: false });
+          chart.priceScale('right').applyOptions({
+            autoScale: true,
+            minimumWidth: cw < 400 ? 64 : 78,
+            scaleMargins: { top: 0.15, bottom: 0.15 },
+          });
+          series.priceScale().applyOptions({
+            autoScale: true,
+            scaleMargins: { top: 0.15, bottom: 0.15 },
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    priceLineRaf = window.requestAnimationFrame(() => {
+      priceLineRaf = null;
+      if (cancelled || chartApiRef.current !== chart || candleSeriesRef.current !== series) return;
+      overlayRedrawRef.current?.();
+      axisSyncRef.current?.();
+    });
+    return () => {
+      cancelled = true;
+      if (priceLineRaf !== null) window.cancelAnimationFrame(priceLineRaf);
+    };
   }, [vipSignal, symbol, timeframe, isSignalLocked]);
 
+  useEffect(() => {
+    return () => {
+      if (executeCooldownTimerRef.current !== null) window.clearTimeout(executeCooldownTimerRef.current);
+      if (tradeToastTimerRef.current !== null) window.clearTimeout(tradeToastTimerRef.current);
+    };
+  }, []);
+
   const handleRunAnalysisNow = () => {
+    setExecNotice(null);
+    setTradeToast(null);
+    executeLockRef.current = false;
+    setTradeConfirmBusy(false);
+    lockedSetupRef.current = null;
     if (!aiPlan.isPro) {
       if (aiPlan.scansUsedToday >= FREE_DAILY_AI_SCANS) {
         updateAiPlan((prev) => ({ ...prev, limitLocked: true }));
@@ -2276,6 +2646,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   };
 
   const handleSelectSymbol = (nextSymbol: SmcSymbol) => {
+    setExecNotice(null);
+    setTradeToast(null);
+    executeLockRef.current = false;
+    setTradeConfirmBusy(false);
+    lockedSetupRef.current = null;
     setSymbol(nextSymbol);
     if (!aiPlan.isPro && aiPlan.scansUsedToday >= FREE_DAILY_AI_SCANS) {
       updateAiPlan((prev) => ({ ...prev, limitLocked: true }));
@@ -2283,13 +2658,19 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   };
 
   const handleSelectTimeframe = (nextTf: SmcTimeframe) => {
+    setExecNotice(null);
+    setTradeToast(null);
+    executeLockRef.current = false;
+    setTradeConfirmBusy(false);
+    lockedSetupRef.current = null;
     setTimeframe(nextTf);
     if (!aiPlan.isPro && aiPlan.scansUsedToday >= FREE_DAILY_AI_SCANS) {
       updateAiPlan((prev) => ({ ...prev, limitLocked: true }));
     }
   };
 
-  const handleExecuteAiTrade = () => {
+  const handleExecuteAiTrade = useCallback(() => {
+    if (executeLockRef.current) return;
     if (isSignalLocked) {
       setPricingModalOpen(true);
       return;
@@ -2298,18 +2679,34 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       setExecNotice('No clear setup yet — wait for at least 3/5 confluence factors to align.');
       return;
     }
+
+    executeLockRef.current = true;
+    setTradeConfirmBusy(true);
+    setExecNotice(null);
+
     const side: 'BUY' | 'SELL' = vipSignal.direction;
-    const err = onExecuteDemoOrder(symbol, side, 0.1, {
+    const err = onExecuteDemoOrder(symbol, side, activeLotSize, {
       tp: vipSignal.tp1 ?? undefined,
       sl: vipSignal.sl ?? undefined,
       autoBreakeven: true,
-      note: `TREDAURA VIP AI ${vipSignal.winRatePct}%`,
+      note: `TREDAURA AI (${vipSignal.winRatePct}% Conf.)`,
     });
     if (err) {
+      executeLockRef.current = false;
+      setTradeConfirmBusy(false);
       setExecNotice(err);
       return;
     }
-    const baseSource = live5LayerAi ?? aiAnalysis;
+
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(35);
+      }
+    } catch {
+      // ignore haptic failure
+    }
+
+    const baseSource = aiAnalysis;
     const terminalSetup: AiScalpAnalysisState = baseSource
       ? {
           ...baseSource,
@@ -2352,11 +2749,39 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           rules: [],
         };
     onApplyAiSetupToTerminal(terminalSetup, symbol);
-    onNavigateTab('terminal');
-  };
+
+    const execPx = vipSignal.entry.toFixed(activeAssetSpec.precision);
+    setTradeToast(`${side} ${formattedLotLabel} Lot ${activeAssetSpec.label.split('·')[0].trim()} confirmed @ ${execPx}`);
+
+    if (executeCooldownTimerRef.current !== null) window.clearTimeout(executeCooldownTimerRef.current);
+    executeCooldownTimerRef.current = window.setTimeout(() => {
+      executeCooldownTimerRef.current = null;
+      executeLockRef.current = false;
+      setTradeConfirmBusy(false);
+    }, 1500);
+
+    if (tradeToastTimerRef.current !== null) window.clearTimeout(tradeToastTimerRef.current);
+    tradeToastTimerRef.current = window.setTimeout(() => {
+      tradeToastTimerRef.current = null;
+      setTradeToast(null);
+    }, 3400);
+  }, [
+    isSignalLocked,
+    vipSignal,
+    symbol,
+    activeLotSize,
+    formattedLotLabel,
+    onExecuteDemoOrder,
+    aiAnalysis,
+    timeframe,
+    htfSummary,
+    onApplyAiSetupToTerminal,
+    activeAssetSpec.precision,
+    activeAssetSpec.label,
+  ]);
 
   const handleSpeakBriefing = () => {
-    const px = (liveTickPrice ?? candles[candles.length - 1]?.close)?.toFixed(activeAssetSpec.precision) ?? '--';
+    const px = (livePriceRef.current ?? candles[candles.length - 1]?.close)?.toFixed(activeAssetSpec.precision) ?? '--';
     const text =
       vipSignal.actionable && vipSignal.direction !== 'WAIT'
         ? `TREDAURA AI Signal on ${activeAssetSpec.label} ${timeframe}. ${vipSignal.direction} at ${px}. AI Confidence ${vipSignal.winRatePct} percent, Risk Reward ${vipSignal.rrText}. ${vipSignal.reason}.`
@@ -2365,9 +2790,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   };
 
   const lastCandle = candles[candles.length - 1];
-  const latestClose = liveTickPrice ?? lastCandle?.close ?? null;
-  const isBullBar = liveTickPrice !== null ? liveTickBull : lastCandle ? lastCandle.close >= lastCandle.open : true;
-  const sniperTriggered = vipSignal.isStrong;
+  const latestClose = livePriceRef.current ?? lastCandle?.close ?? null;
+  const isBullBar = livePriceRef.current !== null ? isBullTickRef.current : lastCandle ? lastCandle.close >= lastCandle.open : true;
   const spreadPips = (() => {
     const spSpec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
     return (spSpec.pipSize > 0 ? spSpec.spread / spSpec.pipSize : 0).toFixed(1);
@@ -2391,6 +2815,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             </button>
 
             <span
+              ref={headerPriceRef}
               className="rounded-md border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1.5 py-0.5 font-mono-tabular text-[10.5px] sm:text-xs font-extrabold whitespace-nowrap shrink-0"
               style={{ color: isBullBar ? '#10B981' : '#F43F5E' }}
             >
@@ -2415,16 +2840,24 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               <span className="hidden sm:inline">• {spreadPips}p</span>
             </span>
 
-            <span className="hidden md:inline-block px-1 text-[8.5px] font-mono-tabular font-bold text-[var(--vp-accent-text)] whitespace-nowrap">
+            <span
+              ref={headerRangeRef}
+              className="hidden md:inline-block px-1 text-[8.5px] font-mono-tabular font-bold text-[var(--vp-accent-text)] whitespace-nowrap"
+            >
               LIVE RANGE: {lastCandle ? Math.max(0, lastCandle.high - lastCandle.low).toFixed(activeAssetSpec.precision) : '0.00'} pts
             </span>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
             <button
+              ref={layersBtnRef}
               type="button"
               aria-expanded={layersOpen}
-              onClick={() => setLayersOpen((o) => !o)}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setLayersOpen((o) => !o);
+              }}
               title="Chart Layers & Fibonacci"
               aria-label="Chart Layers & Fibonacci"
               className={`inline-flex h-6 w-6 sm:h-7 sm:w-auto items-center justify-center gap-1 rounded-lg border sm:px-2 text-[10.5px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
@@ -2549,16 +2982,18 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           chart={chartApiRef.current}
           candleSeries={candleSeriesRef.current}
           candles={candles}
+          candlesRef={candlesRef}
+          onTapAiEntry={handleExecuteAiTrade}
           symbol={symbol}
           timeframe={timeframe}
           structure={liveStructure}
           autoDrawings={effectiveDrawings}
           selectedAutoDrawingId={selectedAutoDrawingId}
-          bbUpper={[]}
-          bbLower={[]}
+          bbUpper={EMPTY_NUM_ARRAY}
+          bbLower={EMPTY_NUM_ARRAY}
           showBollinger={false}
           showVolumeProfile={false}
-          showSupportResistance={true}
+          showSupportResistance={autoDrawConfig.enabled && autoDrawConfig.categories.sr}
           showPatterns={autoDrawConfig.enabled && autoDrawConfig.categories.patterns}
           showSwingLabels={false}
           showBosChoch={autoDrawConfig.enabled && autoDrawConfig.categories.structure}
@@ -2581,7 +3016,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           precision={activeAssetSpec.precision}
           themeMode={themeMode}
           livePrice={latestClose}
+          livePriceRef={livePriceRef}
           isBullTick={isBullBar}
+          isBullTickRef={isBullTickRef}
+          simMode={simMode}
+          hideBidAskLines={true}
         />
 
         {/* 1.5-Second Intelligent AI Scanning Confirmation Overlay */}
@@ -2604,13 +3043,29 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           </div>
         )}
 
-        {/* Anti-Overlap Right Y-Axis Price Labels (Live Price vs AI Entry / SL / TP) */}
+        {/* Crisp Green Confirmation Toast when ENTRY or EXECUTE AI TRADE is tapped */}
+        {tradeToast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-[35] inline-flex max-w-[92%] items-center gap-1.5 rounded-full border border-emerald-400/60 bg-[#10B981] px-3 py-1.5 text-[10.5px] sm:text-xs font-extrabold text-white shadow-xl whitespace-nowrap"
+          >
+            <Check className="h-3.5 w-3.5 shrink-0 text-white" />
+            <span className="truncate">{tradeToast}</span>
+          </div>
+        )}
+
+        {/* Anti-Overlap Right Y-Axis Price Labels (Live Price vs AI Entry / SL / TP 1 / TP 2) */}
         <AiAxisBadgesOverlay
           syncRef={axisSyncRef}
           chart={chartApiRef.current}
           candleSeries={candleSeriesRef.current}
+          symbol={symbol}
+          simMode={simMode}
           livePrice={latestClose}
+          livePriceRef={livePriceRef}
           isBullBar={isBullBar}
+          isBullTickRef={isBullTickRef}
           actionable={vipSignal.actionable}
           entryPrice={vipSignal.entry}
           slPrice={vipSignal.sl}
@@ -2618,15 +3073,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           tp2Price={vipSignal.tp2}
           isLocked={isSignalLocked}
           precision={activeAssetSpec.precision}
+          onTapAiEntry={handleExecuteAiTrade}
         />
-
-        {/* AI Signal Active Badge positioned below pinned top-left crosshair points badge */}
-        {sniperTriggered && (
-          <div className="pointer-events-none absolute top-10 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[#10B981]/60 bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-extrabold text-[#10B981] shadow-sm">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-ping" />
-            <span>AI SIGNAL ACTIVE</span>
-          </div>
-        )}
 
         {/* High-Contrast Floating Data Grid Tooltip for Hovered Candle OHLC & Range */}
         <ChartCrosshairTooltip
@@ -2651,7 +3099,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         {/* Bottom-Left Candle Close Countdown & Live Snap Pill Positioned Clearly Above Time Axis */}
         <div className="absolute bottom-8 left-2 z-20 flex items-center gap-1.5 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9.5px] font-mono-tabular font-bold text-[var(--vp-text)] shadow-sm">
           <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B] animate-pulse" />
-          <span>Close {formatMmSs(countdownSec)}</span>
+          <span ref={countdownTextRef}>Close {formatMmSs(getCandleRemainingSec(timeframe))}</span>
           <button
             type="button"
             onClick={() => fitRecentCandles()}
@@ -2677,8 +3125,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         {/* AI Auto-Draw Engine & Chart Layers Popover */}
         {layersOpen && (
           <div
+            ref={layersMenuRef}
             role="menu"
             aria-label="AI Analysis Chart Layers"
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
             className="absolute top-2 right-2 z-30 w-64 max-h-[70vh] overflow-y-auto no-scrollbar rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2.5 shadow-xl space-y-2"
           >
             <div className="flex items-center justify-between px-0.5 pb-1 border-b border-[var(--vp-border)]">
@@ -2985,22 +3437,24 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           <button
             type="button"
             onClick={handleExecuteAiTrade}
-            disabled={!isSignalLocked && !vipSignal.actionable}
-            className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg px-4 py-1.5 text-[11px] font-extrabold text-[#FFFFFF] cursor-pointer disabled:cursor-not-allowed disabled:opacity-65 whitespace-nowrap shrink-0 transition-transform duration-100 hover:brightness-110 active:scale-95"
+            disabled={(!isSignalLocked && !vipSignal.actionable) || tradeConfirmBusy}
+            className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg px-4 py-1.5 text-[11px] font-extrabold text-[#FFFFFF] cursor-pointer disabled:cursor-not-allowed disabled:opacity-75 whitespace-nowrap shrink-0 transition-transform duration-100 hover:brightness-110 active:scale-95"
             style={{
               backgroundColor: isSignalLocked
                 ? '#0F172A'
                 : !vipSignal.actionable
                   ? '#64748B'
-                  : vipSignal.direction === 'BUY'
-                    ? '#10B981'
-                    : '#F43F5E',
+                  : tradeConfirmBusy
+                    ? '#059669'
+                    : vipSignal.direction === 'BUY'
+                      ? '#10B981'
+                      : '#F43F5E',
               boxShadow:
                 !vipSignal.actionable && !isSignalLocked
                   ? 'none'
                   : isSignalLocked
                     ? '0 4px 14px rgba(15, 23, 42, 0.25)'
-                    : vipSignal.direction === 'BUY'
+                    : vipSignal.direction === 'BUY' || tradeConfirmBusy
                       ? '0 0 18px rgba(16, 185, 129, 0.55)'
                       : '0 0 18px rgba(244, 63, 94, 0.55)',
             }}
@@ -3014,14 +3468,22 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               <>
                 <span>WAITING FOR 3/5 CONFLUENCE</span>
               </>
+            ) : tradeConfirmBusy ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-[#FFFFFF]" />
+                <span>TRADE CONFIRMED ({formattedLotLabel} Lot)</span>
+              </>
             ) : (
               <>
                 <Zap className="h-3.5 w-3.5 text-[#FFFFFF]" />
-                <span>EXECUTE AI TRADE</span>
+                <span>EXECUTE AI TRADE ({formattedLotLabel} Lot)</span>
               </>
             )}
           </button>
         </div>
+        <p className="text-[9.5px] font-medium text-[var(--vp-muted)] text-center sm:text-right leading-tight">
+          Educational paper-trading simulator only — AI signals carry no profit guarantee and are not financial advice.
+        </p>
       </section>
 
       {/* Clean White-Theme Free vs Pro Pricing Popup */}
@@ -3216,8 +3678,12 @@ interface AiAxisBadgesOverlayProps {
   syncRef: React.MutableRefObject<((overridePrice?: number, overrideBull?: boolean) => void) | null>;
   chart: IChartApi | null;
   candleSeries: ISeriesApi<'Candlestick', Time> | null;
+  symbol: SmcSymbol;
+  simMode?: BrokerSimMode;
   livePrice: number | null;
+  livePriceRef?: React.MutableRefObject<number | null>;
   isBullBar: boolean;
+  isBullTickRef?: React.MutableRefObject<boolean>;
   actionable: boolean;
   entryPrice: number | null;
   slPrice: number | null;
@@ -3225,14 +3691,19 @@ interface AiAxisBadgesOverlayProps {
   tp2Price: number | null;
   isLocked: boolean;
   precision: number;
+  onTapAiEntry?: () => void;
 }
 
 const AiAxisBadgesOverlay: React.FC<AiAxisBadgesOverlayProps> = ({
   syncRef,
   chart,
   candleSeries,
+  symbol,
+  simMode = 'real',
   livePrice,
+  livePriceRef,
   isBullBar,
+  isBullTickRef,
   actionable,
   entryPrice,
   slPrice,
@@ -3240,7 +3711,9 @@ const AiAxisBadgesOverlay: React.FC<AiAxisBadgesOverlayProps> = ({
   tp2Price,
   isLocked,
   precision,
+  onTapAiEntry,
 }) => {
+  const liveBadgeRef = useRef<HTMLDivElement | null>(null);
   const [layout, setLayout] = useState<{
     paneWidth: number;
     scaleWidth: number;
@@ -3254,165 +3727,248 @@ const AiAxisBadgesOverlay: React.FC<AiAxisBadgesOverlayProps> = ({
     }>;
   }>({ paneWidth: 0, scaleWidth: 74, badges: [] });
 
-  const propsRef = useRef({
-    chart,
-    candleSeries,
-    livePrice,
-    isBullBar,
-    actionable,
-    entryPrice,
-    slPrice,
-    tp1Price,
-    tp2Price,
-    isLocked,
-    precision,
-  });
-  propsRef.current = {
-    chart,
-    candleSeries,
-    livePrice,
-    isBullBar,
-    actionable,
-    entryPrice,
-    slPrice,
-    tp1Price,
-    tp2Price,
-    isLocked,
-    precision,
-  };
-
-  const recompute = useCallback((overridePrice?: number, overrideBull?: boolean) => {
-    const p = propsRef.current;
-    const c = p.chart;
-    const s = p.candleSeries;
-    if (!c || !s) return;
-    const pane = c.paneSize(0);
-    const scaleWidth = c.priceScale('right').width();
-    if (!pane || pane.width <= 0 || pane.height <= 0 || scaleWidth < 24) return;
-
-    const lp = overridePrice ?? p.livePrice;
-    const bull = overrideBull ?? p.isBullBar;
-    const prec = p.precision;
-    const minTop = 9;
-    const maxTop = Math.max(24, pane.height - 11);
-    const MIN_GAP = 18;
-
-    const placed: Array<{
+  const staticBadgesRef = useRef<
+    Array<{
       key: string;
-      rawY: number;
       y: number;
       bg: string;
       textColor: string;
       text: string;
       zIndex: number;
-    }> = [];
+    }>
+  >([]);
 
-    const liveYRaw = lp !== null && Number.isFinite(lp) ? s.priceToCoordinate(lp) : null;
-    const liveY =
-      liveYRaw !== null && Number.isFinite(Number(liveYRaw))
-        ? Math.max(minTop, Math.min(maxTop, Number(liveYRaw)))
-        : null;
+  const propsRef = useRef({
+    chart,
+    candleSeries,
+    symbol,
+    simMode,
+    livePrice,
+    isBullBar,
+    actionable,
+    entryPrice,
+    slPrice,
+    tp1Price,
+    tp2Price,
+    isLocked,
+    precision,
+    onTapAiEntry,
+  });
+  propsRef.current = {
+    chart,
+    candleSeries,
+    symbol,
+    simMode,
+    livePrice,
+    isBullBar,
+    actionable,
+    entryPrice,
+    slPrice,
+    tp1Price,
+    tp2Price,
+    isLocked,
+    precision,
+    onTapAiEntry,
+  };
 
-    if (liveY !== null && lp !== null) {
-      placed.push({
-        key: 'live',
-        rawY: liveY,
-        y: liveY,
-        bg: bull ? '#10B981' : '#F43F5E',
-        textColor: '#FFFFFF',
-        text: lp.toFixed(prec),
-        zIndex: 28,
-      });
-    }
+  const syncLiveBadgeDom = useCallback(
+    (
+      paneWidth: number,
+      paneHeight: number,
+      scaleWidth: number,
+      overridePrice?: number,
+      overrideBull?: boolean
+    ) => {
+      const el = liveBadgeRef.current;
+      if (!el) return;
+      const p = propsRef.current;
+      const s = p.candleSeries;
+      const lp = overridePrice ?? livePriceRef?.current ?? p.livePrice;
+      const bull = overrideBull ?? isBullTickRef?.current ?? p.isBullBar;
 
-    const candidates: Array<{
-      key: string;
-      price: number;
-      bg: string;
-      textColor: string;
-      text: string;
-      zIndex: number;
-    }> = [];
+      const hideAll = () => {
+        if (el.style.display !== 'none') el.style.display = 'none';
+      };
 
-    if (p.actionable && p.entryPrice !== null) {
-      candidates.push({
-        key: 'ai-entry',
-        price: p.entryPrice,
-        bg: '#FBBF24',
-        textColor: '#060911',
-        text: `AI ${p.entryPrice.toFixed(prec)}`,
-        zIndex: 27,
-      });
+      if (!s || lp === null || !Number.isFinite(lp) || paneWidth <= 0 || paneHeight <= 0 || scaleWidth < 24) {
+        hideAll();
+        return;
+      }
 
-      if (!p.isLocked && p.slPrice !== null && p.tp1Price !== null && p.tp2Price !== null) {
-        candidates.push(
-          {
-            key: 'ai-sl',
-            price: p.slPrice,
-            bg: '#F43F5E',
-            textColor: '#FFFFFF',
-            text: p.slPrice.toFixed(prec),
-            zIndex: 26,
-          },
-          {
-            key: 'ai-tp1',
-            price: p.tp1Price,
-            bg: '#089981',
-            textColor: '#FFFFFF',
-            text: p.tp1Price.toFixed(prec),
-            zIndex: 26,
-          },
-          {
-            key: 'ai-tp2',
-            price: p.tp2Price,
-            bg: '#089981',
-            textColor: '#FFFFFF',
-            text: p.tp2Price.toFixed(prec),
-            zIndex: 26,
+      const rawY = s.priceToCoordinate(lp);
+      if (rawY === null || !Number.isFinite(Number(rawY))) {
+        hideAll();
+        return;
+      }
+
+      const minTop = 10;
+      const maxTop = Math.max(24, paneHeight - 10);
+      const MIN_GAP = 20;
+      let y = Math.max(minTop, Math.min(maxTop, Number(rawY)));
+      const occupiedYs: number[] = staticBadgesRef.current.map((b) => b.y);
+      const collidesAt = (cand: number, ys: number[], gap = MIN_GAP) =>
+        ys.some((used) => Math.abs(used - cand) < gap);
+
+      if (collidesAt(y, occupiedYs)) {
+        for (let step = 1; step <= 8; step += 1) {
+          const up = y - step * MIN_GAP;
+          if (up >= minTop && !collidesAt(up, occupiedYs)) {
+            y = up;
+            break;
           }
-        );
+          const down = y + step * MIN_GAP;
+          if (down <= maxTop && !collidesAt(down, occupiedYs)) {
+            y = down;
+            break;
+          }
+        }
       }
-    }
 
-    const resolveY = (raw: number): number => {
-      let y = Math.max(minTop, Math.min(maxTop, raw));
-      const collides = (candidateY: number) => placed.some((b) => Math.abs(b.y - candidateY) < MIN_GAP);
-      if (!collides(y)) return y;
+      const left = Math.floor(paneWidth) + 2;
+      const badgeW = Math.max(42, Math.min(scaleWidth - 3, scaleWidth - 4));
+      const wStr = `${badgeW}px`;
+      const nextTransform = `translate3d(${left}px, ${Math.round(y - 8)}px, 0)`;
+      const nextBg = bull ? '#10B981' : '#F43F5E';
+      const nextTxt = lp.toFixed(p.precision);
 
-      // Prefer clean vertical offset directly above or below the colliding badge
-      for (let step = 1; step <= 8; step += 1) {
-        const up = y - step * MIN_GAP;
-        if (up >= minTop && !collides(up)) return up;
-        const down = y + step * MIN_GAP;
-        if (down <= maxTop && !collides(down)) return down;
+      if (el.style.display !== 'flex') el.style.display = 'flex';
+      if (el.style.transform !== nextTransform) el.style.transform = nextTransform;
+      if (el.style.width !== wStr) el.style.width = wStr;
+      if (el.style.backgroundColor !== nextBg) el.style.backgroundColor = nextBg;
+      if (el.textContent !== nextTxt) el.textContent = nextTxt;
+    },
+    [livePriceRef, isBullTickRef]
+  );
+
+  const lastLayoutSigRef = useRef<string>('');
+  const recompute = useCallback(
+    (overridePrice?: number, overrideBull?: boolean) => {
+      const p = propsRef.current;
+      const c = p.chart;
+      const s = p.candleSeries;
+      if (!c || !s) return;
+      const pane = c.paneSize(0);
+      const scaleWidth = c.priceScale('right').width();
+      if (!pane || pane.width <= 0 || pane.height <= 0 || scaleWidth < 24) return;
+
+      const minTop = 10;
+      const maxTop = Math.max(24, pane.height - 10);
+      const MIN_GAP = 20;
+      const placed: Array<{
+        key: string;
+        y: number;
+        bg: string;
+        textColor: string;
+        text: string;
+        zIndex: number;
+      }> = [];
+
+      const candidates: Array<{
+        key: string;
+        price: number;
+        bg: string;
+        textColor: string;
+        text: string;
+        zIndex: number;
+      }> = [];
+
+      if (p.actionable && p.entryPrice !== null) {
+        candidates.push({
+          key: 'ai-entry',
+          price: p.entryPrice,
+          bg: '#FBBF24',
+          textColor: '#060911',
+          text: `${p.entryPrice.toFixed(p.precision)}`,
+          zIndex: 27,
+        });
+
+        if (!p.isLocked && p.slPrice !== null && p.tp1Price !== null && p.tp2Price !== null) {
+          candidates.push(
+            {
+              key: 'ai-sl',
+              price: p.slPrice,
+              bg: '#F43F5E',
+              textColor: '#FFFFFF',
+              text: p.slPrice.toFixed(p.precision),
+              zIndex: 26,
+            },
+            {
+              key: 'ai-tp1',
+              price: p.tp1Price,
+              bg: '#10B981',
+              textColor: '#FFFFFF',
+              text: p.tp1Price.toFixed(p.precision),
+              zIndex: 26,
+            },
+            {
+              key: 'ai-tp2',
+              price: p.tp2Price,
+              bg: '#047857',
+              textColor: '#FFFFFF',
+              text: p.tp2Price.toFixed(p.precision),
+              zIndex: 26,
+            }
+          );
+        }
       }
-      return y;
-    };
 
-    for (const item of candidates) {
-      if (!Number.isFinite(item.price)) continue;
-      const coord = s.priceToCoordinate(item.price);
-      if (coord === null || !Number.isFinite(Number(coord))) continue;
-      const rawY = Number(coord);
-      if (rawY < -14 || rawY > pane.height + 14) continue;
-      const resolvedY = resolveY(rawY);
-      placed.push({
-        key: item.key,
-        rawY,
-        y: resolvedY,
-        bg: item.bg,
-        textColor: item.textColor,
-        text: item.text,
-        zIndex: item.zIndex,
+      const rawItems = candidates
+        .map((item) => {
+          if (!Number.isFinite(item.price)) return null;
+          const coord = s.priceToCoordinate(item.price);
+          if (coord === null || !Number.isFinite(Number(coord))) return null;
+          const rawY = Number(coord);
+          if (rawY < -14 || rawY > pane.height + 14) return null;
+          return {
+            ...item,
+            y: Math.max(minTop, Math.min(maxTop, rawY)),
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+        .sort((a, b) => a.y - b.y);
+
+      for (let i = 1; i < rawItems.length; i += 1) {
+        if (rawItems[i].y - rawItems[i - 1].y < MIN_GAP) {
+          rawItems[i].y = rawItems[i - 1].y + MIN_GAP;
+        }
+      }
+      if (rawItems.length > 0 && rawItems[rawItems.length - 1].y > maxTop) {
+        rawItems[rawItems.length - 1].y = maxTop;
+        for (let i = rawItems.length - 2; i >= 0; i -= 1) {
+          if (rawItems[i + 1].y - rawItems[i].y < MIN_GAP) {
+            rawItems[i].y = Math.max(minTop, rawItems[i + 1].y - MIN_GAP);
+          }
+        }
+      }
+
+      for (const item of rawItems) {
+        placed.push({
+          key: item.key,
+          y: item.y,
+          bg: item.bg,
+          textColor: item.textColor,
+          text: item.text,
+          zIndex: item.zIndex,
+        });
+      }
+
+      staticBadgesRef.current = placed;
+      const pw = Math.floor(pane.width);
+      const sw = Math.floor(scaleWidth);
+      syncLiveBadgeDom(pw, pane.height, sw, overridePrice, overrideBull);
+
+      const nextSig = `${pw}:${sw}:${placed.map((b) => `${b.key}:${Math.round(b.y)}:${b.bg}:${b.text}`).join('|')}`;
+      if (lastLayoutSigRef.current === nextSig) return;
+      lastLayoutSigRef.current = nextSig;
+
+      setLayout({
+        paneWidth: pw,
+        scaleWidth: sw,
+        badges: placed,
       });
-    }
-
-    setLayout({
-      paneWidth: Math.floor(pane.width),
-      scaleWidth: Math.floor(scaleWidth),
-      badges: placed,
-    });
-  }, []);
+    },
+    [syncLiveBadgeDom]
+  );
 
   useEffect(() => {
     syncRef.current = recompute;
@@ -3420,29 +3976,65 @@ const AiAxisBadgesOverlay: React.FC<AiAxisBadgesOverlayProps> = ({
     return () => {
       if (syncRef.current === recompute) syncRef.current = null;
     };
-  }, [syncRef, recompute, chart, candleSeries, livePrice, isBullBar, actionable, entryPrice, slPrice, tp1Price, tp2Price, isLocked, precision]);
+  }, [syncRef, recompute, chart, candleSeries, symbol, simMode, actionable, entryPrice, slPrice, tp1Price, tp2Price, isLocked, precision]);
 
-  if (layout.paneWidth <= 0 || layout.badges.length === 0) return null;
   const badgeW = Math.max(42, Math.min(layout.scaleWidth - 3, layout.scaleWidth - 4));
 
   return (
     <div className="pointer-events-none absolute inset-0 z-[28] overflow-hidden">
-      {layout.badges.map((b) => (
-        <div
-          key={b.key}
-          style={{
-            transform: `translate3d(${layout.paneWidth + 2}px, ${Math.round(b.y - 8)}px, 0)`,
-            width: `${badgeW}px`,
-            backgroundColor: b.bg,
-            color: b.textColor,
-            zIndex: b.zIndex,
-            boxShadow: '0 0 0 1.5px var(--vp-surface)',
-          }}
-          className="pointer-events-none absolute top-0 left-0 flex h-[16px] items-center justify-center rounded-[3px] px-0.5 font-mono-tabular text-[8px] font-extrabold leading-none whitespace-nowrap"
-        >
-          {b.text}
-        </div>
-      ))}
+      {layout.paneWidth > 0 &&
+        layout.badges.map((b) =>
+          b.key === 'ai-entry' && onTapAiEntry ? (
+            <button
+              key={b.key}
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onTapAiEntry();
+              }}
+              aria-label="Execute AI Setup at Locked Entry"
+              style={{
+                transform: `translate3d(${layout.paneWidth + 2}px, ${Math.round(b.y - 8)}px, 0)`,
+                width: `${badgeW}px`,
+                backgroundColor: b.bg,
+                color: b.textColor,
+                zIndex: b.zIndex,
+                boxShadow: '0 0 0 1.5px var(--vp-surface)',
+              }}
+              className="pointer-events-auto cursor-pointer absolute top-0 left-0 flex h-[16px] items-center justify-center rounded-[3px] px-0.5 font-mono-tabular text-[8px] font-extrabold leading-none whitespace-nowrap hover:brightness-105 active:scale-95"
+            >
+              {b.text}
+            </button>
+          ) : (
+            <div
+              key={b.key}
+              style={{
+                transform: `translate3d(${layout.paneWidth + 2}px, ${Math.round(b.y - 8)}px, 0)`,
+                width: `${badgeW}px`,
+                backgroundColor: b.bg,
+                color: b.textColor,
+                zIndex: b.zIndex,
+                boxShadow: '0 0 0 1.5px var(--vp-surface)',
+              }}
+              className="pointer-events-none absolute top-0 left-0 flex h-[16px] items-center justify-center rounded-[3px] px-0.5 font-mono-tabular text-[8px] font-extrabold leading-none whitespace-nowrap"
+            >
+              {b.text}
+            </div>
+          )
+        )}
+      <div
+        ref={liveBadgeRef}
+        style={{
+          color: '#FFFFFF',
+          zIndex: 28,
+          boxShadow: '0 0 0 1.5px var(--vp-surface)',
+          display: 'none',
+        }}
+        className="pointer-events-none absolute top-0 left-0 flex h-[16px] items-center justify-center rounded-[3px] px-0.5 font-mono-tabular text-[8px] font-extrabold leading-none whitespace-nowrap will-change-transform"
+      />
     </div>
   );
 };

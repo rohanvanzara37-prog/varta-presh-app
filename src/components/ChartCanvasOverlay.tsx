@@ -4,16 +4,22 @@ import type { ThemeMode } from '../types/news';
 import {
   calcBollingerSqueezeTimes,
   calcCvdFootprintEngine,
+  calcHtfKeyZones,
   calcIchimokuSeries,
+  calcLiquidityMagnetZones,
   calcLuxAlgoEngine,
+  calcOrbAndExhaustion,
   calcSupertrendSeries,
   calcVwapBandsSeries,
   computeVisibleVolumeProfile,
   type ChartStructureOverlayData,
   type CvdFootprintSummary,
+  type HtfKeyZoneItem,
   type IchimokuPoint,
+  type LiquidityMagnetPool,
   type LiveTickDeltaEntry,
   type LuxAlgoEngineOutput,
+  type OrbExhaustionOutput,
   type SupertrendPoint,
   type TerminalCandle,
   type VolumeProfileBucket,
@@ -35,6 +41,8 @@ import {
   getAutoDrawingHandles,
   type AutoDrawingItem,
 } from '../utils/autoDrawingsEngine';
+import { getBidAskPrices, type BrokerSimMode } from '../utils/demoAccount';
+import type { SmcSymbol } from './ProSmcTerminal';
 
 interface PlacedBox {
   x1: number;
@@ -67,6 +75,8 @@ interface ChartCanvasOverlayProps {
   chart: IChartApi | null;
   candleSeries: ISeriesApi<'Candlestick', Time> | ISeriesApi<'Line', Time> | null;
   candles: TerminalCandle[];
+  candlesRef?: React.MutableRefObject<TerminalCandle[]>;
+  onTapAiEntry?: () => void;
   symbol: string;
   timeframe: string;
   structure: ChartStructureOverlayData | null;
@@ -90,6 +100,9 @@ interface ChartCanvasOverlayProps {
   showKillzones?: boolean;
   showLuxAlgo?: boolean;
   showCvdFootprint?: boolean;
+  showLiquidityMagnet?: boolean;
+  showHtfZones?: boolean;
+  showOrbExhaustion?: boolean;
   liveDeltaMap?: Map<number, LiveTickDeltaEntry>;
   liveDeltaVersion?: number;
   focusMode?: boolean;
@@ -111,7 +124,11 @@ interface ChartCanvasOverlayProps {
   precision: number;
   themeMode: ThemeMode;
   livePrice: number | null;
+  livePriceRef?: React.MutableRefObject<number | null>;
   isBullTick: boolean;
+  isBullTickRef?: React.MutableRefObject<boolean>;
+  simMode?: BrokerSimMode;
+  hideBidAskLines?: boolean;
 }
 
 export interface ChartAiTradeSetupOverlay {
@@ -136,6 +153,7 @@ interface CachedVp {
 const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
   const { redrawRef } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const aiEntryBtnRef = useRef<HTMLButtonElement | null>(null);
   const propsRef = useRef<ChartCanvasOverlayProps>(props);
   propsRef.current = props;
 
@@ -146,6 +164,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
   const squeezeCacheRef = useRef<{ key: string; map: Map<number, boolean> } | null>(null);
   const luxAlgoCacheRef = useRef<{ key: string; data: LuxAlgoEngineOutput } | null>(null);
   const cvdCacheRef = useRef<{ key: string; data: CvdFootprintSummary } | null>(null);
+  const magnetCacheRef = useRef<{ key: string; data: LiquidityMagnetPool[] } | null>(null);
+  const htfZoneCacheRef = useRef<{ key: string; data: HtfKeyZoneItem[] } | null>(null);
+  const orbCacheRef = useRef<{ key: string; data: OrbExhaustionOutput } | null>(null);
   const textWidthCacheRef = useRef<Map<string, number>>(new Map());
   const cachedFontKeyRef = useRef<string>('');
 
@@ -154,7 +175,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     const {
       chart,
       candleSeries,
-      candles,
+      candles: candlesProp,
+      candlesRef,
+      onTapAiEntry,
       symbol,
       timeframe,
       structure,
@@ -178,6 +201,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       showKillzones = false,
       showLuxAlgo = false,
       showCvdFootprint = false,
+      showLiquidityMagnet = false,
+      showHtfZones = false,
+      showOrbExhaustion = false,
       liveDeltaMap,
       liveDeltaVersion = 0,
       focusMode = false,
@@ -199,12 +225,31 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       precision,
       themeMode,
       livePrice,
+      livePriceRef,
       isBullTick,
+      isBullTickRef,
+      simMode = 'real',
+      hideBidAskLines = false,
     } = propsRef.current;
 
-    if (!canvas || !chart || !candleSeries) return;
+    const candles =
+      candlesRef?.current && candlesRef.current.length > 0 ? candlesRef.current : candlesProp;
+    const activeLivePrice = livePriceRef?.current ?? livePrice;
+    const activeBullTick = isBullTickRef?.current ?? isBullTick;
 
-    const pane = chart.paneSize(0);
+    if (!canvas || !canvas.isConnected || !chart || !candleSeries) {
+      if (aiEntryBtnRef.current && aiEntryBtnRef.current.style.display !== 'none') {
+        aiEntryBtnRef.current.style.display = 'none';
+      }
+      return;
+    }
+
+    let pane: { width: number; height: number } | null = null;
+    try {
+      pane = chart.paneSize(0);
+    } catch {
+      return;
+    }
     const parentEl = canvas.parentElement;
     const rawW = pane && pane.width > 0 ? pane.width : (parentEl?.clientWidth ? Math.max(40, parentEl.clientWidth - 64) : 0);
     const rawH = pane && pane.height > 0 ? pane.height : (parentEl?.clientHeight ? Math.max(40, parentEl.clientHeight - 24) : 0);
@@ -232,11 +277,17 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    const ts = chart.timeScale();
+    let ts: ReturnType<IChartApi['timeScale']>;
+    try {
+      ts = chart.timeScale();
+    } catch {
+      return;
+    }
     const isLight = themeMode === 'light';
     const plotRight = Math.max(40, width - 2);
     const placedBoxes: PlacedBox[] = [];
     const usedRightYs: number[] = [];
+    let aiEntryHitBox: PlacedBox | null = null;
 
     // Subtle Centered Pair Watermark
     ctx.save();
@@ -270,7 +321,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       return null;
     };
 
-    const liveY = livePrice !== null ? toY(livePrice) : null;
+    const liveY = activeLivePrice !== null ? toY(activeLivePrice) : null;
     if (liveY !== null) {
       usedRightYs.push(liveY);
     }
@@ -307,7 +358,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       border: string,
       fg: string,
       options?: { checkCollision?: boolean; align?: 'center' | 'right' | 'left'; fontSize?: number }
-    ): boolean => {
+    ): PlacedBox | null => {
       const fontSize = options?.fontSize ?? 9.5;
       const textW = measureCached(text, fontSize);
       const padX = 5;
@@ -324,7 +375,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
 
       if (options?.checkCollision !== false) {
         for (let i = 0; i < placedBoxes.length; i += 1) {
-          if (boxesOverlap(candidate, placedBoxes[i], 6)) return false;
+          if (boxesOverlap(candidate, placedBoxes[i], 6)) return null;
         }
       }
       placedBoxes.push(candidate);
@@ -351,7 +402,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(text, x1 + boxW / 2, y1 + boxH / 2 + 0.5);
-      return true;
+      return candidate;
     };
 
     // Reserve top-left (AI Signal / Bid-Ask pill) and bottom-left (Close countdown / zoom bar) safe zones
@@ -959,6 +1010,210 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
               isBuyImb ? '#10B981' : '#F43F5E',
               isBuyImb ? '#059669' : '#E11D48',
               { fontSize: 7.5 }
+            );
+          }
+        }
+      }
+
+      // 1G. Multi-Timeframe (HTF 1H/4H/1D) Projected Key Structure Zones
+      if (showHtfZones && candles.length >= 24) {
+        let htfCache = htfZoneCacheRef.current;
+        const htfKey = `${seriesCacheKey}:${precision}`;
+        if (!htfCache || htfCache.key !== htfKey) {
+          htfCache = { key: htfKey, data: calcHtfKeyZones(candles, timeframe, precision) };
+          htfZoneCacheRef.current = htfCache;
+        }
+        for (const z of htfCache.data) {
+          const xStart = Math.max(8, Math.min(plotRight - 48, toX(z.startTime) ?? 8));
+          if (z.kind === 'EQ') {
+            const yEq = toY(z.mid);
+            if (yEq === null || yEq < 10 || yEq > height - 10) continue;
+            ctx.save();
+            ctx.strokeStyle = '#8B5CF6';
+            ctx.lineWidth = 1.1;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(xStart, yEq);
+            ctx.lineTo(plotRight, yEq);
+            ctx.stroke();
+            ctx.restore();
+            if (canPlaceRightTag(yEq, 15)) {
+              usedRightYs.push(yEq);
+              drawPillLabel(
+                `${z.label} ${z.mid.toFixed(precision)}`,
+                plotRight - 6,
+                yEq,
+                isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,22,38,0.92)',
+                '#8B5CF6',
+                '#7C3AED',
+                { align: 'right', fontSize: 8 }
+              );
+            }
+            continue;
+          }
+          const yTop = toY(z.high);
+          const yBot = toY(z.low);
+          if (yTop === null || yBot === null) continue;
+          const top = Math.min(yTop, yBot);
+          const boxH = Math.max(4, Math.abs(yBot - yTop));
+          if (top > height - 8 || top + boxH < 8) continue;
+          const isSupply = z.kind === 'SUPPLY';
+          ctx.save();
+          ctx.fillStyle = isSupply
+            ? isLight ? 'rgba(244, 63, 94, 0.085)' : 'rgba(244, 63, 94, 0.13)'
+            : isLight ? 'rgba(16, 185, 129, 0.085)' : 'rgba(16, 185, 129, 0.13)';
+          ctx.strokeStyle = isSupply ? 'rgba(225, 29, 72, 0.55)' : 'rgba(5, 150, 105, 0.55)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([5, 3]);
+          ctx.fillRect(xStart, top, plotRight - xStart, boxH);
+          ctx.strokeRect(xStart, top, plotRight - xStart, boxH);
+          ctx.restore();
+          const midY = top + boxH * 0.5;
+          if (canPlaceRightTag(midY, 15)) {
+            usedRightYs.push(midY);
+            drawPillLabel(
+              `${z.label} • ${z.mid.toFixed(precision)}`,
+              plotRight - 6,
+              midY,
+              isLight ? 'rgba(255,255,255,0.96)' : 'rgba(15,22,38,0.94)',
+              isSupply ? '#E11D48' : '#059669',
+              isSupply ? '#E11D48' : '#059669',
+              { align: 'right', fontSize: 8 }
+            );
+          }
+        }
+      }
+
+      // 1H. Liquidity Magnet & Stop-Hunt Trap Predictor
+      if (showLiquidityMagnet && candles.length >= 24) {
+        let magCache = magnetCacheRef.current;
+        const magKey = `${seriesCacheKey}:${precision}`;
+        if (!magCache || magCache.key !== magKey) {
+          magCache = { key: magKey, data: calcLiquidityMagnetZones(candles, precision) };
+          magnetCacheRef.current = magCache;
+        }
+        for (const m of magCache.data) {
+          const yLine = toY(m.price);
+          const yTrapLow = toY(m.trapLow);
+          const yTrapHigh = toY(m.trapHigh);
+          if (yLine === null || yLine < 8 || yLine > height - 8) continue;
+          const xStart = Math.max(12, Math.min(plotRight - 56, toX(m.startTime) ?? 12));
+          const isBsl = m.kind === 'BSL';
+          const accent = isBsl ? '#D97706' : '#0284C7';
+          // Probable stop-hunt / reversal trap zone shaded band beyond the magnet pool
+          if (yTrapLow !== null && yTrapHigh !== null) {
+            const trapTop = Math.min(yTrapLow, yTrapHigh);
+            const trapH = Math.max(5, Math.abs(yTrapHigh - yTrapLow));
+            ctx.save();
+            ctx.fillStyle = isBsl
+              ? isLight ? 'rgba(245, 158, 11, 0.14)' : 'rgba(245, 158, 11, 0.18)'
+              : isLight ? 'rgba(2, 132, 199, 0.14)' : 'rgba(56, 189, 248, 0.18)';
+            ctx.fillRect(xStart, trapTop, plotRight - xStart, trapH);
+            ctx.restore();
+          }
+          ctx.save();
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = m.strength === 'STRONG' ? 1.6 : 1.25;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(xStart, yLine);
+          ctx.lineTo(plotRight, yLine);
+          ctx.stroke();
+          ctx.restore();
+
+          // Magnet marker dot at origin
+          if (xStart > 12 && xStart < plotRight - 24) {
+            ctx.save();
+            ctx.fillStyle = accent;
+            ctx.beginPath();
+            ctx.arc(xStart, yLine, 3, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+
+          if (canPlaceRightTag(yLine, 16)) {
+            usedRightYs.push(yLine);
+            drawPillLabel(
+              `${m.label} ${m.price.toFixed(precision)}`,
+              plotRight - 6,
+              yLine,
+              isLight ? 'rgba(255,251,235,0.97)' : 'rgba(15,22,38,0.94)',
+              accent,
+              accent,
+              { align: 'right', fontSize: 8 }
+            );
+          }
+        }
+      }
+
+      // 1I. Session Opening Range Breakout (ORB) & Momentum Exhaustion Alert
+      if (showOrbExhaustion && candles.length >= 20) {
+        let orbCache = orbCacheRef.current;
+        if (!orbCache || orbCache.key !== seriesCacheKey) {
+          orbCache = { key: seriesCacheKey, data: calcOrbAndExhaustion(candles) };
+          orbCacheRef.current = orbCache;
+        }
+        const orb = orbCache.data;
+        if (orb.orbHigh !== null && orb.orbLow !== null) {
+          const xStart = Math.max(8, Math.min(plotRight - 42, (orb.sessionStartTime ? toX(orb.sessionStartTime) : null) ?? Math.max(8, plotRight - 140)));
+          const yH = toY(orb.orbHigh);
+          const yL = toY(orb.orbLow);
+          if (yH !== null && yL !== null) {
+            const top = Math.min(yH, yL);
+            const hBox = Math.max(2, Math.abs(yL - yH));
+            ctx.save();
+            ctx.fillStyle = isLight ? 'rgba(14, 165, 233, 0.07)' : 'rgba(56, 189, 248, 0.09)';
+            ctx.fillRect(xStart, top, plotRight - xStart, hBox);
+            ctx.strokeStyle = '#0284C7';
+            ctx.lineWidth = 1.25;
+            ctx.setLineDash([5, 3]);
+            ctx.beginPath();
+            ctx.moveTo(xStart, yH);
+            ctx.lineTo(plotRight, yH);
+            ctx.moveTo(xStart, yL);
+            ctx.lineTo(plotRight, yL);
+            ctx.stroke();
+            ctx.restore();
+
+            const shortSess = orb.sessionName === 'NEW YORK' ? 'NY' : orb.sessionName === 'LONDON' ? 'LDN' : 'ASIA';
+            if (yH >= 10 && yH <= height - 10) {
+              drawPillLabel(
+                `${shortSess} ORB H ${orb.orbHigh.toFixed(precision)}${orb.breakoutState === 'BREAKOUT UP' ? ' · BO↑' : ''}`,
+                xStart + 4,
+                yH,
+                isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,22,38,0.92)',
+                '#0284C7',
+                '#0284C7',
+                { align: 'left', fontSize: 8 }
+              );
+            }
+            if (yL >= 10 && yL <= height - 10) {
+              drawPillLabel(
+                `${shortSess} ORB L ${orb.orbLow.toFixed(precision)}${orb.breakoutState === 'BREAKOUT DOWN' ? ' · BO↓' : ''}`,
+                xStart + 4,
+                yL,
+                isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,22,38,0.92)',
+                '#0284C7',
+                '#0284C7',
+                { align: 'left', fontSize: 8 }
+              );
+            }
+          }
+        }
+
+        if (orb.exhaustion.active && orb.exhaustion.candleTime !== null && orb.exhaustion.price !== null) {
+          const exX = toX(orb.exhaustion.candleTime);
+          const exY = toY(orb.exhaustion.price);
+          if (exX !== null && exY !== null && exX >= 14 && exX <= plotRight - 14 && exY >= 14 && exY <= height - 14) {
+            const isTop = orb.exhaustion.kind === 'BULLISH EXHAUSTION';
+            drawPillLabel(
+              orb.exhaustion.label,
+              Math.min(plotRight - 42, Math.max(42, exX)),
+              isTop ? Math.max(16, exY - 18) : Math.min(height - 16, exY + 18),
+              isTop ? '#FFF1F2' : '#ECFDF5',
+              isTop ? '#E11D48' : '#059669',
+              isTop ? '#BE123C' : '#047857',
+              { fontSize: 8 }
             );
           }
         }
@@ -2083,28 +2338,62 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           { label: 'SL', price: sl, bg: '#F43F5E', border: '#E11D48', text: '#FFFFFF', dashed: true },
         ];
 
-        for (const lv of levelSpecs) {
-          const rawY = toY(lv.price);
-          if (rawY === null || rawY < 6 || rawY > height - 6) continue;
+        const positionedSpecs = levelSpecs
+          .map((lv) => ({ lv, rawY: toY(lv.price) }))
+          .filter(
+            (item): item is { lv: (typeof levelSpecs)[number]; rawY: number } =>
+              item.rawY !== null && item.rawY >= 6 && item.rawY <= height - 6
+          );
+
+        for (const item of positionedSpecs) {
           ctx.save();
-          ctx.strokeStyle = lv.bg;
-          ctx.lineWidth = lv.label === 'ENTRY' ? 1.8 : 1.35;
-          if (lv.dashed) ctx.setLineDash([5, 3]);
+          ctx.strokeStyle = item.lv.bg;
+          ctx.lineWidth = item.lv.label === 'ENTRY' ? 1.8 : 1.35;
+          if (item.lv.dashed) ctx.setLineDash([5, 3]);
           ctx.beginPath();
-          ctx.moveTo(boxLeft, rawY);
-          ctx.lineTo(plotRight, rawY);
+          ctx.moveTo(boxLeft, item.rawY);
+          ctx.lineTo(plotRight, item.rawY);
           ctx.stroke();
           ctx.restore();
+        }
 
-          drawPillLabel(
-            lv.label,
+        // Guarantee crisp vertical separation for TP 2 / TP 1 / ENTRY / SL mini tags
+        const sortedForTags = [...positionedSpecs]
+          .map((item) => ({ ...item, tagY: Math.max(12, Math.min(height - 12, item.rawY)) }))
+          .sort((a, b) => a.tagY - b.tagY);
+
+        for (let i = 1; i < sortedForTags.length; i += 1) {
+          if (sortedForTags[i].tagY - sortedForTags[i - 1].tagY < 15) {
+            sortedForTags[i].tagY = sortedForTags[i - 1].tagY + 15;
+          }
+        }
+        const maxTagBottom = height - 12;
+        if (sortedForTags.length > 0 && sortedForTags[sortedForTags.length - 1].tagY > maxTagBottom) {
+          sortedForTags[sortedForTags.length - 1].tagY = maxTagBottom;
+          for (let i = sortedForTags.length - 2; i >= 0; i -= 1) {
+            if (sortedForTags[i + 1].tagY - sortedForTags[i].tagY < 15) {
+              sortedForTags[i].tagY = Math.max(12, sortedForTags[i + 1].tagY - 15);
+            }
+          }
+        }
+
+        for (const item of sortedForTags) {
+          const placedPill = drawPillLabel(
+            item.lv.label,
             boxLeft + 6,
-            rawY,
-            lv.bg,
-            lv.border,
-            lv.text,
-            { align: 'left', fontSize: isCompactMobile ? 8 : 8.5, checkCollision: true }
+            item.tagY,
+            item.lv.bg,
+            item.lv.border,
+            item.lv.text,
+            {
+              align: 'left',
+              fontSize: isCompactMobile ? 8 : 8.5,
+              checkCollision: false,
+            }
           );
+          if (item.lv.label === 'ENTRY' && placedPill) {
+            aiEntryHitBox = placedPill;
+          }
         }
       } else if (rawEntryY !== null && rawEntryY >= 6 && rawEntryY <= height - 6) {
         ctx.save();
@@ -2116,35 +2405,68 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         ctx.stroke();
         ctx.restore();
 
-        drawPillLabel(
+        const placedEntry = drawPillLabel(
           'ENTRY',
           boxLeft + 6,
           rawEntryY,
           '#F59E0B',
           '#D97706',
           '#0F172A',
-          { align: 'left', fontSize: isCompactMobile ? 8 : 8.5, checkCollision: true }
+          { align: 'left', fontSize: isCompactMobile ? 8 : 8.5, checkCollision: false }
         );
+        if (placedEntry) {
+          aiEntryHitBox = placedEntry;
+        }
       }
     }
 
-    // 8. Live Price Pulse Anchor synced with Lightweight Charts priceLine
+    // 8. Live Price Pulse Anchor + Thin Subtle MT5 Horizontal Bid/Ask Lines (badges on Y-axis only)
+    if (activeLivePrice !== null && activeLivePrice > 0 && !focusMode && !hideBidAskLines) {
+      const { bid, ask, spread } = getBidAskPrices(symbol as SmcSymbol, activeLivePrice, { simMode });
+      const bidY = toY(bid);
+      const askY = toY(ask);
+
+      if (askY !== null && askY >= 4 && askY <= height - 4 && spread > 0) {
+        ctx.save();
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = 'rgba(242, 54, 69, 0.45)';
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.moveTo(0, askY);
+        ctx.lineTo(plotRight, askY);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (bidY !== null && bidY >= 4 && bidY <= height - 4) {
+        ctx.save();
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = 'rgba(8, 153, 129, 0.45)';
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.moveTo(0, bidY);
+        ctx.lineTo(plotRight, bidY);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     if (liveY !== null && liveY >= 0 && liveY <= height && candles.length > 0) {
       const lastBar = candles[candles.length - 1];
       const lastX = toX(lastBar.time);
-      const pulseColor = isBullTick ? '#059669' : '#DC2626';
+      const pulseColor = activeBullTick ? '#059669' : '#DC2626';
 
       const grad = ctx.createLinearGradient(0, liveY, plotRight, liveY);
       grad.addColorStop(0, 'rgba(0,0,0,0)');
-      grad.addColorStop(0.65, isBullTick ? 'rgba(5, 150, 105, 0.10)' : 'rgba(220, 38, 38, 0.10)');
-      grad.addColorStop(1, isBullTick ? 'rgba(5, 150, 105, 0.35)' : 'rgba(220, 38, 38, 0.35)');
+      grad.addColorStop(0.65, activeBullTick ? 'rgba(5, 150, 105, 0.10)' : 'rgba(220, 38, 38, 0.10)');
+      grad.addColorStop(1, activeBullTick ? 'rgba(5, 150, 105, 0.35)' : 'rgba(220, 38, 38, 0.35)');
       ctx.fillStyle = grad;
       ctx.fillRect(0, liveY - 1.5, plotRight, 3);
 
       const dotX = lastX !== null && lastX > 12 && lastX < plotRight - 4 ? lastX : plotRight - 6;
       ctx.beginPath();
       ctx.arc(dotX, liveY, 6, 0, Math.PI * 2);
-      ctx.fillStyle = isBullTick ? 'rgba(5, 150, 105, 0.25)' : 'rgba(220, 38, 38, 0.25)';
+      ctx.fillStyle = activeBullTick ? 'rgba(5, 150, 105, 0.25)' : 'rgba(220, 38, 38, 0.25)';
       ctx.fill();
 
       ctx.beginPath();
@@ -2333,6 +2655,20 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         }
       }
     }
+    // Sync interactive transparent hit button directly over the canvas-drawn ENTRY pill
+    const entryBtn = aiEntryBtnRef.current;
+    if (entryBtn) {
+      if (aiEntryHitBox && onTapAiEntry && aiTradeSetup?.actionable) {
+        const w = Math.max(36, Math.ceil(aiEntryHitBox.x2 - aiEntryHitBox.x1));
+        const h = Math.max(18, Math.ceil(aiEntryHitBox.y2 - aiEntryHitBox.y1));
+        entryBtn.style.display = 'flex';
+        entryBtn.style.transform = `translate3d(${Math.floor(aiEntryHitBox.x1)}px, ${Math.floor(aiEntryHitBox.y1 - 2)}px, 0)`;
+        entryBtn.style.width = `${w}px`;
+        entryBtn.style.height = `${h + 4}px`;
+      } else if (entryBtn.style.display !== 'none') {
+        entryBtn.style.display = 'none';
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -2390,6 +2726,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     props.showKillzones,
     props.showLuxAlgo,
     props.showCvdFootprint,
+    props.showLiquidityMagnet,
+    props.showHtfZones,
+    props.showOrbExhaustion,
     props.liveDeltaVersion,
     props.focusMode,
     props.keyLevels,
@@ -2411,14 +2750,33 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     props.themeMode,
     props.livePrice,
     props.isBullTick,
+    props.simMode,
+    props.onTapAiEntry,
   ]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      aria-hidden="true"
-      className="pointer-events-none absolute top-0 left-0 z-10"
-    />
+    <>
+      <canvas
+        ref={canvasRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0 left-0 z-10"
+      />
+      <button
+        ref={aiEntryBtnRef}
+        type="button"
+        aria-label="Execute AI Setup at Locked Entry"
+        title="Tap to execute AI trade immediately"
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          propsRef.current.onTapAiEntry?.();
+        }}
+        style={{ display: 'none' }}
+        className="pointer-events-auto absolute top-0 left-0 z-[26] cursor-pointer rounded bg-transparent hover:ring-2 hover:ring-[#F59E0B]/80 active:scale-95"
+      />
+    </>
   );
 };
 

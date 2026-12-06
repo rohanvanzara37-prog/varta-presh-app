@@ -2578,7 +2578,7 @@ async function startServer() {
         } catch {
           // ignore transient poll failure and continue loop
         } finally {
-          scheduleNext(750);
+          scheduleNext(200);
         }
       };
 
@@ -2691,7 +2691,7 @@ async function startServer() {
         const hasDelta = pendingTrades > 0;
         if (!priceChanged && !hasDelta) return;
         const nowMs = Date.now();
-        if (!isNewBar && !wickExpanded && nowMs - lastFastEmitMs < (priceChanged ? 16 : 180)) return;
+        if (!priceChanged && !isNewBar && !wickExpanded && nowMs - lastFastEmitMs < 150) return;
 
         lastFastEmitMs = nowMs;
         const tickDelta = flushPendingTickDelta(rawBucket);
@@ -2741,7 +2741,7 @@ async function startServer() {
             .finally(() => {
               spotInFlight = false;
             });
-        }, 360);
+        }, 180);
       }
 
       try {
@@ -2924,12 +2924,11 @@ async function startServer() {
             };
 
       const wickExpanded = Boolean(prev && (nextBar.high > prev.high || nextBar.low < prev.low));
+      const priceChanged = !prev || nextBar.close !== prev.close || isClosed || wickExpanded;
       hub.lastBar = nextBar;
+      if (!priceChanged) return;
 
-      const nowMs = Date.now();
-      if (!isClosed && !wickExpanded && nowMs - lastMarketWsEmitMs < 16) return;
-
-      lastMarketWsEmitMs = nowMs;
+      lastMarketWsEmitMs = Date.now();
       broadcastToHub(hub, {
         type: 'kline',
         symbol: hub.symbol,

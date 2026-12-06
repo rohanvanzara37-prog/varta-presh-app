@@ -574,7 +574,7 @@ export async function fetchLiveGoldCfdPriceWithProvider(): Promise<{
       }
       if (resolved) {
         const ts = Date.now();
-        liveGoldSpotCache = { expiresAt: ts + 350, staleUntil: ts + 15_000, value: resolved };
+        liveGoldSpotCache = { expiresAt: ts + 150, staleUntil: ts + 15_000, value: resolved };
         return resolved;
       }
       if (liveGoldSpotCache && liveGoldSpotCache.staleUntil > Date.now()) {

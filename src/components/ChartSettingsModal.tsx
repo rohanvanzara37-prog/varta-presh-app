@@ -47,6 +47,14 @@ export interface ChartSettingsOverlays {
   onToggleMarketCipher?: () => void;
   showCvdFootprint?: boolean;
   onToggleCvdFootprint?: () => void;
+  showBiasOverlay?: boolean;
+  onToggleBiasOverlay?: () => void;
+  showLiquidityMagnet?: boolean;
+  onToggleLiquidityMagnet?: () => void;
+  showHtfZones?: boolean;
+  onToggleHtfZones?: () => void;
+  showOrbExhaustion?: boolean;
+  onToggleOrbExhaustion?: () => void;
   showGrid?: boolean;
   onToggleGrid?: () => void;
 }
@@ -255,6 +263,46 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
                 description: 'Real-time net buy/sell volume delta & candle imbalances',
                 checked: Boolean(overlays.showCvdFootprint),
                 onToggle: overlays.onToggleCvdFootprint,
+              },
+            ]
+          : []),
+        ...(overlays.onToggleBiasOverlay
+          ? [
+              {
+                label: 'Short-Term & Long-Term Bias Overlay',
+                description: '5M-15M & 4H-1D directional bias + next liquidity target',
+                checked: Boolean(overlays.showBiasOverlay),
+                onToggle: overlays.onToggleBiasOverlay,
+              },
+            ]
+          : []),
+        ...(overlays.onToggleLiquidityMagnet
+          ? [
+              {
+                label: 'Liquidity Magnet & Stop-Hunt Predictor',
+                description: 'Upcoming BSL/SSL pools & probable reversal trap zones',
+                checked: Boolean(overlays.showLiquidityMagnet),
+                onToggle: overlays.onToggleLiquidityMagnet,
+              },
+            ]
+          : []),
+        ...(overlays.onToggleHtfZones
+          ? [
+              {
+                label: 'Multi-Timeframe (HTF 1H/4H) Key Zones',
+                description: 'Projects 1H/4H supply, demand & EQ levels on chart',
+                checked: Boolean(overlays.showHtfZones),
+                onToggle: overlays.onToggleHtfZones,
+              },
+            ]
+          : []),
+        ...(overlays.onToggleOrbExhaustion
+          ? [
+              {
+                label: 'Session ORB & Exhaustion Alert',
+                description: 'Session Opening Range breakout + reversal exhaustion alert',
+                checked: Boolean(overlays.showOrbExhaustion),
+                onToggle: overlays.onToggleOrbExhaustion,
               },
             ]
           : []),

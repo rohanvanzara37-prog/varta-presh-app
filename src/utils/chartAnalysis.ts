@@ -3317,6 +3317,560 @@ export function calcCvdFootprintEngine(
   };
 }
 
+// ============================================================================
+// 4. Predictive Institutional Engines (Bias, Liquidity Magnet, HTF Zones, ORB)
+// ============================================================================
+
+export type PredictiveBiasDirection = 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+
+export interface PredictiveBiasSummary {
+  shortTermBias: PredictiveBiasDirection;
+  shortTermDetail: string;
+  longTermBias: PredictiveBiasDirection;
+  longTermDetail: string;
+  nextLiquiditySide: 'BSL' | 'SSL';
+  nextLiquidityPrice: number | null;
+  confluenceTag: string;
+}
+
+export interface LiquidityMagnetPool {
+  kind: 'BSL' | 'SSL';
+  price: number;
+  trapLow: number;
+  trapHigh: number;
+  startTime: UTCTimestamp;
+  strength: 'STRONG' | 'HIGH';
+  touches: number;
+  label: string;
+}
+
+export interface HtfKeyZoneItem {
+  tfTag: '1H' | '4H' | '1D';
+  kind: 'SUPPLY' | 'DEMAND' | 'EQ';
+  high: number;
+  low: number;
+  mid: number;
+  startTime: UTCTimestamp;
+  label: string;
+}
+
+export interface OrbExhaustionOutput {
+  sessionName: 'ASIAN' | 'LONDON' | 'NEW YORK';
+  sessionStartTime: UTCTimestamp | null;
+  orbHigh: number | null;
+  orbLow: number | null;
+  orbMid: number | null;
+  breakoutState: 'BREAKOUT UP' | 'BREAKOUT DOWN' | 'INSIDE ORB';
+  exhaustion: {
+    active: boolean;
+    kind: 'BULLISH EXHAUSTION' | 'BEARISH EXHAUSTION' | 'NONE';
+    label: string;
+    candleTime: UTCTimestamp | null;
+    price: number | null;
+    rsi14: number;
+    strengthPct: number;
+  };
+}
+
+function calcEmaSeriesSimple(values: number[], period: number): number[] {
+  if (values.length === 0) return [];
+  const k = 2 / (period + 1);
+  const out: number[] = new Array(values.length);
+  out[0] = values[0];
+  for (let i = 1; i < values.length; i += 1) {
+    out[i] = values[i] * k + out[i - 1] * (1 - k);
+  }
+  return out;
+}
+
+function calcRsi14Last(closes: number[]): number {
+  const n = closes.length;
+  if (n < 15) return 50;
+  let gain = 0;
+  let loss = 0;
+  const start = Math.max(1, n - 45);
+  for (let i = start; i < Math.min(n, start + 14); i += 1) {
+    const d = closes[i] - closes[i - 1];
+    if (d >= 0) gain += d;
+    else loss -= d;
+  }
+  let avgGain = gain / 14;
+  let avgLoss = loss / 14;
+  for (let i = start + 14; i < n; i += 1) {
+    const d = closes[i] - closes[i - 1];
+    avgGain = (avgGain * 13 + (d > 0 ? d : 0)) / 14;
+    avgLoss = (avgLoss * 13 + (d < 0 ? -d : 0)) / 14;
+  }
+  if (avgLoss <= 1e-9) return 75;
+  const rs = avgGain / avgLoss;
+  return 100 - 100 / (1 + rs);
+}
+
+function calcAtr14Value(candles: TerminalCandle[]): number {
+  const n = candles.length;
+  if (n < 2) return 0;
+  const slice = candles.slice(-30);
+  let sum = 0;
+  for (let i = 1; i < slice.length; i += 1) {
+    const cur = slice[i];
+    const prev = slice[i - 1];
+    const tr = Math.max(
+      cur.high - cur.low,
+      Math.abs(cur.high - prev.close),
+      Math.abs(cur.low - prev.close)
+    );
+    sum += tr;
+  }
+  return sum / Math.max(1, slice.length - 1);
+}
+
+function aggregateBarsBySeconds(candles: TerminalCandle[], bucketSec: number): TerminalCandle[] {
+  if (candles.length === 0) return [];
+  const out: TerminalCandle[] = [];
+  for (let i = 0; i < candles.length; i += 1) {
+    const c = candles[i];
+    const bTime = (Math.floor(Number(c.time) / bucketSec) * bucketSec) as UTCTimestamp;
+    const prev = out[out.length - 1];
+    if (!prev || prev.time !== bTime) {
+      out.push({
+        time: bTime,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume ?? 100,
+      });
+    } else {
+      prev.high = Math.max(prev.high, c.high);
+      prev.low = Math.min(prev.low, c.low);
+      prev.close = c.close;
+      prev.volume = (prev.volume ?? 0) + (c.volume ?? 100);
+    }
+  }
+  return out;
+}
+
+export function calcLiquidityMagnetZones(
+  candles: TerminalCandle[],
+  precision: number
+): LiquidityMagnetPool[] {
+  const n = candles.length;
+  if (n < 24) return [];
+  const atr = Math.max(1e-6, calcAtr14Value(candles));
+  const currentClose = candles[n - 1].close;
+  const lookbackStart = Math.max(2, n - 180);
+  const swingHighs: Array<{ price: number; time: UTCTimestamp; idx: number }> = [];
+  const swingLows: Array<{ price: number; time: UTCTimestamp; idx: number }> = [];
+
+  for (let i = lookbackStart; i < n - 2; i += 1) {
+    const h = candles[i].high;
+    const l = candles[i].low;
+    if (
+      h >= candles[i - 1].high &&
+      h >= candles[i - 2].high &&
+      h > candles[i + 1].high &&
+      h >= candles[i + 2].high
+    ) {
+      swingHighs.push({ price: h, time: candles[i].time, idx: i });
+    }
+    if (
+      l <= candles[i - 1].low &&
+      l <= candles[i - 2].low &&
+      l < candles[i + 1].low &&
+      l <= candles[i + 2].low
+    ) {
+      swingLows.push({ price: l, time: candles[i].time, idx: i });
+    }
+  }
+
+  // Keep only un-swept highs above currentClose and un-swept lows below currentClose
+  const unsweptHighs = swingHighs.filter((sh) => {
+    if (sh.price <= currentClose) return false;
+    for (let k = sh.idx + 1; k < n; k += 1) {
+      if (candles[k].high > sh.price + atr * 0.12) return false;
+    }
+    return true;
+  });
+
+  const unsweptLows = swingLows.filter((sl) => {
+    if (sl.price >= currentClose) return false;
+    for (let k = sl.idx + 1; k < n; k += 1) {
+      if (candles[k].low < sl.price - atr * 0.12) return false;
+    }
+    return true;
+  });
+
+  const tol = atr * 0.35;
+  const result: LiquidityMagnetPool[] = [];
+
+  const clusterHighs: Array<{ price: number; touches: number; startTime: UTCTimestamp }> = [];
+  for (const sh of unsweptHighs) {
+    const match = clusterHighs.find((c) => Math.abs(c.price - sh.price) <= tol);
+    if (match) {
+      match.touches += 1;
+      match.price = Math.max(match.price, sh.price);
+    } else {
+      clusterHighs.push({ price: sh.price, touches: 1, startTime: sh.time });
+    }
+  }
+  clusterHighs.sort((a, b) => a.price - b.price);
+  for (const c of clusterHighs.slice(0, 2)) {
+    const trapH = Number((c.price + atr * 0.45).toFixed(precision));
+    result.push({
+      kind: 'BSL',
+      price: Number(c.price.toFixed(precision)),
+      trapLow: Number(c.price.toFixed(precision)),
+      trapHigh: trapH,
+      startTime: c.startTime,
+      strength: c.touches >= 2 ? 'STRONG' : 'HIGH',
+      touches: c.touches,
+      label: c.touches >= 2 ? `BSL EQH (${c.touches}x) Magnet` : 'BSL Magnet • Trap',
+    });
+  }
+
+  const clusterLows: Array<{ price: number; touches: number; startTime: UTCTimestamp }> = [];
+  for (const sl of unsweptLows) {
+    const match = clusterLows.find((c) => Math.abs(c.price - sl.price) <= tol);
+    if (match) {
+      match.touches += 1;
+      match.price = Math.min(match.price, sl.price);
+    } else {
+      clusterLows.push({ price: sl.price, touches: 1, startTime: sl.time });
+    }
+  }
+  clusterLows.sort((a, b) => b.price - a.price);
+  for (const c of clusterLows.slice(0, 2)) {
+    const trapL = Number(Math.max(1e-6, c.price - atr * 0.45).toFixed(precision));
+    result.push({
+      kind: 'SSL',
+      price: Number(c.price.toFixed(precision)),
+      trapLow: trapL,
+      trapHigh: Number(c.price.toFixed(precision)),
+      startTime: c.startTime,
+      strength: c.touches >= 2 ? 'STRONG' : 'HIGH',
+      touches: c.touches,
+      label: c.touches >= 2 ? `SSL EQL (${c.touches}x) Magnet` : 'SSL Magnet • Trap',
+    });
+  }
+
+  return result;
+}
+
+export function calcHtfKeyZones(
+  candles: TerminalCandle[],
+  timeframe: string,
+  precision: number
+): HtfKeyZoneItem[] {
+  if (candles.length < 24) return [];
+  const currentPrice = candles[candles.length - 1].close;
+  const isAlreadyHtf = timeframe === '1h' || timeframe === '4h' || timeframe === '1d';
+  const primarySec = timeframe === '4h' || timeframe === '1d' ? 86400 : isAlreadyHtf ? 14400 : 14400;
+  const secondarySec = timeframe === '4h' || timeframe === '1d' ? 14400 : 3600;
+  const primaryTag: '1H' | '4H' | '1D' = timeframe === '4h' || timeframe === '1d' ? '1D' : '4H';
+  const secondaryTag: '1H' | '4H' | '1D' = timeframe === '4h' || timeframe === '1d' ? '4H' : '1H';
+
+  const extractZones = (
+    bars: TerminalCandle[],
+    tfTag: '1H' | '4H' | '1D',
+    maxDistFactor: number
+  ): HtfKeyZoneItem[] => {
+    if (bars.length < 6) return [];
+    const slice = bars.slice(-48);
+    const atr = Math.max(1e-6, calcAtr14Value(slice));
+    const zones: HtfKeyZoneItem[] = [];
+
+    let bestSupply: HtfKeyZoneItem | null = null;
+    let bestDemand: HtfKeyZoneItem | null = null;
+    let maxH = -Infinity;
+    let minL = Infinity;
+    let eqStart = slice[0].time;
+
+    for (let i = 1; i < slice.length - 1; i += 1) {
+      const bar = slice[i];
+      const next = slice[i + 1];
+      if (bar.high > maxH) {
+        maxH = bar.high;
+        eqStart = slice[Math.max(0, i - 2)].time;
+      }
+      if (bar.low < minL) {
+        minL = bar.low;
+      }
+      const range = Math.max(1e-6, bar.high - bar.low);
+      // Bearish supply pivot before strong down impulse
+      if (bar.high > currentPrice && next.close < bar.low && range <= atr * 2.4) {
+        const zLow = Number(Math.max(bar.open, bar.close, bar.high - range * 0.48).toFixed(precision));
+        const zHigh = Number(bar.high.toFixed(precision));
+        if (!bestSupply || zLow < bestSupply.low) {
+          bestSupply = {
+            tfTag,
+            kind: 'SUPPLY',
+            high: zHigh,
+            low: zLow,
+            mid: Number(((zHigh + zLow) * 0.5).toFixed(precision)),
+            startTime: bar.time,
+            label: `${tfTag} Supply`,
+          };
+        }
+      }
+      // Bullish demand pivot before strong up impulse
+      if (bar.low < currentPrice && next.close > bar.high && range <= atr * 2.4) {
+        const zLow = Number(bar.low.toFixed(precision));
+        const zHigh = Number(Math.min(bar.open, bar.close, bar.low + range * 0.48).toFixed(precision));
+        if (!bestDemand || zHigh > bestDemand.high) {
+          bestDemand = {
+            tfTag,
+            kind: 'DEMAND',
+            high: zHigh,
+            low: zLow,
+            mid: Number(((zHigh + zLow) * 0.5).toFixed(precision)),
+            startTime: bar.time,
+            label: `${tfTag} Demand`,
+          };
+        }
+      }
+    }
+
+    if (bestSupply && Math.abs(bestSupply.low - currentPrice) <= atr * maxDistFactor) {
+      zones.push(bestSupply);
+    }
+    if (bestDemand && Math.abs(currentPrice - bestDemand.high) <= atr * maxDistFactor) {
+      zones.push(bestDemand);
+    }
+    if (Number.isFinite(maxH) && Number.isFinite(minL) && maxH > minL && tfTag === primaryTag) {
+      const eq = Number(((maxH + minL) * 0.5).toFixed(precision));
+      zones.push({
+        tfTag,
+        kind: 'EQ',
+        high: eq,
+        low: eq,
+        mid: eq,
+        startTime: eqStart,
+        label: `${tfTag} EQ`,
+      });
+    }
+    return zones;
+  };
+
+  const pBars = aggregateBarsBySeconds(candles, primarySec);
+  const sBars = aggregateBarsBySeconds(candles, secondarySec);
+  const primaryZones = extractZones(pBars, primaryTag, 6);
+  const secondaryZones = extractZones(sBars, secondaryTag, 5);
+  return [...primaryZones, ...secondaryZones].slice(0, 5);
+}
+
+export function calcPredictiveBiasSummary(
+  candles: TerminalCandle[],
+  htfSummary: HtfTrendSummary | null,
+  precision: number
+): PredictiveBiasSummary {
+  if (candles.length < 20) {
+    return {
+      shortTermBias: 'NEUTRAL',
+      shortTermDetail: 'Scanning flow',
+      longTermBias: htfSummary?.bias ?? 'NEUTRAL',
+      longTermDetail: htfSummary?.label ?? '4H / 1D',
+      nextLiquiditySide: 'BSL',
+      nextLiquidityPrice: null,
+      confluenceTag: 'WAIT',
+    };
+  }
+
+  const closes = candles.map((c) => c.close);
+  const last = candles[candles.length - 1];
+  const ema9 = calcEmaSeriesSimple(closes, 9);
+  const ema21 = calcEmaSeriesSimple(closes, 21);
+  const ema50 = calcEmaSeriesSimple(closes, 50);
+  const ema200 = calcEmaSeriesSimple(closes, Math.min(200, closes.length));
+  const rsi = calcRsi14Last(closes);
+
+  const e9 = ema9[ema9.length - 1];
+  const e21 = ema21[ema21.length - 1];
+  const e50 = ema50[ema50.length - 1];
+  const e200 = ema200[ema200.length - 1];
+  const prevE9 = ema9[Math.max(0, ema9.length - 4)];
+
+  let stScore = 0;
+  if (last.close > e9 && e9 > e21) stScore += 2;
+  else if (last.close < e9 && e9 < e21) stScore -= 2;
+  if (e9 > prevE9) stScore += 1;
+  else if (e9 < prevE9) stScore -= 1;
+  if (rsi >= 54) stScore += 1;
+  else if (rsi <= 46) stScore -= 1;
+
+  const shortTermBias: PredictiveBiasDirection =
+    stScore >= 2 ? 'BULLISH' : stScore <= -2 ? 'BEARISH' : 'NEUTRAL';
+
+  let longTermBias: PredictiveBiasDirection = htfSummary?.bias ?? 'NEUTRAL';
+  if (longTermBias === 'NEUTRAL') {
+    if (last.close > e50 && e50 >= e200) longTermBias = 'BULLISH';
+    else if (last.close < e50 && e50 <= e200) longTermBias = 'BEARISH';
+  }
+
+  const magnets = calcLiquidityMagnetZones(candles, precision);
+  const bslTarget = magnets.find((m) => m.kind === 'BSL')?.price ?? null;
+  const sslTarget = magnets.find((m) => m.kind === 'SSL')?.price ?? null;
+
+  let nextLiquiditySide: 'BSL' | 'SSL' = 'BSL';
+  let nextLiquidityPrice: number | null = null;
+  if (shortTermBias === 'BEARISH') {
+    nextLiquiditySide = sslTarget !== null ? 'SSL' : 'BSL';
+    nextLiquidityPrice = sslTarget ?? bslTarget;
+  } else if (shortTermBias === 'BULLISH') {
+    nextLiquiditySide = bslTarget !== null ? 'BSL' : 'SSL';
+    nextLiquidityPrice = bslTarget ?? sslTarget;
+  } else {
+    const distBsl = bslTarget !== null ? Math.abs(bslTarget - last.close) : Infinity;
+    const distSsl = sslTarget !== null ? Math.abs(last.close - sslTarget) : Infinity;
+    if (distSsl < distBsl) {
+      nextLiquiditySide = 'SSL';
+      nextLiquidityPrice = sslTarget;
+    } else {
+      nextLiquiditySide = 'BSL';
+      nextLiquidityPrice = bslTarget;
+    }
+  }
+
+  const aligned = shortTermBias !== 'NEUTRAL' && shortTermBias === longTermBias;
+  return {
+    shortTermBias,
+    shortTermDetail: `EMA9/21 · RSI ${Math.round(rsi)}`,
+    longTermBias,
+    longTermDetail: htfSummary?.label ?? '4H-1D Trend',
+    nextLiquiditySide,
+    nextLiquidityPrice,
+    confluenceTag: aligned ? `${shortTermBias} SYNC` : 'MTF MIXED',
+  };
+}
+
+export function calcOrbAndExhaustion(candles: TerminalCandle[]): OrbExhaustionOutput {
+  const n = candles.length;
+  if (n < 20) {
+    return {
+      sessionName: 'LONDON',
+      sessionStartTime: null,
+      orbHigh: null,
+      orbLow: null,
+      orbMid: null,
+      breakoutState: 'INSIDE ORB',
+      exhaustion: {
+        active: false,
+        kind: 'NONE',
+        label: 'Normal',
+        candleTime: null,
+        price: null,
+        rsi14: 50,
+        strengthPct: 0,
+      },
+    };
+  }
+
+  const last = candles[n - 1];
+  const lastDate = new Date(Number(last.time) * 1000);
+  const utcHour = lastDate.getUTCHours();
+  const sessionName: 'ASIAN' | 'LONDON' | 'NEW YORK' =
+    utcHour < 7 ? 'ASIAN' : utcHour < 13 ? 'LONDON' : 'NEW YORK';
+  const sessionStartHour = sessionName === 'ASIAN' ? 0 : sessionName === 'LONDON' ? 7 : 13;
+
+  const sessionStartMs = Date.UTC(
+    lastDate.getUTCFullYear(),
+    lastDate.getUTCMonth(),
+    lastDate.getUTCDate(),
+    sessionStartHour,
+    0,
+    0
+  );
+  const sessionStartSec = Math.floor(sessionStartMs / 1000);
+  const sessionBars = candles.filter((c) => Number(c.time) >= sessionStartSec);
+
+  let orbHigh: number | null = null;
+  let orbLow: number | null = null;
+  let orbMid: number | null = null;
+  let sessionStartTime: UTCTimestamp | null = null;
+  let breakoutState: 'BREAKOUT UP' | 'BREAKOUT DOWN' | 'INSIDE ORB' = 'INSIDE ORB';
+
+  const orbSeedBars = sessionBars.length >= 2 ? sessionBars.slice(0, Math.min(4, sessionBars.length)) : candles.slice(-16, -12);
+  if (orbSeedBars.length >= 2) {
+    sessionStartTime = orbSeedBars[0].time;
+    orbHigh = Math.max(...orbSeedBars.map((b) => b.high));
+    orbLow = Math.min(...orbSeedBars.map((b) => b.low));
+    orbMid = (orbHigh + orbLow) * 0.5;
+    if (last.close > orbHigh) breakoutState = 'BREAKOUT UP';
+    else if (last.close < orbLow) breakoutState = 'BREAKOUT DOWN';
+  }
+
+  // Momentum Exhaustion Detection (RSI extreme + ATR stretch + rejection wick / divergence)
+  const closes = candles.map((c) => c.close);
+  const ema20 = calcEmaSeriesSimple(closes, 20);
+  const rsi14 = calcRsi14Last(closes);
+  const atr14 = Math.max(1e-6, calcAtr14Value(candles));
+  const stretch = (last.close - ema20[ema20.length - 1]) / atr14;
+  const upperWick = last.high - Math.max(last.open, last.close);
+  const lowerWick = Math.min(last.open, last.close) - last.low;
+  const body = Math.max(1e-6, Math.abs(last.close - last.open));
+
+  let kind: 'BULLISH EXHAUSTION' | 'BEARISH EXHAUSTION' | 'NONE' = 'NONE';
+  let strengthPct = 0;
+  let exhaustBar = last;
+
+  // Check last 3 candles for top/bottom momentum exhaustion
+  for (let idx = Math.max(15, n - 3); idx < n; idx += 1) {
+    const bar = candles[idx];
+    const barRsi = calcRsi14Last(closes.slice(0, idx + 1));
+    const barStretch = (bar.close - ema20[idx]) / atr14;
+    const barUpper = bar.high - Math.max(bar.open, bar.close);
+    const barLower = Math.min(bar.open, bar.close) - bar.low;
+    const barBody = Math.max(1e-6, Math.abs(bar.close - bar.open));
+
+    if ((barRsi >= 70 && barStretch >= 1.55) || (barRsi >= 66 && barUpper > barBody * 1.25 && barStretch >= 1.2)) {
+      kind = 'BULLISH EXHAUSTION';
+      exhaustBar = bar;
+      strengthPct = Math.min(98, Math.round(62 + (barRsi - 64) * 1.4 + Math.max(0, barStretch) * 8));
+    } else if ((barRsi <= 30 && barStretch <= -1.55) || (barRsi <= 34 && barLower > barBody * 1.25 && barStretch <= -1.2)) {
+      kind = 'BEARISH EXHAUSTION';
+      exhaustBar = bar;
+      strengthPct = Math.min(98, Math.round(62 + (36 - barRsi) * 1.4 + Math.max(0, -barStretch) * 8));
+    }
+  }
+
+  // Fallback check on latest bar extreme RSI alone
+  if (kind === 'NONE' && (rsi14 >= 75 || (rsi14 >= 69 && upperWick > body * 1.5 && stretch > 1))) {
+    kind = 'BULLISH EXHAUSTION';
+    strengthPct = Math.min(95, Math.round(68 + (rsi14 - 68) * 1.5));
+  } else if (kind === 'NONE' && (rsi14 <= 25 || (rsi14 <= 31 && lowerWick > body * 1.5 && stretch < -1))) {
+    kind = 'BEARISH EXHAUSTION';
+    strengthPct = Math.min(95, Math.round(68 + (32 - rsi14) * 1.5));
+  }
+
+  return {
+    sessionName,
+    sessionStartTime,
+    orbHigh,
+    orbLow,
+    orbMid,
+    breakoutState,
+    exhaustion: {
+      active: kind !== 'NONE',
+      kind,
+      label:
+        kind === 'BULLISH EXHAUSTION'
+          ? `⚠ EXHAUSTION TOP (${strengthPct}%)`
+          : kind === 'BEARISH EXHAUSTION'
+            ? `⚠ EXHAUSTION BOT (${strengthPct}%)`
+            : 'Normal',
+      candleTime: kind !== 'NONE' ? exhaustBar.time : null,
+      price:
+        kind === 'BULLISH EXHAUSTION'
+          ? exhaustBar.high
+          : kind === 'BEARISH EXHAUSTION'
+            ? exhaustBar.low
+            : null,
+      rsi14: Math.round(rsi14),
+      strengthPct,
+    },
+  };
+}
+
+
 
 
 

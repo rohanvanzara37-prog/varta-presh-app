@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import type { AppTab, TypographySettings } from '../types/news';
 import { formatUsd } from '../utils/demoAccount';
+import { subscribeAccountTick } from '../utils/liveTickBus';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderNavProps {
@@ -42,6 +43,58 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   onRefreshCharts,
   isRefreshingCharts = false,
 }) => {
+  const pnlBtnRef = useRef<HTMLButtonElement | null>(null);
+  const pnlDotRef = useRef<HTMLSpanElement | null>(null);
+  const pnlValueRef = useRef<HTMLSpanElement | null>(null);
+  const equityBtnRef = useRef<HTMLButtonElement | null>(null);
+  const equityValueRef = useRef<HTMLSpanElement | null>(null);
+
+  useEffect(() => {
+    const applyVisuals = (eq: number, pnl: number, count: number) => {
+      const color = pnl > 0.005 ? '#10B981' : pnl < -0.005 ? '#F43F5E' : 'var(--vp-text)';
+      const borderColor =
+        pnl > 0.005
+          ? 'rgba(16,185,129,0.7)'
+          : pnl < -0.005
+            ? 'rgba(244,63,94,0.7)'
+            : 'var(--vp-border)';
+      const backgroundColor =
+        pnl > 0.005
+          ? 'rgba(16,185,129,0.16)'
+          : pnl < -0.005
+            ? 'rgba(244,63,94,0.16)'
+            : 'var(--vp-surface)';
+
+      const btn = pnlBtnRef.current;
+      if (btn) {
+        if (btn.style.borderColor !== borderColor) btn.style.borderColor = borderColor;
+        if (btn.style.backgroundColor !== backgroundColor) btn.style.backgroundColor = backgroundColor;
+        if (btn.style.color !== color) btn.style.color = color;
+      }
+      const dot = pnlDotRef.current;
+      if (dot) {
+        const dotColor = count > 0 ? color : 'var(--vp-text)';
+        if (dot.style.backgroundColor !== dotColor) dot.style.backgroundColor = dotColor;
+      }
+      const pnlVal = pnlValueRef.current;
+      if (pnlVal) {
+        const nextPnl = formatUsd(pnl, true);
+        if (pnlVal.textContent !== nextPnl) pnlVal.textContent = nextPnl;
+      }
+      const eqVal = equityValueRef.current;
+      if (eqVal) {
+        const nextEq = formatUsd(eq);
+        if (eqVal.textContent !== nextEq) eqVal.textContent = nextEq;
+        if (eqVal.style.color !== color) eqVal.style.color = color;
+      }
+    };
+
+    applyVisuals(demoEquity, demoFloatingPnl, openPositionsCount);
+    return subscribeAccountTick((payload) => {
+      applyVisuals(payload.equity, payload.floatingPnl, payload.openPositionsCount);
+    });
+  }, [demoEquity, demoFloatingPnl, openPositionsCount]);
+
   const pnlColor =
     demoFloatingPnl > 0.005 ? '#10B981' : demoFloatingPnl < -0.005 ? '#F43F5E' : 'var(--vp-text)';
 
@@ -92,6 +145,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
         <div className="flex items-center gap-1 sm:gap-2 shrink min-w-0 overflow-hidden">
           {/* Live PnL Pill */}
           <button
+            ref={pnlBtnRef}
             type="button"
             onClick={onOpenDemoDrawer}
             title={`Open Trades: ${openPositionsCount} · Floating PnL`}
@@ -113,15 +167,17 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             }}
           >
             <span
+              ref={pnlDotRef}
               className="h-1.5 w-1.5 rounded-full shrink-0"
               style={{ backgroundColor: openPositionsCount > 0 ? pnlColor : 'var(--vp-text)' }}
             />
             <span>PnL</span>
-            <span className="font-mono-tabular font-bold">{formatUsd(demoFloatingPnl, true)}</span>
+            <span ref={pnlValueRef} className="font-mono-tabular font-bold">{formatUsd(demoFloatingPnl, true)}</span>
           </button>
 
           {/* Paper Demo Balance Pill (Opens Account Dropdown/Drawer) */}
           <button
+            ref={equityBtnRef}
             type="button"
             onClick={onOpenDemoDrawer}
             aria-label={`Open Demo Account Panel (${formatUsd(demoEquity)})`}
@@ -130,7 +186,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             <span className="hidden sm:inline rounded bg-[#F59E0B]/15 border border-[#F59E0B]/55 px-1 py-0.5 text-[9px] font-extrabold tracking-wide text-[#F59E0B]">
               DEMO
             </span>
-            <span className="font-mono-tabular font-bold" style={{ color: pnlColor }}>
+            <span ref={equityValueRef} className="font-mono-tabular font-bold" style={{ color: pnlColor }}>
               {formatUsd(demoEquity)}
             </span>
             <ChevronDown className="h-3 w-3 text-[var(--vp-text)] shrink-0" />

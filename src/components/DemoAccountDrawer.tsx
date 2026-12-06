@@ -23,6 +23,7 @@ import {
   calcLotsForDollarRisk,
   calcPositionPnl,
   calcPreTradePreview,
+  computeDemoAccountMetrics,
   computeDemoPerformanceStats,
   formatUsd,
   getBidAskPrices,
@@ -35,6 +36,7 @@ import {
   type TradeEmotionTag,
   type TrailingMode,
 } from '../utils/demoAccount';
+import { getLatestBusPrices, subscribeAccountTick, subscribeSymbolTick } from '../utils/liveTickBus';
 import { exportTredauraCardPng } from '../utils/institutionalEngine';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -126,6 +128,50 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
   const [lotInputText, setLotInputText] = useState<string>(() => account.defaultLot.toFixed(2));
   const isEditingLotRef = useRef<boolean>(false);
   const [confirmingReset, setConfirmingReset] = useState<boolean>(false);
+  const [drawerBusPrices, setDrawerBusPrices] = useState<Partial<Record<SmcSymbol, number>>>(() =>
+    getLatestBusPrices()
+  );
+
+  // Sync live prices inside drawer ONLY while open (zero overhead when closed)
+  useEffect(() => {
+    if (!isOpen) return;
+    setDrawerBusPrices({ ...getLatestBusPrices() });
+    let lastFlushMs = 0;
+    let rafId: number | null = null;
+    const scheduleFlush = () => {
+      if (rafId !== null) return;
+      const now = performance.now();
+      if (now - lastFlushMs >= 90) {
+        lastFlushMs = now;
+        setDrawerBusPrices({ ...getLatestBusPrices() });
+        return;
+      }
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (performance.now() - lastFlushMs >= 90) {
+          lastFlushMs = performance.now();
+          setDrawerBusPrices({ ...getLatestBusPrices() });
+        }
+      });
+    };
+    const unsubAcct = subscribeAccountTick(scheduleFlush);
+    const unsubSym = subscribeSymbolTick(scheduleFlush);
+    return () => {
+      unsubAcct();
+      unsubSym();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [isOpen]);
+
+  const effectiveLivePrices = useMemo(
+    () => ({ ...livePrices, ...drawerBusPrices }),
+    [livePrices, drawerBusPrices]
+  );
+
+  const liveMetrics = useMemo(
+    () => (isOpen ? computeDemoAccountMetrics(account, effectiveLivePrices) : metrics),
+    [isOpen, account, effectiveLivePrices, metrics]
+  );
 
   useEffect(() => {
     setCustomBalanceInput(String(account.balance));
@@ -162,13 +208,13 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
   }, [isOpen, onClose]);
 
   const perfStats = useMemo(
-    () => computeDemoPerformanceStats(account.history, metrics.balance),
-    [account.history, metrics.balance]
+    () => computeDemoPerformanceStats(account.history, liveMetrics.balance),
+    [account.history, liveMetrics.balance]
   );
 
   const recoveryRoadmap = useMemo(
-    () => calcDrawdownRecoveryRoadmap(metrics.equity, account.propShield.maxEquity),
-    [metrics.equity, account.propShield.maxEquity]
+    () => calcDrawdownRecoveryRoadmap(liveMetrics.equity, account.propShield.maxEquity),
+    [liveMetrics.equity, account.propShield.maxEquity]
   );
 
   // SVG Equity Curve points (must stay above early return to preserve hook order)
@@ -190,7 +236,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
   if (!isOpen) return null;
 
   const spec = DEMO_SYMBOL_SPECS[orderSymbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-  const currentPrice = livePrices[orderSymbol] ?? spec.defaultPrice;
+  const currentPrice = effectiveLivePrices[orderSymbol] ?? spec.defaultPrice;
   const { bid, ask, spread } = getBidAskPrices(orderSymbol, currentPrice, { simMode: account.simMode });
 
   const bracketDist =
@@ -210,7 +256,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
     slPrice: bracketDist > 0 ? ask - bracketDist : null,
     tpPrice: bracketDist > 0 ? ask + bracketDist * 2 : null,
     leverage: account.leverage,
-    equity: metrics.equity,
+    equity: liveMetrics.equity,
   });
 
   const handlePlaceOrder = (side: 'BUY' | 'SELL') => {
@@ -374,7 +420,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
             </div>
           )}
 
-          {(marginCallActive || metrics.balance <= 0 || metrics.equity <= 0) && (
+          {(marginCallActive || liveMetrics.balance <= 0 || liveMetrics.equity <= 0) && (
             <div
               role="alert"
               className="rounded-xl border border-[#F23645]/45 bg-[#F23645]/10 px-3 py-2.5 flex items-center justify-between gap-2"
@@ -409,7 +455,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
             <div
               onClick={() => {
                 if (!editingBalanceCard) {
-                  setBalanceCardDraft(String(metrics.balance));
+                  setBalanceCardDraft(String(liveMetrics.balance));
                   setEditingBalanceCard(true);
                 }
               }}
@@ -418,7 +464,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
               onKeyDown={(e) => {
                 if (!editingBalanceCard && (e.key === 'Enter' || e.key === ' ')) {
                   e.preventDefault();
-                  setBalanceCardDraft(String(metrics.balance));
+                  setBalanceCardDraft(String(liveMetrics.balance));
                   setEditingBalanceCard(true);
                 }
               }}
@@ -491,7 +537,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                 </div>
               ) : (
                 <span className="block font-mono-tabular text-sm font-bold text-[var(--vp-text)] mt-0.5 truncate">
-                  {formatUsd(metrics.balance)}
+                  {formatUsd(liveMetrics.balance)}
                 </span>
               )}
             </div>
@@ -500,25 +546,25 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
               <span
                 className="block font-mono-tabular text-sm font-bold mt-0.5 truncate"
                 style={{
-                  color: metrics.floatingPnl > 0.005 ? '#10B981' : metrics.floatingPnl < -0.005 ? '#F43F5E' : 'var(--vp-text)',
+                  color: liveMetrics.floatingPnl > 0.005 ? '#10B981' : liveMetrics.floatingPnl < -0.005 ? '#F43F5E' : 'var(--vp-text)',
                 }}
               >
-                {formatUsd(metrics.equity)}
+                {formatUsd(liveMetrics.equity)}
               </span>
             </div>
             <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] px-3 py-2">
               <span className="block text-[10px] font-bold uppercase text-[var(--vp-text)]">Used / Free Margin</span>
               <span className="block font-mono-tabular text-xs font-bold text-[var(--vp-text)] mt-0.5 truncate">
-                {formatUsd(metrics.usedMargin)} / {formatUsd(metrics.freeMargin)}
+                {formatUsd(liveMetrics.usedMargin)} / {formatUsd(liveMetrics.freeMargin)}
               </span>
             </div>
             <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] px-3 py-2">
               <span className="block text-[10px] font-bold uppercase text-[var(--vp-text)]">Daily P&amp;L / Max DD</span>
               <span
                 className="block font-mono-tabular text-xs font-bold mt-0.5"
-                style={{ color: metrics.dailyPnlPct >= 0 ? '#10B981' : '#F43F5E' }}
+                style={{ color: liveMetrics.dailyPnlPct >= 0 ? '#10B981' : '#F43F5E' }}
               >
-                {metrics.dailyPnlPct >= 0 ? '+' : ''}{metrics.dailyPnlPct.toFixed(1)}% / -{metrics.drawdownFromPeakPct.toFixed(1)}%
+                {liveMetrics.dailyPnlPct >= 0 ? '+' : ''}{liveMetrics.dailyPnlPct.toFixed(1)}% / -{liveMetrics.drawdownFromPeakPct.toFixed(1)}%
               </span>
             </div>
           </div>
@@ -789,7 +835,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                disabled={marginCallActive || metrics.balance <= 0 || metrics.equity <= 0}
+                disabled={marginCallActive || liveMetrics.balance <= 0 || liveMetrics.equity <= 0}
                 onClick={() => handlePlaceOrder('SELL')}
                 className="flex flex-col items-center justify-center rounded-xl bg-[#F43F5E] hover:brightness-110 disabled:opacity-45 px-3 py-2 text-[#FFFFFF] shadow-[0_0_16px_rgba(244,63,94,0.55)] cursor-pointer active:scale-[0.98]"
               >
@@ -802,7 +848,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
 
               <button
                 type="button"
-                disabled={marginCallActive || metrics.balance <= 0 || metrics.equity <= 0}
+                disabled={marginCallActive || liveMetrics.balance <= 0 || liveMetrics.equity <= 0}
                 onClick={() => handlePlaceOrder('BUY')}
                 className="flex flex-col items-center justify-center rounded-xl bg-[#10B981] hover:brightness-110 disabled:opacity-45 px-3 py-2 text-[#FFFFFF] shadow-[0_0_16px_rgba(16,185,129,0.55)] cursor-pointer active:scale-[0.98]"
               >
@@ -897,7 +943,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                 ) : (
                   account.positions.map((pos) => {
                     const posSpec = DEMO_SYMBOL_SPECS[pos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-                    const mark = livePrices[pos.symbol] ?? pos.entryPrice;
+                    const mark = effectiveLivePrices[pos.symbol] ?? pos.entryPrice;
                     const pnl = calcPositionPnl(pos, mark, account.simMode);
                     const isPosProfit = pnl >= 0;
                     const draft = manualEdits[pos.id] ?? {
@@ -1089,7 +1135,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                           timeframe: `WR ${perfStats.winRatePct.toFixed(1)}%`,
                           direction: perfStats.netPnl >= 0 ? 'NET PROFIT' : 'NET DRAWDOWN',
                           confidencePct: Math.round(perfStats.winRatePct),
-                          entry: formatUsd(metrics.balance),
+                          entry: formatUsd(liveMetrics.balance),
                           sl: `PF ${perfStats.profitFactor.toFixed(2)}`,
                           tp1: formatUsd(perfStats.netPnl, true),
                           tp2: `${perfStats.wins}W / ${perfStats.losses}L`,
@@ -1319,6 +1365,14 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                 </button>
               </>
             )}
+            <span className="text-[var(--vp-border)]">•</span>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('tredaura-open-compliance'))}
+              className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+            >
+              Educational Notice
+            </button>
           </div>
           <p className="text-[9.5px] leading-tight text-[var(--vp-muted)]">
             Simulated Demo Environment — For educational &amp; chart analysis purposes only. Not financial advice.

@@ -23,6 +23,11 @@ import { NewsTerminalView } from './components/NewsTerminalView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
 import { TermsConditionsModal } from './components/TermsConditionsModal';
+import {
+  WelcomeComplianceModal,
+  hasAcceptedCompliance,
+  saveComplianceAccepted,
+} from './components/WelcomeComplianceModal';
 import type { ExecuteOrderOptions, SmcSymbol } from './components/ProSmcTerminal';
 import {
   DEFAULT_TYPOGRAPHY,
@@ -67,6 +72,7 @@ import {
   type TradeEmotionTag,
   type TrailingMode,
 } from './utils/demoAccount';
+import { getLatestBusPrices, publishAccountTickDirect } from './utils/liveTickBus';
 import { fetchAllLiveMarkets } from './utils/marketFeeds';
 import {
   getPushPermission,
@@ -195,11 +201,34 @@ export default function App() {
   const [activeMarketAsset, setActiveMarketAsset] = useState<MarketAsset | null>(null);
   const [selectedMarketSymbol, setSelectedMarketSymbol] = useState<string>('OANDA:XAUUSD');
 
-  // TREDAURA Startup Intro / Splash Screen (1.5 seconds on pure white background)
+  // TREDAURA Native-Style Startup Splash Screen (smooth fade-out on pure white background)
   const [showIntroSplash, setShowIntroSplash] = useState<boolean>(true);
+  const [splashExiting, setSplashExiting] = useState<boolean>(false);
   useEffect(() => {
-    const timer = window.setTimeout(() => setShowIntroSplash(false), 1500);
-    return () => window.clearTimeout(timer);
+    const fadeTimer = window.setTimeout(() => setSplashExiting(true), 1200);
+    const hideTimer = window.setTimeout(() => setShowIntroSplash(false), 1500);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(hideTimer);
+    };
+  }, []);
+
+  // Play Store / Amazon Appstore First-Time Educational Compliance Modal
+  const [complianceAccepted, setComplianceAccepted] = useState<boolean>(() =>
+    hasAcceptedCompliance()
+  );
+  const [complianceModalOpen, setComplianceModalOpen] = useState<boolean>(false);
+  useEffect(() => {
+    if (!showIntroSplash && !complianceAccepted) {
+      setComplianceModalOpen(true);
+    }
+  }, [showIntroSplash, complianceAccepted]);
+
+  const handleAcceptCompliance = useCallback(() => {
+    saveComplianceAccepted();
+    setComplianceAccepted(true);
+    setComplianceModalOpen(false);
+    triggerHaptic(18, demoAccountRef.current.propShield.hapticsEnabled);
   }, []);
 
   // Theme Mode (Clean White Theme default, with optional Dark switcher in settings) & Typography
@@ -257,17 +286,24 @@ export default function App() {
   });
   const [termsModalOpen, setTermsModalOpen] = useState<boolean>(false);
   const [marginCallActive, setMarginCallActive] = useState<boolean>(() => demoAccount.balance <= 0);
+  const marginCallActiveRef = useRef<boolean>(marginCallActive);
+  marginCallActiveRef.current = marginCallActive;
   const [stopOutLiquidated, setStopOutLiquidated] = useState<boolean>(false);
-  const [chartTickPrices, setChartTickPrices] = useState<Partial<Record<SmcSymbol, number>>>({});
+  const liveSymbolPricesRef = useRef<Partial<Record<SmcSymbol, number>>>({});
+  const lastLiveTickAtRef = useRef<Partial<Record<SmcSymbol, number>>>({});
+  const lastWatermarkWrittenRef = useRef<number>(demoAccount.propShield.maxEquity);
 
   useEffect(() => {
     const onOpenPrivacy = () => setPrivacyModalOpen(true);
     const onOpenTerms = () => setTermsModalOpen(true);
+    const onOpenCompliance = () => setComplianceModalOpen(true);
     window.addEventListener('tredaura-open-privacy', onOpenPrivacy);
     window.addEventListener('tredaura-open-terms', onOpenTerms);
+    window.addEventListener('tredaura-open-compliance', onOpenCompliance);
     return () => {
       window.removeEventListener('tredaura-open-privacy', onOpenPrivacy);
       window.removeEventListener('tredaura-open-terms', onOpenTerms);
+      window.removeEventListener('tredaura-open-compliance', onOpenCompliance);
     };
   }, []);
 
@@ -432,6 +468,12 @@ export default function App() {
   }, [authReady, firebaseUser]);
 
   const activeAlerts = firebaseUser ? cloudAlerts : localAlerts;
+  const activeAlertsRef = useRef(activeAlerts);
+  activeAlertsRef.current = activeAlerts;
+  const pushEnabledRef = useRef(pushEnabled);
+  pushEnabledRef.current = pushEnabled;
+  const firebaseUserRef = useRef(firebaseUser);
+  firebaseUserRef.current = firebaseUser;
 
   const loadLiveMarkets = useCallback(async () => {
     setIsRefreshingMarkets(true);
@@ -552,6 +594,7 @@ export default function App() {
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `price_alerts/${alertId}`);
       }
+      triggerHaptic([15, 25], demoAccountRef.current.propShield.hapticsEnabled);
       return;
     }
 
@@ -566,6 +609,7 @@ export default function App() {
       triggered: false,
     };
     setLocalAlerts((prev) => [newLocal, ...prev]);
+    triggerHaptic([15, 25], demoAccountRef.current.propShield.hapticsEnabled);
   };
 
   const handleDeletePriceAlert = async (alertId: string) => {
@@ -640,21 +684,7 @@ export default function App() {
     };
   }, []);
 
-  const handleLivePriceTick = useCallback((sym: SmcSymbol, price: number) => {
-    if (!Number.isFinite(price) || price <= 0) return;
-    const spec = DEMO_SYMBOL_SPECS[sym];
-    if (spec && (price > spec.defaultPrice * 4 || price < spec.defaultPrice * 0.25)) {
-      return;
-    }
-    setChartTickPrices((prev) => {
-      if (prev[sym] === price) return prev;
-      return { ...prev, [sym]: price };
-    });
-  }, []);
-
   const liveSymbolPrices = useMemo<Partial<Record<SmcSymbol, number>>>(() => {
-    // Only populate verified live prices from marketAssets & chartTickPrices so startup
-    // never computes phantom drawdown or false SL/TP/limit triggers from static defaults.
     const merged: Partial<Record<SmcSymbol, number>> = {};
     for (const asset of marketAssets) {
       if (asset.tvSymbol.includes('XAU')) merged.XAUUSD = asset.livePrice;
@@ -669,26 +699,340 @@ export default function App() {
       else if (asset.tvSymbol.includes('SPX') || asset.tvSymbol.includes('US500')) merged.US500 = asset.livePrice;
       else if (asset.tvSymbol.includes('USOIL')) merged.USOIL = asset.livePrice;
     }
-    return { ...merged, ...chartTickPrices };
-  }, [marketAssets, chartTickPrices]);
+    const now = Date.now();
+    (Object.keys(merged) as SmcSymbol[]).forEach((sym) => {
+      const lastTick = lastLiveTickAtRef.current[sym] ?? 0;
+      if (now - lastTick > 3000 && merged[sym] !== undefined) {
+        liveSymbolPricesRef.current[sym] = merged[sym];
+      }
+    });
+    return { ...merged, ...liveSymbolPricesRef.current };
+  }, [marketAssets]);
 
   const demoMetrics = useMemo(
-    () => computeDemoAccountMetrics(demoAccount, liveSymbolPrices),
+    () => computeDemoAccountMetrics(demoAccount, { ...liveSymbolPrices, ...liveSymbolPricesRef.current }),
     [demoAccount, liveSymbolPrices]
   );
 
-  // Track Max Equity high-watermark cleanly
-  useEffect(() => {
-    if (demoMetrics.equity > demoAccount.propShield.maxEquity + 0.5) {
-      setDemoAccount((prev) => ({
-        ...prev,
-        propShield: {
-          ...prev.propShield,
-          maxEquity: Number(demoMetrics.equity.toFixed(2)),
-        },
-      }));
-    }
-  }, [demoMetrics.equity, demoAccount.propShield.maxEquity]);
+  const createClosedRow = useCallback(
+    (pos: DemoPosition, closePrice: number, lotsToClose: number, closedAt: number, simMode: BrokerSimMode): DemoClosedTrade => {
+      const scaledPos = { ...pos, lots: lotsToClose };
+      const pnl = Number(calcPositionPnl(scaledPos, closePrice, simMode).toFixed(2));
+      const spec = DEMO_SYMBOL_SPECS[pos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
+      const risk = pos.initialSlDistance ? pos.initialSlDistance * lotsToClose * spec.contractSize : Math.max(5, lotsToClose * spec.defaultPrice * 0.002 * spec.contractSize);
+      const rMultiple = risk > 0 ? Number((pnl / risk).toFixed(2)) : undefined;
+      const baseRow: DemoClosedTrade = {
+        id: `${pos.id}_${closedAt}_${Math.random().toString(36).slice(2, 5)}`,
+        symbol: pos.symbol,
+        side: pos.side,
+        lots: lotsToClose,
+        entryPrice: pos.entryPrice,
+        closePrice,
+        pnl,
+        closedAt,
+        openedAt: pos.openedAt,
+        emotionTag: 'Plan',
+        rMultiple,
+      };
+      baseRow.aiReview = reviewClosedTradeWithAi(baseRow);
+      return baseRow;
+    },
+    []
+  );
+
+  // Synchronous 0ms tick evaluation: updates liveSymbolPricesRef, publishes Header/Drawer tick bus,
+  // and only triggers React setState when limits fill, SL/TP/BE triggers, Stop-Out occurs, or watermark shifts > $2.
+  const handleLivePriceTick = useCallback(
+    (sym: SmcSymbol, price: number, isBullHint?: boolean) => {
+      if (!Number.isFinite(price) || price <= 0) return;
+      const spec = DEMO_SYMBOL_SPECS[sym];
+      if (spec && (price > spec.defaultPrice * 4 || price < spec.defaultPrice * 0.25)) {
+        return;
+      }
+
+      const prevPrice = liveSymbolPricesRef.current[sym];
+      const isBull = isBullHint !== undefined ? isBullHint : prevPrice !== undefined ? price >= prevPrice : true;
+      liveSymbolPricesRef.current[sym] = price;
+      lastLiveTickAtRef.current[sym] = Date.now();
+
+      const acct = demoAccountRef.current;
+      const prices = liveSymbolPricesRef.current;
+
+      // 1. Check active price alerts for this symbol
+      if (activeAlertsRef.current.length > 0) {
+        for (const alert of activeAlertsRef.current) {
+          if (!alert.active || alert.triggered || triggeredIdsRef.current.has(alert.id)) continue;
+          const matchesSym =
+            alert.symbol.includes(sym) ||
+            (sym === 'US30' && alert.symbol.includes('DJI')) ||
+            (sym === 'US500' && alert.symbol.includes('SPX'));
+          if (!matchesSym) continue;
+          const hit = alert.condition === 'above' ? price >= alert.targetPrice : price <= alert.targetPrice;
+          if (!hit) continue;
+          triggeredIdsRef.current.add(alert.id);
+          const title = `Price Alert: ${alert.displayPair}`;
+          const body = `${alert.displayPair} hit ${price} (${alert.condition} ${alert.targetPrice})`;
+          setAlertBanner({ title, body });
+          playTradeChime('alert', acct.propShield.soundEnabled);
+          triggerHaptic([20, 30, 20], acct.propShield.hapticsEnabled);
+          if (pushEnabledRef.current) {
+            sendPushNotification({ title, body, tag: `price-${alert.id}` });
+          }
+          if (firebaseUserRef.current) {
+            updateDoc(doc(db, 'price_alerts', alert.id), {
+              active: false,
+              triggered: true,
+              updatedAt: serverTimestamp(),
+            }).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `price_alerts/${alert.id}`));
+          } else {
+            setLocalAlerts((prev) => prev.map((a) => (a.id === alert.id ? { ...a, active: false, triggered: true } : a)));
+          }
+        }
+      }
+
+      let nextAcct = acct;
+      let mutated = false;
+      let triggeredStopOut = false;
+
+      // 2. Auto-fill pending Limit Orders when price touches limit
+      if (!marginCallActiveRef.current && nextAcct.balance > 0 && nextAcct.pendingOrders.length > 0) {
+        const filledIds = new Set<string>();
+        const newlyOpened: DemoPosition[] = [];
+        for (const ord of nextAcct.pendingOrders) {
+          const mid = prices[ord.symbol];
+          if (!mid || !Number.isFinite(mid)) continue;
+          const { bid, ask } = getBidAskPrices(ord.symbol, mid, { simMode: nextAcct.simMode });
+          const execPx = ord.side === 'BUY' ? ask : bid;
+          const touched =
+            ord.triggerMode === 'above'
+              ? execPx >= ord.limitPrice
+              : ord.triggerMode === 'below'
+                ? execPx <= ord.limitPrice
+                : ord.side === 'BUY'
+                  ? ask <= ord.limitPrice
+                  : bid >= ord.limitPrice;
+          if (touched) {
+            filledIds.add(ord.id);
+            newlyOpened.push({
+              id: `limfill_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              symbol: ord.symbol,
+              side: ord.side,
+              lots: ord.lots,
+              entryPrice: ord.limitPrice,
+              openedAt: Date.now(),
+              tp: ord.tp,
+              sl: ord.sl,
+              initialSlDistance: ord.sl ? Math.abs(ord.limitPrice - ord.sl) : undefined,
+              note: ord.label ?? 'Limit Filled',
+            });
+          }
+        }
+        if (filledIds.size > 0) {
+          mutated = true;
+          playTradeChime('entry', nextAcct.propShield.soundEnabled);
+          triggerHaptic([15, 25, 15], nextAcct.propShield.hapticsEnabled);
+          nextAcct = {
+            ...nextAcct,
+            pendingOrders: nextAcct.pendingOrders.filter((o) => !filledIds.has(o.id)),
+            positions: [...newlyOpened, ...nextAcct.positions].slice(0, 40),
+          };
+        }
+      }
+
+      // 3. Auto-Breakeven (+1R), Smart Trailing SL, Trailing TP & TP/SL Execution
+      if (nextAcct.positions.length > 0) {
+        let anyPosUpdated = false;
+        const updatedPositions = nextAcct.positions.map((pos) => {
+          const mark = prices[pos.symbol];
+          if (!mark || !Number.isFinite(mark)) return pos;
+          const pSpec = DEMO_SYMBOL_SPECS[pos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
+          let nextPos = pos;
+
+          if (pos.autoBreakeven && !pos.breakevenTriggered && pos.sl !== undefined) {
+            const riskDist = pos.initialSlDistance ?? Math.abs(pos.entryPrice - pos.sl);
+            const fav = pos.side === 'BUY' ? mark - pos.entryPrice : pos.entryPrice - mark;
+            if (riskDist > 0 && fav >= riskDist) {
+              anyPosUpdated = true;
+              nextPos = {
+                ...nextPos,
+                sl: Number(pos.entryPrice.toFixed(pSpec.precision)),
+                breakevenTriggered: true,
+              };
+            }
+          }
+
+          if (nextPos.trailingDistance !== undefined && nextPos.sl !== undefined) {
+            if (nextPos.side === 'BUY') {
+              const candSl = Number((mark - nextPos.trailingDistance).toFixed(pSpec.precision));
+              if (candSl > nextPos.sl && candSl < mark) {
+                anyPosUpdated = true;
+                nextPos = { ...nextPos, sl: candSl };
+              }
+            } else {
+              const candSl = Number((mark + nextPos.trailingDistance).toFixed(pSpec.precision));
+              if (candSl < nextPos.sl && candSl > mark) {
+                anyPosUpdated = true;
+                nextPos = { ...nextPos, sl: candSl };
+              }
+            }
+          }
+
+          if (nextPos.trailingTpStep && nextPos.tp !== undefined) {
+            const distToTp = nextPos.side === 'BUY' ? nextPos.tp - mark : mark - nextPos.tp;
+            if (distToTp > 0 && distToTp <= nextPos.trailingTpStep * 0.25) {
+              anyPosUpdated = true;
+              const extendedTp =
+                nextPos.side === 'BUY'
+                  ? Number((nextPos.tp + nextPos.trailingTpStep).toFixed(pSpec.precision))
+                  : Number((nextPos.tp - nextPos.trailingTpStep).toFixed(pSpec.precision));
+              const lockSl = Number(
+                (nextPos.side === 'BUY' ? mark - nextPos.trailingTpStep * 0.6 : mark + nextPos.trailingTpStep * 0.6).toFixed(pSpec.precision)
+              );
+              nextPos = { ...nextPos, tp: extendedTp, sl: lockSl };
+            }
+          }
+
+          return nextPos;
+        });
+
+        const triggeredIds = new Set<string>();
+        let anyTpHit = false;
+        for (const pos of updatedPositions) {
+          const mid = prices[pos.symbol];
+          if (!mid || !Number.isFinite(mid)) continue;
+          const { bid, ask } = getBidAskPrices(pos.symbol, mid, { simMode: nextAcct.simMode });
+          if (pos.side === 'BUY') {
+            const hitTp = pos.tp !== undefined && bid >= pos.tp;
+            const hitSl = pos.sl !== undefined && bid <= pos.sl;
+            if (hitTp || hitSl) {
+              if (hitTp) anyTpHit = true;
+              triggeredIds.add(pos.id);
+            }
+          } else {
+            const hitTp = pos.tp !== undefined && ask <= pos.tp;
+            const hitSl = pos.sl !== undefined && ask >= pos.sl;
+            if (hitTp || hitSl) {
+              if (hitTp) anyTpHit = true;
+              triggeredIds.add(pos.id);
+            }
+          }
+        }
+
+        if (anyPosUpdated || triggeredIds.size > 0) {
+          mutated = true;
+          if (triggeredIds.size > 0) {
+            playTradeChime(anyTpHit ? 'tp' : 'sl', nextAcct.propShield.soundEnabled);
+            triggerHaptic(anyTpHit ? [20, 40, 20] : 40, nextAcct.propShield.hapticsEnabled);
+          }
+          let realized = 0;
+          const closedRows: DemoClosedTrade[] = [];
+          const remaining: DemoPosition[] = [];
+          const now = Date.now();
+          for (const uPos of updatedPositions) {
+            if (!triggeredIds.has(uPos.id)) {
+              remaining.push(uPos);
+              continue;
+            }
+            const pSpec = DEMO_SYMBOL_SPECS[uPos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
+            const closePrice = prices[uPos.symbol] ?? uPos.entryPrice ?? pSpec.defaultPrice;
+            const row = createClosedRow(uPos, closePrice, uPos.lots, now, nextAcct.simMode);
+            if (Number.isFinite(row.pnl)) realized += row.pnl;
+            closedRows.push(row);
+          }
+          const nextBalance = Number.isFinite(nextAcct.balance + realized)
+            ? Math.max(0, Number((nextAcct.balance + realized).toFixed(2)))
+            : nextAcct.balance;
+          nextAcct = {
+            ...nextAcct,
+            balance: nextBalance,
+            positions: remaining,
+            history: closedRows.length > 0 ? [...closedRows, ...nextAcct.history].slice(0, 150) : nextAcct.history,
+          };
+        }
+      }
+
+      // 4. Compute live metrics & check Auto-Liquidation Stop-Out (Equity <= 0 or Margin Level < 20%)
+      let liveMetrics = computeDemoAccountMetrics(nextAcct, prices);
+      if (nextAcct.positions.length > 0) {
+        const equityZeroOrNegative = liveMetrics.equity <= 0;
+        const marginLevelBreached =
+          liveMetrics.usedMargin > 0.01 &&
+          liveMetrics.marginLevelPct !== null &&
+          liveMetrics.marginLevelPct < 20;
+
+        if (equityZeroOrNegative || marginLevelBreached) {
+          mutated = true;
+          triggeredStopOut = true;
+          playTradeChime('sl', nextAcct.propShield.soundEnabled);
+          triggerHaptic([60, 40, 80], nextAcct.propShield.hapticsEnabled);
+          let totalRealized = 0;
+          const now = Date.now();
+          const liquidatedRows: DemoClosedTrade[] = nextAcct.positions.map((pos) => {
+            const pSpec = DEMO_SYMBOL_SPECS[pos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
+            const markPrice = prices[pos.symbol] ?? pos.entryPrice ?? pSpec.defaultPrice;
+            const baseRow = createClosedRow(pos, markPrice, pos.lots, now, nextAcct.simMode);
+            if (Number.isFinite(baseRow.pnl)) totalRealized += baseRow.pnl;
+            return {
+              ...baseRow,
+              aiReview: 'Stop-Out Liquidation (<20% Margin Level or $0 Equity). Always cap lot risk & keep a protective SL.',
+            };
+          });
+          const computedNext = Number((nextAcct.balance + totalRealized).toFixed(2));
+          const clampedBalance = equityZeroOrNegative || !Number.isFinite(computedNext) || computedNext <= 0 ? 0 : Math.max(0, computedNext);
+          nextAcct = {
+            ...nextAcct,
+            balance: clampedBalance,
+            positions: [],
+            pendingOrders: clampedBalance <= 0 ? [] : nextAcct.pendingOrders,
+            history: [...liquidatedRows, ...nextAcct.history].slice(0, 150),
+          };
+          liveMetrics = computeDemoAccountMetrics(nextAcct, prices);
+        }
+      }
+
+      // 5. High-Watermark check (batch > $2 moves to keep ticks zero-render)
+      if (
+        liveMetrics.equity > nextAcct.propShield.maxEquity + 2 &&
+        liveMetrics.equity > lastWatermarkWrittenRef.current + 2
+      ) {
+        mutated = true;
+        const roundedEq = Number(liveMetrics.equity.toFixed(2));
+        lastWatermarkWrittenRef.current = roundedEq;
+        nextAcct = {
+          ...nextAcct,
+          propShield: {
+            ...nextAcct.propShield,
+            maxEquity: roundedEq,
+          },
+        };
+      }
+
+      if (mutated) {
+        demoAccountRef.current = nextAcct;
+        setDemoAccount(nextAcct);
+        if (triggeredStopOut) {
+          setStopOutLiquidated(true);
+          marginCallActiveRef.current = true;
+          setMarginCallActive(true);
+        }
+      }
+
+      // 6. Publish direct zero-render account update to HeaderNav & open DemoAccountDrawer
+      publishAccountTickDirect({
+        equity: liveMetrics.equity,
+        floatingPnl: liveMetrics.floatingPnl,
+        balance: nextAcct.balance,
+        usedMargin: liveMetrics.usedMargin,
+        marginLevelPct: liveMetrics.marginLevelPct,
+        openPositionsCount: nextAcct.positions.length,
+        symbol: sym,
+        price,
+        isBull,
+        simMode: nextAcct.simMode,
+      });
+    },
+    [createClosedRow]
+  );
 
   const activeDemoSymbol = useMemo<SmcSymbol>(() => {
     if (selectedMarketSymbol.includes('GBPUSD')) return 'GBPUSD';
@@ -724,12 +1068,16 @@ export default function App() {
 
   const handleExecuteDemoOrder = useCallback(
     (sym: SmcSymbol, side: 'BUY' | 'SELL', lots: number, opts?: ExecuteOrderOptions): string | null => {
-      if (marginCallActive || demoAccount.balance <= 0 || demoMetrics.equity <= 0) {
+      const acct = demoAccountRef.current;
+      const livePricesNow = { ...liveSymbolPrices, ...getLatestBusPrices(), ...liveSymbolPricesRef.current };
+      const liveMetricsNow = computeDemoAccountMetrics(acct, livePricesNow);
+
+      if (marginCallActiveRef.current || acct.balance <= 0 || liveMetricsNow.equity <= 0) {
         return 'Margin Call: Balance Depleted — Reset $1,000 Demo';
       }
 
       // Revenge-trade / overtrading guard
-      const recent2 = demoAccount.history.slice(0, 2);
+      const recent2 = acct.history.slice(0, 2);
       const isRevengeRisk =
         recent2.length === 2 &&
         recent2[0].pnl < 0 &&
@@ -738,11 +1086,11 @@ export default function App() {
 
       const cleanLots = Number.isFinite(lots) ? Math.max(0.01, Number(lots.toFixed(2))) : 0.01;
       const spec = DEMO_SYMBOL_SPECS[sym] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-      const midPrice = liveSymbolPrices[sym] ?? spec.defaultPrice;
-      const { bid, ask } = getBidAskPrices(sym, midPrice, { simMode: demoAccount.simMode });
+      const midPrice = livePricesNow[sym] ?? spec.defaultPrice;
+      const { bid, ask } = getBidAskPrices(sym, midPrice, { simMode: acct.simMode });
       const entryPrice = side === 'BUY' ? ask : bid;
-      const reqMargin = calcRequiredMargin(sym, cleanLots, entryPrice, demoAccount.leverage);
-      if (reqMargin > demoMetrics.freeMargin) {
+      const reqMargin = calcRequiredMargin(sym, cleanLots, entryPrice, acct.leverage);
+      if (reqMargin > liveMetricsNow.freeMargin) {
         return `Insufficient free margin (need $${reqMargin.toFixed(2)})`;
       }
 
@@ -774,8 +1122,8 @@ export default function App() {
         defaultLot: cleanLots,
         positions: [newPos, ...prev.positions].slice(0, 40),
       }));
-      playTradeChime('entry', demoAccount.propShield.soundEnabled);
-      triggerHaptic(40, demoAccount.propShield.hapticsEnabled);
+      playTradeChime('entry', acct.propShield.soundEnabled);
+      triggerHaptic(40, acct.propShield.hapticsEnabled);
       setOrderToast({
         id: Date.now(),
         side,
@@ -790,18 +1138,7 @@ export default function App() {
       }
       return null;
     },
-    [
-      marginCallActive,
-      demoAccount.balance,
-      demoAccount.leverage,
-      demoAccount.simMode,
-      demoAccount.history,
-      demoAccount.propShield.soundEnabled,
-      demoAccount.propShield.hapticsEnabled,
-      demoMetrics.equity,
-      demoMetrics.freeMargin,
-      liveSymbolPrices,
-    ]
+    [liveSymbolPrices]
   );
 
   const handlePlaceLimitOrder = useCallback(
@@ -814,14 +1151,16 @@ export default function App() {
       sl?: number,
       label?: string
     ): string | null => {
-      if (marginCallActive || demoAccount.balance <= 0) {
+      const acct = demoAccountRef.current;
+      if (marginCallActiveRef.current || acct.balance <= 0) {
         return 'Balance Depleted — Reset Demo Account first';
       }
       const spec = DEMO_SYMBOL_SPECS[sym] ?? DEMO_SYMBOL_SPECS.XAUUSD;
       const cleanLots = Number.isFinite(lots) ? Math.max(0.01, Number(lots.toFixed(2))) : 0.01;
       const cleanLimit = Number(limitPrice.toFixed(spec.precision));
-      const midPrice = liveSymbolPrices[sym] ?? spec.defaultPrice;
-      const { bid, ask } = getBidAskPrices(sym, midPrice, { simMode: demoAccount.simMode });
+      const midPrice =
+        liveSymbolPricesRef.current[sym] ?? getLatestBusPrices()[sym] ?? liveSymbolPrices[sym] ?? spec.defaultPrice;
+      const { bid, ask } = getBidAskPrices(sym, midPrice, { simMode: acct.simMode });
       const refPrice = side === 'BUY' ? ask : bid;
       const triggerMode: 'above' | 'below' = cleanLimit >= refPrice ? 'above' : 'below';
       const order: DemoLimitOrder = {
@@ -840,11 +1179,11 @@ export default function App() {
         ...prev,
         pendingOrders: [order, ...prev.pendingOrders].slice(0, 30),
       }));
-      playTradeChime('entry', demoAccount.propShield.soundEnabled);
-      triggerHaptic(12, demoAccount.propShield.hapticsEnabled);
+      playTradeChime('entry', acct.propShield.soundEnabled);
+      triggerHaptic(12, acct.propShield.hapticsEnabled);
       return null;
     },
-    [marginCallActive, demoAccount.balance, demoAccount.simMode, demoAccount.propShield.soundEnabled, demoAccount.propShield.hapticsEnabled, liveSymbolPrices]
+    [liveSymbolPrices]
   );
 
   const handleCancelLimitOrder = useCallback((orderId: string) => {
@@ -854,41 +1193,21 @@ export default function App() {
     }));
   }, []);
 
-  const createClosedRow = useCallback(
-    (pos: DemoPosition, closePrice: number, lotsToClose: number, closedAt: number, simMode: BrokerSimMode): DemoClosedTrade => {
-      const scaledPos = { ...pos, lots: lotsToClose };
-      const pnl = Number(calcPositionPnl(scaledPos, closePrice, simMode).toFixed(2));
-      const spec = DEMO_SYMBOL_SPECS[pos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-      const risk = pos.initialSlDistance ? pos.initialSlDistance * lotsToClose * spec.contractSize : Math.max(5, lotsToClose * spec.defaultPrice * 0.002 * spec.contractSize);
-      const rMultiple = risk > 0 ? Number((pnl / risk).toFixed(2)) : undefined;
-      const baseRow: DemoClosedTrade = {
-        id: `${pos.id}_${closedAt}_${Math.random().toString(36).slice(2, 5)}`,
-        symbol: pos.symbol,
-        side: pos.side,
-        lots: lotsToClose,
-        entryPrice: pos.entryPrice,
-        closePrice,
-        pnl,
-        closedAt,
-        openedAt: pos.openedAt,
-        emotionTag: 'Plan',
-        rMultiple,
-      };
-      baseRow.aiReview = reviewClosedTradeWithAi(baseRow);
-      return baseRow;
-    },
-    []
-  );
-
   const handleCloseDemoPosition = useCallback(
     (positionId: string) => {
       setDemoAccount((prev) => {
         const target = prev.positions.find((p) => p.id === positionId);
         if (!target) return prev;
         const spec = DEMO_SYMBOL_SPECS[target.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-        const closePrice = liveSymbolPrices[target.symbol] ?? target.entryPrice ?? spec.defaultPrice;
+        const closePrice =
+          liveSymbolPricesRef.current[target.symbol] ??
+          getLatestBusPrices()[target.symbol] ??
+          liveSymbolPrices[target.symbol] ??
+          target.entryPrice ??
+          spec.defaultPrice;
         const row = createClosedRow(target, closePrice, target.lots, Date.now(), prev.simMode);
         playTradeChime(row.pnl >= 0 ? 'tp' : 'sl', prev.propShield.soundEnabled);
+        triggerHaptic(row.pnl >= 0 ? [20, 35, 20] : 35, prev.propShield.hapticsEnabled);
         return {
           ...prev,
           balance: Math.max(0, Number((prev.balance + row.pnl).toFixed(2))),
@@ -906,11 +1225,16 @@ export default function App() {
         const target = prev.positions.find((p) => p.id === positionId);
         if (!target) return prev;
         const closeLots = Number((target.lots * pct).toFixed(2));
+        const spec = DEMO_SYMBOL_SPECS[target.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
+        const closePrice =
+          liveSymbolPricesRef.current[target.symbol] ??
+          getLatestBusPrices()[target.symbol] ??
+          liveSymbolPrices[target.symbol] ??
+          target.entryPrice ??
+          spec.defaultPrice;
         if (closeLots < 0.01 || target.lots - closeLots < 0.01) {
-          // Close entire position if too small to split
-          const spec = DEMO_SYMBOL_SPECS[target.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-          const closePrice = liveSymbolPrices[target.symbol] ?? target.entryPrice ?? spec.defaultPrice;
           const row = createClosedRow(target, closePrice, target.lots, Date.now(), prev.simMode);
+          triggerHaptic(22, prev.propShield.hapticsEnabled);
           return {
             ...prev,
             balance: Math.max(0, Number((prev.balance + row.pnl).toFixed(2))),
@@ -919,10 +1243,9 @@ export default function App() {
           };
         }
         const remLots = Number((target.lots - closeLots).toFixed(2));
-        const spec = DEMO_SYMBOL_SPECS[target.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-        const closePrice = liveSymbolPrices[target.symbol] ?? target.entryPrice ?? spec.defaultPrice;
         const row = createClosedRow(target, closePrice, closeLots, Date.now(), prev.simMode);
         playTradeChime('tp', prev.propShield.soundEnabled);
+        triggerHaptic(22, prev.propShield.hapticsEnabled);
         return {
           ...prev,
           balance: Math.max(0, Number((prev.balance + row.pnl).toFixed(2))),
@@ -940,7 +1263,12 @@ export default function App() {
         const target = prev.positions.find((p) => p.id === positionId);
         if (!target) return prev;
         const spec = DEMO_SYMBOL_SPECS[target.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-        const mid = liveSymbolPrices[target.symbol] ?? target.entryPrice ?? spec.defaultPrice;
+        const mid =
+          liveSymbolPricesRef.current[target.symbol] ??
+          getLatestBusPrices()[target.symbol] ??
+          liveSymbolPrices[target.symbol] ??
+          target.entryPrice ??
+          spec.defaultPrice;
         const { bid, ask } = getBidAskPrices(target.symbol, mid, { simMode: prev.simMode });
         const closed = createClosedRow(target, mid, target.lots, Date.now(), prev.simMode);
         const revSide: 'BUY' | 'SELL' = target.side === 'BUY' ? 'SELL' : 'BUY';
@@ -954,6 +1282,7 @@ export default function App() {
           openedAt: Date.now(),
         };
         playTradeChime('entry', prev.propShield.soundEnabled);
+        triggerHaptic(32, prev.propShield.hapticsEnabled);
         return {
           ...prev,
           balance: Math.max(0, Number((prev.balance + closed.pnl).toFixed(2))),
@@ -971,7 +1300,12 @@ export default function App() {
         const target = prev.positions.find((p) => p.id === positionId);
         if (!target) return prev;
         const spec = DEMO_SYMBOL_SPECS[target.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-        const mid = liveSymbolPrices[target.symbol] ?? target.entryPrice ?? spec.defaultPrice;
+        const mid =
+          liveSymbolPricesRef.current[target.symbol] ??
+          getLatestBusPrices()[target.symbol] ??
+          liveSymbolPrices[target.symbol] ??
+          target.entryPrice ??
+          spec.defaultPrice;
         const { bid, ask } = getBidAskPrices(target.symbol, mid, { simMode: prev.simMode });
         const hedgeSide: 'BUY' | 'SELL' = target.side === 'BUY' ? 'SELL' : 'BUY';
         const hedgePos: DemoPosition = {
@@ -986,6 +1320,7 @@ export default function App() {
           note: 'Hedge Lock',
         };
         playTradeChime('entry', prev.propShield.soundEnabled);
+        triggerHaptic(28, prev.propShield.hapticsEnabled);
         return {
           ...prev,
           positions: [hedgePos, ...prev.positions].slice(0, 40),
@@ -1002,11 +1337,17 @@ export default function App() {
       const now = Date.now();
       const closedRows = prev.positions.map((pos) => {
         const spec = DEMO_SYMBOL_SPECS[pos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-        const closePrice = liveSymbolPrices[pos.symbol] ?? pos.entryPrice ?? spec.defaultPrice;
+        const closePrice =
+          liveSymbolPricesRef.current[pos.symbol] ??
+          getLatestBusPrices()[pos.symbol] ??
+          liveSymbolPrices[pos.symbol] ??
+          pos.entryPrice ??
+          spec.defaultPrice;
         const row = createClosedRow(pos, closePrice, pos.lots, now, prev.simMode);
         totalPnl += row.pnl;
         return row;
       });
+      triggerHaptic(35, prev.propShield.hapticsEnabled);
       return {
         ...prev,
         balance: Math.max(0, Number((prev.balance + totalPnl).toFixed(2))),
@@ -1024,7 +1365,12 @@ export default function App() {
       const kept: DemoPosition[] = [];
       for (const pos of prev.positions) {
         const spec = DEMO_SYMBOL_SPECS[pos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-        const mark = liveSymbolPrices[pos.symbol] ?? pos.entryPrice ?? spec.defaultPrice;
+        const mark =
+          liveSymbolPricesRef.current[pos.symbol] ??
+          getLatestBusPrices()[pos.symbol] ??
+          liveSymbolPrices[pos.symbol] ??
+          pos.entryPrice ??
+          spec.defaultPrice;
         const pnl = calcPositionPnl(pos, mark, prev.simMode);
         if (pnl > 0) {
           const row = createClosedRow(pos, mark, pos.lots, now, prev.simMode);
@@ -1036,6 +1382,7 @@ export default function App() {
       }
       if (closed.length === 0) return prev;
       playTradeChime('tp', prev.propShield.soundEnabled);
+      triggerHaptic([20, 35, 20], prev.propShield.hapticsEnabled);
       return {
         ...prev,
         balance: Math.max(0, Number((prev.balance + realized).toFixed(2))),
@@ -1053,7 +1400,12 @@ export default function App() {
       const kept: DemoPosition[] = [];
       for (const pos of prev.positions) {
         const spec = DEMO_SYMBOL_SPECS[pos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-        const mark = liveSymbolPrices[pos.symbol] ?? pos.entryPrice ?? spec.defaultPrice;
+        const mark =
+          liveSymbolPricesRef.current[pos.symbol] ??
+          getLatestBusPrices()[pos.symbol] ??
+          liveSymbolPrices[pos.symbol] ??
+          pos.entryPrice ??
+          spec.defaultPrice;
         const pnl = calcPositionPnl(pos, mark, prev.simMode);
         if (pnl < 0) {
           const row = createClosedRow(pos, mark, pos.lots, now, prev.simMode);
@@ -1166,7 +1518,12 @@ export default function App() {
             return { ...pos, trailingDistance: undefined };
           }
           const spec = DEMO_SYMBOL_SPECS[pos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-          const mark = liveSymbolPrices[pos.symbol] ?? pos.entryPrice ?? spec.defaultPrice;
+          const mark =
+            liveSymbolPricesRef.current[pos.symbol] ??
+            getLatestBusPrices()[pos.symbol] ??
+            liveSymbolPrices[pos.symbol] ??
+            pos.entryPrice ??
+            spec.defaultPrice;
           const baseDist = Math.abs(mark - pos.sl);
           const mult = mode === 'atr' ? 1.25 : mode === 'ema20' ? 0.9 : mode === 'swing' ? 1.1 : 1;
           const minStep = Math.max(spec.defaultPrice * 0.0005, baseDist * mult);
@@ -1181,228 +1538,24 @@ export default function App() {
     [liveSymbolPrices]
   );
 
-  // Auto-fill pending Limit Orders when price touches limit (skip if depleted/liquidated)
+  // Publish account snapshot on non-tick account changes (balance reset, leverage, manual close, etc.)
   useEffect(() => {
-    if (marginCallActive || demoAccount.balance <= 0 || demoMetrics.equity <= 0 || demoAccount.pendingOrders.length === 0) return;
-    const filledIds = new Set<string>();
-    const newlyOpened: DemoPosition[] = [];
-
-    for (const ord of demoAccount.pendingOrders) {
-      const mid = liveSymbolPrices[ord.symbol];
-      if (!mid || !Number.isFinite(mid)) continue;
-      const { bid, ask } = getBidAskPrices(ord.symbol, mid, { simMode: demoAccount.simMode });
-      const execPx = ord.side === 'BUY' ? ask : bid;
-      const touched =
-        ord.triggerMode === 'above'
-          ? execPx >= ord.limitPrice
-          : ord.triggerMode === 'below'
-            ? execPx <= ord.limitPrice
-            : ord.side === 'BUY'
-              ? ask <= ord.limitPrice
-              : bid >= ord.limitPrice;
-      if (touched) {
-        filledIds.add(ord.id);
-        newlyOpened.push({
-          id: `limfill_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          symbol: ord.symbol,
-          side: ord.side,
-          lots: ord.lots,
-          entryPrice: ord.limitPrice,
-          openedAt: Date.now(),
-          tp: ord.tp,
-          sl: ord.sl,
-          initialSlDistance: ord.sl ? Math.abs(ord.limitPrice - ord.sl) : undefined,
-          note: ord.label ?? 'Limit Filled',
-        });
-      }
-    }
-
-    if (filledIds.size === 0) return;
-    playTradeChime('entry', demoAccount.propShield.soundEnabled);
-    triggerHaptic([15, 25, 15], demoAccount.propShield.hapticsEnabled);
-    setDemoAccount((prev) => ({
-      ...prev,
-      pendingOrders: prev.pendingOrders.filter((o) => !filledIds.has(o.id)),
-      positions: [...newlyOpened, ...prev.positions].slice(0, 40),
-    }));
-  }, [liveSymbolPrices, demoAccount.pendingOrders, demoAccount.simMode, demoAccount.propShield.soundEnabled, demoAccount.propShield.hapticsEnabled]);
-
-  // Auto-Breakeven (+1R), Smart Trailing SL, Trailing TP & TP/SL Execution
-  useEffect(() => {
-    if (demoAccount.positions.length === 0) return;
-
-    let anyUpdated = false;
-    const updatedPositions = demoAccount.positions.map((pos) => {
-      const mark = liveSymbolPrices[pos.symbol];
-      if (!mark || !Number.isFinite(mark)) return pos;
-      const spec = DEMO_SYMBOL_SPECS[pos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-      let nextPos = pos;
-
-      // Auto-Breakeven at +1R
-      if (pos.autoBreakeven && !pos.breakevenTriggered && pos.sl !== undefined) {
-        const riskDist = pos.initialSlDistance ?? Math.abs(pos.entryPrice - pos.sl);
-        const fav = pos.side === 'BUY' ? mark - pos.entryPrice : pos.entryPrice - mark;
-        if (riskDist > 0 && fav >= riskDist) {
-          anyUpdated = true;
-          nextPos = {
-            ...nextPos,
-            sl: Number(pos.entryPrice.toFixed(spec.precision)),
-            breakevenTriggered: true,
-          };
-        }
-      }
-
-      // Trailing SL
-      if (nextPos.trailingDistance !== undefined && nextPos.sl !== undefined) {
-        if (nextPos.side === 'BUY') {
-          const candSl = Number((mark - nextPos.trailingDistance).toFixed(spec.precision));
-          if (candSl > nextPos.sl && candSl < mark) {
-            anyUpdated = true;
-            nextPos = { ...nextPos, sl: candSl };
-          }
-        } else {
-          const candSl = Number((mark + nextPos.trailingDistance).toFixed(spec.precision));
-          if (candSl < nextPos.sl && candSl > mark) {
-            anyUpdated = true;
-            nextPos = { ...nextPos, sl: candSl };
-          }
-        }
-      }
-
-      // Dynamic Trailing TP extension when price reaches 90% to TP
-      if (nextPos.trailingTpStep && nextPos.tp !== undefined) {
-        const distToTp = nextPos.side === 'BUY' ? nextPos.tp - mark : mark - nextPos.tp;
-        if (distToTp > 0 && distToTp <= nextPos.trailingTpStep * 0.25) {
-          anyUpdated = true;
-          const extendedTp =
-            nextPos.side === 'BUY'
-              ? Number((nextPos.tp + nextPos.trailingTpStep).toFixed(spec.precision))
-              : Number((nextPos.tp - nextPos.trailingTpStep).toFixed(spec.precision));
-          const lockSl = Number(
-            (nextPos.side === 'BUY' ? mark - nextPos.trailingTpStep * 0.6 : mark + nextPos.trailingTpStep * 0.6).toFixed(spec.precision)
-          );
-          nextPos = { ...nextPos, tp: extendedTp, sl: lockSl };
-        }
-      }
-
-      return nextPos;
+    const prices = { ...liveSymbolPrices, ...liveSymbolPricesRef.current };
+    const m = computeDemoAccountMetrics(demoAccount, prices);
+    const symPrice = prices[activeDemoSymbol] ?? DEMO_SYMBOL_SPECS[activeDemoSymbol]?.defaultPrice ?? 0;
+    publishAccountTickDirect({
+      equity: m.equity,
+      floatingPnl: m.floatingPnl,
+      balance: demoAccount.balance,
+      usedMargin: m.usedMargin,
+      marginLevelPct: m.marginLevelPct,
+      openPositionsCount: demoAccount.positions.length,
+      symbol: activeDemoSymbol,
+      price: symPrice,
+      isBull: true,
+      simMode: demoAccount.simMode,
     });
-
-    const triggeredIds = new Set<string>();
-    let anyTpHit = false;
-    for (const pos of updatedPositions) {
-      const mid = liveSymbolPrices[pos.symbol];
-      if (!mid || !Number.isFinite(mid)) continue;
-      const { bid, ask } = getBidAskPrices(pos.symbol, mid, { simMode: demoAccount.simMode });
-      if (pos.side === 'BUY') {
-        const hitTp = pos.tp !== undefined && bid >= pos.tp;
-        const hitSl = pos.sl !== undefined && bid <= pos.sl;
-        if (hitTp || hitSl) {
-          if (hitTp) anyTpHit = true;
-          triggeredIds.add(pos.id);
-        }
-      } else {
-        const hitTp = pos.tp !== undefined && ask <= pos.tp;
-        const hitSl = pos.sl !== undefined && ask >= pos.sl;
-        if (hitTp || hitSl) {
-          if (hitTp) anyTpHit = true;
-          triggeredIds.add(pos.id);
-        }
-      }
-    }
-
-    if (!anyUpdated && triggeredIds.size === 0) return;
-    if (triggeredIds.size > 0) {
-      playTradeChime(anyTpHit ? 'tp' : 'sl', demoAccount.propShield.soundEnabled);
-      triggerHaptic(anyTpHit ? [20, 40, 20] : 40, demoAccount.propShield.hapticsEnabled);
-    }
-
-    setDemoAccount((prev) => {
-      let realized = 0;
-      const closedRows: DemoClosedTrade[] = [];
-      const remaining: DemoPosition[] = [];
-      const now = Date.now();
-      for (const pos of prev.positions) {
-        const uPos = updatedPositions.find((p) => p.id === pos.id) ?? pos;
-        if (!triggeredIds.has(uPos.id)) {
-          remaining.push(uPos);
-          continue;
-        }
-        const spec = DEMO_SYMBOL_SPECS[uPos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-        const closePrice = liveSymbolPrices[uPos.symbol] ?? uPos.entryPrice ?? spec.defaultPrice;
-        const row = createClosedRow(uPos, closePrice, uPos.lots, now, prev.simMode);
-        if (Number.isFinite(row.pnl)) {
-          realized += row.pnl;
-        }
-        closedRows.push(row);
-      }
-      const nextBalance = Number.isFinite(prev.balance + realized)
-        ? Math.max(0, Number((prev.balance + realized).toFixed(2)))
-        : prev.balance;
-      return {
-        ...prev,
-        balance: nextBalance,
-        positions: remaining,
-        history: closedRows.length > 0 ? [...closedRows, ...prev.history].slice(0, 150) : prev.history,
-      };
-    });
-  }, [liveSymbolPrices, demoAccount.positions, demoAccount.simMode, demoAccount.propShield.soundEnabled, demoAccount.propShield.hapticsEnabled, createClosedRow]);
-
-  // Auto-Liquidation (Stop-Out) Engine: Check Equity <= 0 or Margin Level < 20% on every live tick
-  useEffect(() => {
-    if (demoAccount.positions.length === 0) return;
-    const equityZeroOrNegative = demoMetrics.equity <= 0;
-    const marginLevelBreached =
-      demoMetrics.usedMargin > 0.01 &&
-      demoMetrics.marginLevelPct !== null &&
-      demoMetrics.marginLevelPct < 20;
-
-    if (!equityZeroOrNegative && !marginLevelBreached) return;
-
-    playTradeChime('sl', demoAccount.propShield.soundEnabled);
-    triggerHaptic([60, 40, 80], demoAccount.propShield.hapticsEnabled);
-
-    setDemoAccount((prev) => {
-      if (prev.positions.length === 0) return prev;
-      let totalRealized = 0;
-      const now = Date.now();
-      const liquidatedRows: DemoClosedTrade[] = prev.positions.map((pos) => {
-        const spec = DEMO_SYMBOL_SPECS[pos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-        const markPrice = liveSymbolPrices[pos.symbol] ?? pos.entryPrice ?? spec.defaultPrice;
-        const baseRow = createClosedRow(pos, markPrice, pos.lots, now, prev.simMode);
-        if (Number.isFinite(baseRow.pnl)) {
-          totalRealized += baseRow.pnl;
-        }
-        return {
-          ...baseRow,
-          aiReview: 'Stop-Out Liquidation (<20% Margin Level or $0 Equity). Always cap lot risk & keep a protective SL.',
-        };
-      });
-
-      const computedNext = Number((prev.balance + totalRealized).toFixed(2));
-      const clampedBalance = equityZeroOrNegative || !Number.isFinite(computedNext) || computedNext <= 0 ? 0 : Math.max(0, computedNext);
-
-      return {
-        ...prev,
-        balance: clampedBalance,
-        positions: [],
-        pendingOrders: clampedBalance <= 0 ? [] : prev.pendingOrders,
-        history: [...liquidatedRows, ...prev.history].slice(0, 150),
-      };
-    });
-
-    setStopOutLiquidated(true);
-    setMarginCallActive(true);
-  }, [
-    demoAccount.positions,
-    demoAccount.propShield.soundEnabled,
-    demoAccount.propShield.hapticsEnabled,
-    demoMetrics.equity,
-    demoMetrics.usedMargin,
-    demoMetrics.marginLevelPct,
-    liveSymbolPrices,
-    createClosedRow,
-  ]);
+  }, [demoAccount, activeDemoSymbol, liveSymbolPrices]);
 
   // Margin Call Status Sync (clamped balance <= 0 or active stop-out alert until user resets)
   useEffect(() => {
@@ -1416,9 +1569,11 @@ export default function App() {
     <div
       role="status"
       aria-label="Loading TREDAURA"
-      className="fixed inset-0 z-[10000] flex flex-col items-center justify-center bg-[#FFFFFF] text-[#0F172A] px-6 select-none"
+      className={`fixed inset-0 z-[10000] flex flex-col items-center justify-center bg-[#FFFFFF] text-[#0F172A] px-6 select-none transition-opacity duration-300 ${
+        splashExiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
+      }`}
     >
-      <div className="flex flex-col items-center gap-3.5 vp-modal-in">
+      <div className="flex flex-col items-center gap-4 vp-modal-in">
         <div className="relative flex h-20 w-20 items-center justify-center rounded-2xl border border-[#E2E8F0] bg-[#FFFFFF] shadow-[0_12px_32px_rgba(15,23,42,0.08)]">
           <img
             src="/logo.png"
@@ -1431,12 +1586,35 @@ export default function App() {
             TRED<span className="text-[#F59E0B]">AURA</span>
           </h1>
           <p className="text-xs font-semibold tracking-wide text-[#475569]">
-            Institutional Multi-Market Terminal
+            Educational Market Analysis &amp; Simulator
           </p>
+        </div>
+        <div className="mt-1 h-1 w-28 overflow-hidden rounded-full bg-[#E2E8F0]">
+          <div className="h-full w-2/3 animate-pulse rounded-full bg-[#F59E0B]" />
         </div>
       </div>
     </div>
   ) : null;
+
+  const sharedComplianceOverlays = (
+    <>
+      <WelcomeComplianceModal
+        isOpen={complianceModalOpen}
+        onAccept={handleAcceptCompliance}
+        onOpenPrivacy={() => setPrivacyModalOpen(true)}
+        onOpenTerms={() => setTermsModalOpen(true)}
+      />
+      <PrivacyPolicyModal
+        isOpen={privacyModalOpen}
+        onClose={() => setPrivacyModalOpen(false)}
+      />
+      <TermsConditionsModal
+        isOpen={termsModalOpen}
+        onClose={() => setTermsModalOpen(false)}
+      />
+      <OfflineIndicator onRetrySuccess={loadLiveMarkets} />
+    </>
+  );
 
   if (activeTab === 'academy') {
     return (
@@ -1484,15 +1662,7 @@ export default function App() {
           onOpenPrivacyPolicy={() => setPrivacyModalOpen(true)}
           onOpenTerms={() => setTermsModalOpen(true)}
         />
-        <PrivacyPolicyModal
-          isOpen={privacyModalOpen}
-          onClose={() => setPrivacyModalOpen(false)}
-        />
-        <TermsConditionsModal
-          isOpen={termsModalOpen}
-          onClose={() => setTermsModalOpen(false)}
-        />
-        <OfflineIndicator />
+        {sharedComplianceOverlays}
       </div>
     );
   }
@@ -1590,6 +1760,8 @@ export default function App() {
             demoPositions={demoAccount.positions}
             demoMetrics={demoMetrics}
             demoBalance={demoAccount.balance}
+            demoDefaultLot={demoAccount.defaultLot}
+            simMode={demoAccount.simMode}
             liveSymbolPrices={liveSymbolPrices}
             onExecuteDemoOrder={handleExecuteDemoOrder}
             onPlaceLimitOrder={handlePlaceLimitOrder}
@@ -1733,17 +1905,8 @@ export default function App() {
         onOpenTerms={() => setTermsModalOpen(true)}
       />
 
-      <PrivacyPolicyModal
-        isOpen={privacyModalOpen}
-        onClose={() => setPrivacyModalOpen(false)}
-      />
-      <TermsConditionsModal
-        isOpen={termsModalOpen}
-        onClose={() => setTermsModalOpen(false)}
-      />
-
       <BottomNavBar activeTab={activeTab} onSelectTab={handleSelectTab} />
-      <OfflineIndicator />
+      {sharedComplianceOverlays}
     </div>
   );
 }
