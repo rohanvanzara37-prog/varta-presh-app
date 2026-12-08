@@ -1993,12 +1993,20 @@ async function startServer() {
     }
   });
 
+  app.get('/api/ai-status', (_req, res) => {
+    res.json({
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      groqConfigured: Boolean(process.env.GROQ_API_KEY?.trim()),
+    });
+  });
+
   // Deep AI Analysis handler for AI Analysis tab
   const handleDeepAiAnalysis = async (req: express.Request, res: express.Response) => {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey) {
+    const geminiKey = process.env.GEMINI_API_KEY?.trim();
+    const groqKey = process.env.GROQ_API_KEY?.trim();
+    if (!geminiKey && !groqKey) {
       res.status(503).json({
-        error: 'Gemini API key is not configured. Please check GEMINI_API_KEY in Settings > Secrets.',
+        error: 'Live AI keys are not configured. Set GEMINI_API_KEY or GROQ_API_KEY in Settings > Secrets.',
         code: 'MISSING_API_KEY',
         retryable: false,
       });
@@ -2020,6 +2028,10 @@ async function startServer() {
       ema20?: unknown;
       ema50?: unknown;
       htfBias?: unknown;
+      confluenceCount?: unknown;
+      whySignals?: unknown;
+      focus?: unknown;
+      preferredProvider?: unknown;
       candles?: unknown;
       question?: unknown;
       lang?: unknown;
@@ -2088,6 +2100,21 @@ async function startServer() {
       typeof body.ema50 === 'number' && Number.isFinite(body.ema50) ? body.ema50.toFixed(precision) : 'N/A';
     const pattern = typeof body.pattern === 'string' && body.pattern.trim() ? body.pattern.trim().slice(0, 64) : 'Consolidation / Liquidity Sweep';
     const htfBias = typeof body.htfBias === 'string' && body.htfBias.trim() ? body.htfBias.trim().slice(0, 24) : 'MIXED';
+    const confluenceCount =
+      typeof body.confluenceCount === 'number' && Number.isFinite(body.confluenceCount)
+        ? Math.max(0, Math.min(7, Math.round(body.confluenceCount)))
+        : null;
+    const signalsSummary = Array.isArray(body.whySignals)
+      ? body.whySignals
+          .slice(0, 7)
+          .filter((s): s is { text: string; passed: boolean } => Boolean(s) && typeof s === 'object' && typeof (s as { text?: unknown }).text === 'string')
+          .map((s) => `${s.passed ? 'PASS' : 'MISS'}:${s.text.slice(0, 32)}`)
+          .join(', ')
+      : '';
+    const focusStyle =
+      body.focus === 'flow'
+        ? 'Emphasize liquidity sweeps, CVD order-flow imbalance, and market structure displacement.'
+        : 'Give a crisp, balanced 2-sentence institutional desk summary explaining why the setup is valid (or why waiting) and the key invalidation/target levels.';
 
     const recentBarsSummary =
       candleSlice.length > 0
@@ -2109,15 +2136,75 @@ async function startServer() {
       `Market Symbol: ${symbol}\n` +
       `Timeframe: ${timeframe}\n` +
       `Current Live Price: ${rawPrice.toFixed(precision)}\n` +
-      `SMC Telemetry -> Bias Hint: ${directionHint} (${scoreHint}%), HTF Bias: ${htfBias}, Pattern: ${pattern}, S1: ${support}, R1: ${resistance}, RSI(14): ${rsi14}, EMA20: ${ema20}, EMA50: ${ema50}\n` +
+      `SMC Telemetry -> Bias Hint: ${directionHint} (${scoreHint}%), Confluence: ${confluenceCount !== null ? `${confluenceCount}/7` : 'N/A'}, HTF Bias: ${htfBias}, Pattern: ${pattern}, S1: ${support}, R1: ${resistance}, RSI(14): ${rsi14}, EMA20: ${ema20}, EMA50: ${ema50}\n` +
+      (signalsSummary ? `Checklist Signals: ${signalsSummary}\n` : '') +
       `Recent OHLC Bars: ${recentBarsSummary}\n` +
       (questionStr
         ? `User Question on Chart: ${questionStr}\nAnswer this chart question concisely inside institutionalThesis while providing calibrated Entry, Tight SL, TP1, TP2, and Risk Note.`
-        : `Perform an institutional Smart Money Concepts & Liquidity Sweep analysis anchored strictly around the live price ${rawPrice.toFixed(precision)}. Provide direction (BUY or SELL), confidencePct (65-95), entry, tight sl, tp1 (~1.8R), tp2 (~3.0R), concise institutionalThesis (1-2 sentences), and concise riskNote (1 sentence).`);
+        : `Write a plain-English, human-like institutional desk thesis in institutionalThesis (strictly 2 crisp sentences, max 220 characters total). ${focusStyle} Anchor Entry, Tight SL, TP1 (~1.5R), and TP2 (~2.8R) tightly around live price ${rawPrice.toFixed(precision)}.`);
 
-    try {
+    const systemPromptText =
+      'You are TREDAURA Institutional AI Analyst specializing in Smart Money Concepts, liquidity sweeps, CVD order flow, and risk management. Output clean JSON with a fluent 2-sentence plain-English institutionalThesis (no bullet points or robotic tags) anchored tightly to the supplied Current Live Price and OHLC range.';
+
+    const pref = body.preferredProvider === 'groq' ? 'groq' : body.preferredProvider === 'gemini' ? 'gemini' : 'auto';
+    const useGroqFirst = (pref === 'groq' && Boolean(groqKey)) || (!geminiKey && Boolean(groqKey));
+
+    let parsed: {
+      verdict?: string;
+      direction?: string;
+      confidencePct?: number;
+      entry?: number;
+      sl?: number;
+      tp1?: number;
+      tp2?: number;
+      institutionalThesis?: string;
+      riskNote?: string;
+    } | null = null;
+    let usedProvider: 'gemini' | 'groq' = 'gemini';
+    let usedModel = 'gemini-4-hydrogen';
+
+    const callGroqProvider = async () => {
+      if (!groqKey) throw new Error('GROQ_MISSING');
+      const gRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${groqKey}`,
+        },
+        signal: AbortSignal.timeout(14000),
+        body: JSON.stringify({
+          model: 'llama-3.3-70b-versatile',
+          response_format: { type: 'json_object' },
+          temperature: 0.25,
+          max_tokens: 340,
+          messages: [
+            {
+              role: 'system',
+              content:
+                `${systemPromptText} Return strict JSON with keys: verdict, direction, confidencePct, entry, sl, tp1, tp2, institutionalThesis, riskNote.`,
+            },
+            { role: 'user', content: prompt },
+          ],
+        }),
+      });
+      if (!gRes.ok) {
+        const errTxt = await gRes.text().catch(() => '');
+        throw new Error(`Groq HTTP ${gRes.status}: ${errTxt.slice(0, 120)}`);
+      }
+      const gJson = (await gRes.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const content = gJson.choices?.[0]?.message?.content?.trim() ?? '';
+      if (!content) throw new Error('Groq empty response');
+      usedProvider = 'groq';
+      usedModel = 'llama-3.3-70b-versatile';
+      return JSON.parse(content) as NonNullable<typeof parsed>;
+    };
+
+    const callGeminiProvider = async () => {
+      if (!geminiKey) throw new Error('GEMINI_MISSING');
       const ai = new GoogleGenAI({
-        apiKey,
+        apiKey: geminiKey,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
 
@@ -2128,8 +2215,7 @@ async function startServer() {
             contents: prompt,
             config: {
               abortSignal: AbortSignal.timeout(16000),
-              systemInstruction:
-                'You are TREDAURA Institutional AI Analyst specializing in Smart Money Concepts, liquidity sweeps, order blocks, and risk management. Output clean, realistic JSON anchored tightly to the supplied Current Live Price and OHLC range. Do not fabricate prices far from Current Live Price.',
+              systemInstruction: systemPromptText,
               thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
               responseMimeType: 'application/json',
               responseSchema: {
@@ -2163,35 +2249,33 @@ async function startServer() {
       );
 
       const rawText = (result.text ?? '').trim();
-      if (!rawText) {
-        res.status(502).json({
-          error: 'Gemini returned an empty analysis response. Retrying.',
-          code: 'EMPTY_RESPONSE',
-          retryable: true,
-        });
-        return;
-      }
+      if (!rawText) throw new Error('Gemini empty response');
+      usedProvider = 'gemini';
+      usedModel = 'gemini-4-hydrogen';
+      return JSON.parse(rawText) as NonNullable<typeof parsed>;
+    };
 
-      let parsed: {
-        verdict?: string;
-        direction?: string;
-        confidencePct?: number;
-        entry?: number;
-        sl?: number;
-        tp1?: number;
-        tp2?: number;
-        institutionalThesis?: string;
-        riskNote?: string;
-      };
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        res.status(502).json({
-          error: 'Received malformed AI response format. Please retry.',
-          code: 'INVALID_JSON',
-          retryable: true,
-        });
-        return;
+    try {
+      if (useGroqFirst) {
+        try {
+          parsed = await callGroqProvider();
+        } catch (groqErr) {
+          if (geminiKey && pref === 'auto') {
+            parsed = await callGeminiProvider();
+          } else {
+            throw groqErr;
+          }
+        }
+      } else {
+        try {
+          parsed = await callGeminiProvider();
+        } catch (gemErr) {
+          if (groqKey && pref === 'auto') {
+            parsed = await callGroqProvider();
+          } else {
+            throw gemErr;
+          }
+        }
       }
 
       const dirToken = `${parsed.direction ?? ''} ${parsed.verdict ?? ''}`.toUpperCase();
@@ -2288,8 +2372,8 @@ async function startServer() {
           typeof parsed.riskNote === 'string' && parsed.riskNote.trim()
             ? parsed.riskNote.trim().slice(0, 260)
             : 'Maintain disciplined risk control under 1% per setup.',
-        model: 'gemini-4-hydrogen',
-        source: 'gemini',
+        model: usedModel,
+        source: usedProvider,
         analyzedAt: new Date().toISOString(),
       });
     } catch (err) {

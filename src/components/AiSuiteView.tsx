@@ -12,7 +12,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
-import { Check, ChevronDown, Crown, Lock, RefreshCw, Sparkles, Volume2, X, Zap } from 'lucide-react';
+import { Check, ChevronDown, Crown, Lock, RefreshCw, Settings, Sparkles, Volume2, X, Zap } from 'lucide-react';
 import type { AppTab, ThemeMode } from '../types/news';
 import type { ExecuteOrderOptions, SmcSymbol, SmcTimeframe } from './ProSmcTerminal';
 import {
@@ -282,7 +282,7 @@ function computeSmartAiTradeSetup(params: {
 
   const actionable = Boolean(analysis?.actionable && analysis.entry !== null && analysis.sl !== null);
   const direction: 'BUY' | 'SELL' | 'WAIT' = actionable ? analysis!.direction : 'WAIT';
-  const verdict = analysis?.verdictLabel ?? 'WAITING FOR 6/7 ULTRA-MAX SETUP';
+  const verdict = analysis?.verdictLabel ?? 'WAITING FOR 4/7 CONFLUENCE';
   const confidencePct = analysis?.score ?? 25;
   const confluenceCount = analysis?.confluenceCount ?? 0;
 
@@ -294,11 +294,11 @@ function computeSmartAiTradeSetup(params: {
 
   const institutionalThesis = analysis?.reason
     ? analysis.reason
-    : 'Awaiting 6/7 Ultra-Max institutional confluence alignment.';
+    : 'Monitoring price action across 7 institutional filters. Setup unlocks cleanly as soon as 4/7 confluence factors align.';
   const riskNote =
     actionable && sl !== null
       ? `SL locked beyond Swing ${direction === 'BUY' ? 'Low' : 'High'} (${sl.toFixed(precision)}). TP1 books 50% + moves SL to Break-Even -> Rest trails to TP2.`
-      : 'Fewer than 6/7 Ultra-Max checks aligned — entry strictly locked.';
+      : 'Fewer than 4/7 institutional filters aligned — waiting for confluence confirmation.';
 
   const drawings: AutoDrawingItem[] = [];
 
@@ -336,13 +336,58 @@ interface DeepAiAnalysisResult {
   riskNote: string;
   whySignals: Array<{ id: string; text: string; passed: boolean }>;
   model: string;
+  thesisSource?: 'gemini' | 'groq' | 'local';
   analyzedAt: string;
 }
 
 type AiConnectionStatus = 'idle' | 'analyzing' | 'retrying' | 'connected' | 'error';
 
 const AI_PLAN_STORAGE_KEY = 'tredaura_ai_plan_v1';
+const AI_ENGINE_PREFS_KEY = 'tredaura_ai_engine_v1';
 const FREE_DAILY_AI_SCANS = 3;
+
+interface AiEnginePrefs {
+  liveCommentary: boolean;
+  preferredProvider: 'auto' | 'gemini' | 'groq';
+  focus: 'balanced' | 'flow';
+  defaultRiskPct: 1 | 2;
+}
+
+const DEFAULT_AI_ENGINE_PREFS: AiEnginePrefs = {
+  liveCommentary: true,
+  preferredProvider: 'auto',
+  focus: 'balanced',
+  defaultRiskPct: 1,
+};
+
+function loadAiEnginePrefs(): AiEnginePrefs {
+  try {
+    const raw = localStorage.getItem(AI_ENGINE_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AiEnginePrefs>;
+      return {
+        liveCommentary: parsed.liveCommentary !== false,
+        preferredProvider:
+          parsed.preferredProvider === 'gemini' || parsed.preferredProvider === 'groq'
+            ? parsed.preferredProvider
+            : 'auto',
+        focus: parsed.focus === 'flow' ? 'flow' : 'balanced',
+        defaultRiskPct: parsed.defaultRiskPct === 2 ? 2 : 1,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_AI_ENGINE_PREFS;
+}
+
+function saveAiEnginePrefs(prefs: AiEnginePrefs): void {
+  try {
+    localStorage.setItem(AI_ENGINE_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface AiPlanStorageState {
   isPro: boolean;
@@ -420,7 +465,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   onApplyAiSetupToTerminal,
   liveSymbolPrices,
 }) => {
-  const [riskPct, setRiskPct] = useState<1 | 2>(1);
+  const [aiEnginePrefs, setAiEnginePrefs] = useState<AiEnginePrefs>(() => loadAiEnginePrefs());
+  const [engineSettingsOpen, setEngineSettingsOpen] = useState<boolean>(false);
+  const [aiServerStatus, setAiServerStatus] = useState<{
+    geminiConfigured: boolean;
+    groqConfigured: boolean;
+  } | null>(null);
+  const [riskPct, setRiskPct] = useState<1 | 2>(() => loadAiEnginePrefs().defaultRiskPct);
   const equityForRisk = demoMetrics.equity > 0 ? demoMetrics.equity : demoBalance;
 
   const [symbol, setSymbol] = useState<SmcSymbol>('XAUUSD');
@@ -433,7 +484,6 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const [aiStatus, setAiStatus] = useState<AiConnectionStatus>('idle');
   const [aiRetryAttempt, setAiRetryAttempt] = useState<number>(0);
   const [aiError, setAiError] = useState<string | null>(null);
-  const [showThesis, setShowThesis] = useState<boolean>(false);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [execNotice, setExecNotice] = useState<string | null>(null);
   const [tradeToast, setTradeToast] = useState<string | null>(null);
@@ -1507,6 +1557,35 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     []
   );
 
+  useEffect(() => {
+    let active = true;
+    fetch(apiUrl('/api/ai-status'), { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json: { geminiConfigured?: boolean; groqConfigured?: boolean } | null) => {
+        if (!active || !json) return;
+        setAiServerStatus({
+          geminiConfigured: Boolean(json.geminiConfigured),
+          groqConfigured: Boolean(json.groqConfigured),
+        });
+      })
+      .catch(() => {
+        if (active) {
+          setAiServerStatus({ geminiConfigured: false, groqConfigured: false });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const updateAiEnginePrefs = useCallback((updater: (prev: AiEnginePrefs) => AiEnginePrefs) => {
+    setAiEnginePrefs((prev) => {
+      const next = updater(prev);
+      saveAiEnginePrefs(next);
+      return next;
+    });
+  }, []);
+
   const runDeepAiAnalysis = useCallback(
     async (params: {
       sym: SmcSymbol;
@@ -1538,9 +1617,6 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       setIsAnalyzing(true);
 
       try {
-        await sleepWithAbort(1200, controller.signal);
-        if (controller.signal.aborted) return;
-
         const setup = computeSmartAiTradeSetup({
           symbol: params.sym,
           timeframe: params.tf,
@@ -1554,7 +1630,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
         if (controller.signal.aborted) return;
 
-        const nextDeepResult: DeepAiAnalysisResult = {
+        const baseResult: DeepAiAnalysisResult = {
           key: reqKey,
           actionable: setup.actionable,
           direction: setup.direction,
@@ -1569,10 +1645,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           riskNote: setup.riskNote,
           whySignals: setup.whySignals,
           model: '7-layer-ultramax-confluence',
+          thesisSource: 'local',
           analyzedAt: new Date().toISOString(),
         };
-        lockedSetupRef.current = nextDeepResult;
-        setGeminiAnalysis(nextDeepResult);
+        lockedSetupRef.current = baseResult;
+        setGeminiAnalysis(baseResult);
 
         setAiStatus('connected');
         setAiRetryAttempt(0);
@@ -1586,6 +1663,62 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           overlayRedrawRef.current?.();
           axisSyncRef.current?.();
         });
+
+        // Optional live server commentary upgrade via configured Gemini / Groq secret
+        if (aiEnginePrefs.liveCommentary) {
+          fetch(apiUrl('/api/ai-analysis'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              symbol: params.symLabel,
+              timeframe: params.tf,
+              price: latestBar.close,
+              precision: params.precision,
+              direction: setup.actionable ? setup.direction : params.localAi?.direction ?? 'BUY',
+              score: setup.confidencePct,
+              support: setup.support,
+              resistance: setup.resistance,
+              rsi14: params.localAi?.rsi14,
+              ema20: params.localAi?.ema20,
+              ema50: params.localAi?.ema50,
+              htfBias: params.mtfBias?.bias ?? params.localAi?.htfBias,
+              confluenceCount: setup.confluenceCount,
+              whySignals: setup.whySignals,
+              focus: aiEnginePrefs.focus,
+              preferredProvider: aiEnginePrefs.preferredProvider,
+              candles: params.bars.slice(-18),
+              lang: 'en',
+            }),
+          })
+            .then((res) => (res.ok ? res.json() : null))
+            .then(
+              (
+                remote: {
+                  institutionalThesis?: string;
+                  source?: string;
+                  model?: string;
+                } | null
+              ) => {
+                if (controller.signal.aborted || !remote?.institutionalThesis) return;
+                const cleanThesis = remote.institutionalThesis.trim();
+                if (!cleanThesis) return;
+                const enriched: DeepAiAnalysisResult = {
+                  ...baseResult,
+                  institutionalThesis: cleanThesis,
+                  thesisSource: remote.source === 'groq' ? 'groq' : 'gemini',
+                  model: remote.model || baseResult.model,
+                };
+                if (lockedSetupRef.current?.key === reqKey) {
+                  lockedSetupRef.current = enriched;
+                }
+                setGeminiAnalysis((prev) => (prev && prev.key === reqKey ? enriched : prev));
+              }
+            )
+            .catch(() => {
+              // Keep instant local 2-line institutional thesis silently
+            });
+        }
       } catch {
         if (controller.signal.aborted) return;
         setAiStatus('error');
@@ -1593,7 +1726,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         setIsAnalyzing(false);
       }
     },
-    []
+    [aiEnginePrefs.liveCommentary, aiEnginePrefs.focus, aiEnginePrefs.preferredProvider]
   );
 
   // Instant seed + live fetch/analyze + real Gemini AI call with auto-retry
@@ -2398,6 +2531,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             riskNote: setup.riskNote,
             whySignals: setup.whySignals,
             model: '7-layer-ultramax-confluence',
+            thesisSource: 'local',
             analyzedAt: new Date().toISOString(),
           };
           lockedSetupRef.current = closedResult;
@@ -2661,6 +2795,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         reason: activeGeminiSignal.institutionalThesis,
         riskNote: activeGeminiSignal.riskNote,
         whySignals: activeGeminiSignal.whySignals,
+        thesisSource: activeGeminiSignal.thesisSource ?? 'local',
         isGeminiVerified: true,
       };
     }
@@ -2685,7 +2820,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         actionable: hasLevels,
         direction: aiAnalysis.direction,
         verdictLabel: aiAnalysis.verdictLabel,
-        isStrong: aiAnalysis.actionable && aiAnalysis.confluenceCount >= 6,
+        isStrong: aiAnalysis.actionable && aiAnalysis.confluenceCount >= 5,
         confluenceCount: aiAnalysis.confluenceCount,
         entry: aiAnalysis.entry,
         sl: aiAnalysis.sl,
@@ -2697,8 +2832,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         riskNote:
           hasLevels && aiAnalysis.sl !== null
             ? `SL at swing guard (${aiAnalysis.sl.toFixed(prec)}). TP1 50% partial + Break-Even, remaining 50% trails to TP2.`
-            : 'Fewer than 6/7 Ultra-Max filters aligned — holding execution locked.',
+            : 'Fewer than 4/7 institutional filters aligned — holding execution locked.',
         whySignals: aiAnalysis.whySignals,
+        thesisSource: 'local' as const,
         isGeminiVerified: false,
       };
     }
@@ -2706,7 +2842,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     return {
       actionable: false,
       direction: 'WAIT' as const,
-      verdictLabel: 'WAITING FOR 6/7 ULTRA-MAX SETUP',
+      verdictLabel: 'WAITING FOR 4/7 CONFLUENCE',
       isStrong: false,
       confluenceCount: 0,
       entry: null,
@@ -2715,9 +2851,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       tp2: null,
       rrText: 'WAIT',
       winRatePct: 0,
-      reason: 'Scanning 7 Ultra-Max institutional confluence layers...',
-      riskNote: 'Waiting for at least 6/7 Ultra-Max checks to align.',
+      reason: 'Scanning 7 institutional price-action and order-flow layers. Execution unlocks once at least 4/7 filters align in one direction.',
+      riskNote: 'Waiting for at least 4/7 checks to align.',
       whySignals: [],
+      thesisSource: 'local' as const,
       isGeminiVerified: false,
     };
   }, [activeGeminiSignal, aiAnalysis, activeAssetSpec.precision]);
@@ -2948,7 +3085,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       return;
     }
     if (!vipSignal.actionable || vipSignal.direction === 'WAIT' || vipSignal.entry === null) {
-      setExecNotice('Entry locked — waiting for 6/7 Ultra-Max confluence alignment.');
+      setExecNotice('Entry locked — waiting for at least 4/7 confluence checks.');
       return;
     }
 
@@ -3064,8 +3201,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     const px = (livePriceRef.current ?? candles[candles.length - 1]?.close)?.toFixed(activeAssetSpec.precision) ?? '--';
     const text =
       vipSignal.actionable && vipSignal.direction !== 'WAIT'
-        ? `TREDAURA Ultra-Max Signal on ${activeAssetSpec.label} ${timeframe}. ${vipSignal.direction} at ${px}. ${vipSignal.confluenceCount} out of 7 checks aligned, ${vipSignal.winRatePct} percent confidence, Risk Reward ${vipSignal.rrText}. ${vipSignal.reason}.`
-        : `TREDAURA Ultra-Max Scanner on ${activeAssetSpec.label} ${timeframe} at ${px}. ${vipSignal.confluenceCount} out of 7 institutional checks aligned. Waiting for 6 out of 7 Ultra-Max setup.`;
+        ? `TREDAURA AI Signal on ${activeAssetSpec.label} ${timeframe}. ${vipSignal.direction} at ${px}. ${vipSignal.confluenceCount} out of 7 checks aligned, ${vipSignal.winRatePct} percent confidence, Risk Reward ${vipSignal.rrText}. ${vipSignal.reason}`
+        : `TREDAURA Scanner on ${activeAssetSpec.label} ${timeframe} at ${px}. ${vipSignal.confluenceCount} out of 7 institutional checks aligned. Waiting for 4 out of 7 setup.`;
     speakBriefingText(text, 'en');
   };
 
@@ -3076,11 +3213,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     const spSpec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
     return (spSpec.pipSize > 0 ? spSpec.spread / spSpec.pipSize : 0).toFixed(1);
   })();
+  const anyServerAiReady = Boolean(aiServerStatus?.geminiConfigured || aiServerStatus?.groqConfigured);
 
   return (
-    <div className="h-full w-full max-w-full flex-1 min-h-0 flex flex-col justify-between gap-1.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-y-auto overflow-x-clip md:overflow-clip no-scrollbar">
-      {/* 1. Compact Responsive Toolbar: Pair + Price + Status + Scan on Row 1; Scans Left + Layers + Voice + Pro on Row 2 */}
-      <div className="w-full max-w-full overflow-hidden rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B] px-2.5 sm:px-3 py-2 shrink-0 shadow-[var(--vp-card-shadow)] space-y-1.5">
+    <div className="h-full w-full max-w-full flex-1 min-h-0 flex flex-col justify-between gap-1 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-y-auto overflow-x-clip md:overflow-clip no-scrollbar">
+      {/* 1. Compact Responsive Toolbar: Pair + Price + Status + Scan on Row 1; Scans Left + Settings + Voice + Pro on Row 2 */}
+      <div className="w-full max-w-full overflow-hidden rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B] px-2 sm:px-3 py-1.5 shrink-0 shadow-[var(--vp-card-shadow)] space-y-1">
         <div className="flex items-center justify-between gap-1.5 min-w-0 w-full">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <button
@@ -3155,6 +3293,18 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setEngineSettingsOpen(true)}
+              title="AI Engine Settings (Gemini / Groq Desk)"
+              aria-label="AI Engine Settings"
+              className="relative inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-100 dark:bg-[#0F172A] hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+            >
+              <Settings className="h-3.5 w-3.5 shrink-0" />
+              {anyServerAiReady && aiEnginePrefs.liveCommentary && (
+                <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              )}
+            </button>
 
             <button
               type="button"
@@ -3241,7 +3391,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       {/* 2. Compact AI Candlestick Chart Stage */}
       <div
         style={{ touchAction: 'none' }}
-        className="relative w-full max-w-full flex-1 min-h-[205px] max-h-[44dvh] md:max-h-none rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#060911] overflow-clip touch-none select-none shadow-[var(--vp-card-shadow)]"
+        className="relative w-full max-w-full flex-1 min-h-[155px] max-h-[29dvh] md:max-h-[42dvh] rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#060911] overflow-clip touch-none select-none shadow-[var(--vp-card-shadow)]"
       >
         <div
           ref={chartContainerRef}
@@ -3407,13 +3557,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       {/* 3. Clean Compact AI Analysis Signal Card Directly Below Chart */}
       <section
         aria-label="AI Analysis Signal Card"
-        className="shrink-0 rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B] px-3 sm:px-4 py-2.5 shadow-[var(--vp-card-shadow)] space-y-2"
+        className="shrink-0 rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B] px-2.5 sm:px-3.5 py-2 shadow-[var(--vp-card-shadow)] space-y-1.5"
       >
         {/* Top Header Row: Signal Direction, AI Confidence Pill & Live Status */}
         <div className="flex items-center justify-between gap-1.5 flex-wrap overflow-visible">
           <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
             <span
-              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-white whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] sm:text-xs font-medium text-white whitespace-nowrap shrink-0"
               style={{
                 backgroundColor:
                   !vipSignal.actionable || vipSignal.direction === 'WAIT'
@@ -3424,46 +3574,47 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               }}
             >
               {!vipSignal.actionable || vipSignal.direction === 'WAIT'
-                ? vipSignal.verdictLabel || 'WAITING FOR 6/7 ULTRA-MAX SETUP'
+                ? vipSignal.verdictLabel || 'WAITING FOR 4/7 CONFLUENCE'
                 : vipSignal.verdictLabel}
             </span>
-            <span className="rounded-lg bg-slate-100 dark:bg-[#0F172A] px-2 py-1 text-[11px] font-mono-tabular font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
-              {vipSignal.winRatePct}% Confidence · {vipSignal.confluenceCount}/7
+            <span className="rounded-lg bg-slate-100 dark:bg-[#0F172A] px-2 py-0.5 text-[10.5px] font-mono-tabular font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
+              {vipSignal.winRatePct}% Conf · {vipSignal.confluenceCount}/7
             </span>
-            <span className="rounded-lg bg-slate-50 dark:bg-[#0F172A]/80 px-2 py-1 text-[11px] font-mono-tabular font-normal text-slate-600 dark:text-slate-300 whitespace-nowrap">
-              {vipSignal.actionable ? `${vipSignal.rrText} RR` : '6/7+ Ultra-Max'}
+            <span className="rounded-lg bg-slate-50 dark:bg-[#0F172A]/80 px-2 py-0.5 text-[10.5px] font-mono-tabular font-normal text-slate-600 dark:text-slate-300 whitespace-nowrap">
+              {vipSignal.actionable ? `${vipSignal.rrText} RR` : '4/7+ Unlock'}
             </span>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
             {aiStatus === 'retrying' && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 dark:bg-[#0F172A] px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
+              <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 dark:bg-[#0F172A] px-2 py-0.5 text-[10.5px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
                 <RefreshCw className="h-3 w-3 animate-spin" />
                 <span>Retry {aiRetryAttempt}/3</span>
               </span>
             )}
             {aiStatus === 'analyzing' && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 dark:bg-blue-500/15 px-2 py-0.5 text-[11px] font-medium text-[#1D4ED8] dark:text-blue-400 whitespace-nowrap">
+              <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 dark:bg-blue-500/15 px-2 py-0.5 text-[10.5px] font-medium text-[#1D4ED8] dark:text-blue-400 whitespace-nowrap">
                 <Sparkles className="h-3 w-3 animate-pulse" />
                 <span>Scanning...</span>
               </span>
             )}
             {aiStatus === 'connected' && !isSignalLocked && (
-              <button
-                type="button"
-                onClick={() => setShowThesis((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-[#059669] dark:text-emerald-400 cursor-pointer whitespace-nowrap"
-                title="View Institutional Risk Note"
-              >
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-medium text-[#059669] dark:text-emerald-400 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#059669]" />
-                <span>{showThesis ? 'Hide Note' : 'AI Live'}</span>
-              </button>
+                <span>
+                  {vipSignal.thesisSource === 'gemini'
+                    ? 'Gemini Live'
+                    : vipSignal.thesisSource === 'groq'
+                      ? 'Groq Live'
+                      : 'AI Ready'}
+                </span>
+              </span>
             )}
             {aiStatus === 'error' && (
               <button
                 type="button"
                 onClick={handleRunAnalysisNow}
-                className="inline-flex items-center gap-1 rounded-full bg-rose-50 dark:bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-medium text-[#E11D48] dark:text-rose-400 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 rounded-full bg-rose-50 dark:bg-rose-500/15 px-2 py-0.5 text-[10.5px] font-medium text-[#E11D48] dark:text-rose-400 cursor-pointer whitespace-nowrap"
               >
                 <RefreshCw className="h-3 w-3" />
                 <span>Retry</span>
@@ -3472,20 +3623,45 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           </div>
         </div>
 
+        {/* Sleek 2-Line Human-Like AI Market Thesis Box */}
+        <div
+          aria-label="AI Market Thesis"
+          className="rounded-xl border border-slate-200/80 dark:border-[#334155] bg-slate-50 dark:bg-[#0F172A] px-2.5 py-1.5"
+        >
+          <div className="flex items-center justify-between gap-2 mb-0.5">
+            <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-[#2563EB] dark:text-blue-400">
+              <Sparkles className="h-2.5 w-2.5 shrink-0" />
+              <span>AI Market Thesis</span>
+            </span>
+            <span className="text-[9.5px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+              {vipSignal.thesisSource === 'gemini'
+                ? 'Gemini Desk'
+                : vipSignal.thesisSource === 'groq'
+                  ? 'Groq Desk'
+                  : 'Quant Desk'}
+            </span>
+          </div>
+          <p className="text-[11px] leading-[1.32] font-normal text-slate-700 dark:text-slate-200 line-clamp-2">
+            {isSignalLocked
+              ? 'Setup levels and institutional trade thesis paused after daily free limit. Unlock Pro AI for unlimited commentary.'
+              : vipSignal.reason}
+          </p>
+        </div>
+
         {/* Clean Crisp 7-Layer Ultra-Max Sniper Checklist (Zero Truncation) */}
         {vipSignal.whySignals.length > 0 && (
           <div aria-label="Ultra-Max Confluence Checklist" className="space-y-1">
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="font-medium text-slate-700 dark:text-slate-200">Ultra-Max Checklist</span>
+            <div className="flex items-center justify-between gap-2 text-[10.5px]">
+              <span className="font-medium text-slate-700 dark:text-slate-200">Confluence Filters</span>
               <span className="font-mono-tabular font-normal text-slate-500 dark:text-slate-400">
-                {vipSignal.confluenceCount}/7 aligned
+                {vipSignal.confluenceCount}/7 aligned (4/7+ unlocks)
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-1">
               {vipSignal.whySignals.map((item, idx) => (
                 <div
                   key={item.id}
-                  className={`flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10.5px] sm:text-[11px] font-medium leading-tight whitespace-nowrap ${
+                  className={`flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] sm:text-[10.5px] font-medium leading-tight whitespace-nowrap ${
                     idx === 6 && vipSignal.whySignals.length === 7 ? 'col-span-2 justify-center' : ''
                   } ${
                     item.passed
@@ -3502,22 +3678,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           </div>
         )}
 
-        {/* Optional Collapsible Thesis */}
-        {showThesis && !isSignalLocked && (
-          <div className="rounded-xl bg-slate-50 dark:bg-[#0F172A] px-3 py-2 text-xs leading-snug space-y-1">
-            <p className="font-medium text-slate-900 dark:text-slate-100">{vipSignal.reason}</p>
-            <p className="text-[11px] font-normal text-slate-500 dark:text-slate-400">Risk: {vipSignal.riskNote}</p>
-          </div>
-        )}
-
         {/* Clean 4-Column Price Row with Hairline Dividers */}
         <div className="grid grid-cols-4 items-stretch rounded-xl border border-slate-200 dark:border-[#334155] bg-slate-50/70 dark:bg-[#0F172A] divide-x divide-slate-200/80 dark:divide-[#334155] font-mono-tabular overflow-hidden">
-          <div className="flex flex-col justify-between px-2.5 py-1.5 min-w-0">
-            <span className="flex items-center gap-1 text-[10px] font-medium uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
+          <div className="flex flex-col justify-between px-2 py-1 min-w-0">
+            <span className="flex items-center gap-1 text-[9.5px] font-medium uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
               <span className="h-1.5 w-1.5 rounded-full bg-[#2563EB] shrink-0" />
               ENTRY
             </span>
-            <span className="block text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
+            <span className="block text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
               {vipSignal.actionable && vipSignal.entry !== null
                 ? vipSignal.entry.toFixed(activeAssetSpec.precision)
                 : '--.--'}
@@ -3525,13 +3693,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           </div>
 
           <div className="relative col-span-3 grid grid-cols-3 items-stretch divide-x divide-slate-200/80 dark:divide-[#334155]">
-            <div className="flex flex-col justify-between px-2.5 py-1.5 min-w-0">
-              <span className="flex items-center gap-1 text-[10px] font-medium uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
+            <div className="flex flex-col justify-between px-2 py-1 min-w-0">
+              <span className="flex items-center gap-1 text-[9.5px] font-medium uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#E11D48] shrink-0" />
                 SL
               </span>
               <span
-                className={`block text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5 ${
+                className={`block text-xs font-medium text-slate-900 dark:text-slate-100 truncate ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
@@ -3541,13 +3709,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-col justify-between px-2.5 py-1.5 min-w-0">
-              <span className="flex items-center gap-1 text-[10px] font-medium uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
+            <div className="flex flex-col justify-between px-2 py-1 min-w-0">
+              <span className="flex items-center gap-1 text-[9.5px] font-medium uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#059669] shrink-0" />
                 TP 1
               </span>
               <span
-                className={`block text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5 ${
+                className={`block text-xs font-medium text-slate-900 dark:text-slate-100 truncate ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
@@ -3557,13 +3725,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-col justify-between px-2.5 py-1.5 min-w-0">
-              <span className="flex items-center gap-1 text-[10px] font-medium uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
+            <div className="flex flex-col justify-between px-2 py-1 min-w-0">
+              <span className="flex items-center gap-1 text-[9.5px] font-medium uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#059669] shrink-0" />
                 TP 2
               </span>
               <span
-                className={`block text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5 ${
+                className={`block text-xs font-medium text-slate-900 dark:text-slate-100 truncate ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
@@ -3578,7 +3746,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setPricingModalOpen(true)}
-                  className="inline-flex max-w-full items-center justify-center gap-1 rounded-full bg-slate-900 hover:bg-slate-800 px-3 py-1.5 text-[10.5px] sm:text-xs font-medium text-white shadow-sm cursor-pointer text-center leading-tight"
+                  className="inline-flex max-w-full items-center justify-center gap-1 rounded-full bg-slate-900 hover:bg-slate-800 px-3 py-1 text-[10.5px] font-medium text-white shadow-sm cursor-pointer text-center leading-tight"
                 >
                   <span>Start 7-Day Free Trial (then ₹149/mo)</span>
                 </button>
@@ -3588,20 +3756,20 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         </div>
 
         {/* Compact Auto-Risk (1% / 2%) Lot & BE+Partial Rules + Execute CTA Row */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5">
           <div className="flex items-center justify-between sm:justify-start gap-2 flex-wrap">
             <div
               role="group"
               aria-label="Auto-Risk Percentage"
-              className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#334155] bg-slate-100 dark:bg-[#0F172A] p-0.5 text-[10.5px] font-medium"
+              className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#334155] bg-slate-100 dark:bg-[#0F172A] p-0.5 text-[10px] font-medium"
             >
-              <span className="px-1.5 text-slate-500 dark:text-slate-400 whitespace-nowrap">Auto-Risk</span>
+              <span className="px-1.5 text-slate-500 dark:text-slate-400 whitespace-nowrap">Risk</span>
               {([1, 2] as const).map((pct) => (
                 <button
                   key={pct}
                   type="button"
                   onClick={() => setRiskPct(pct)}
-                  className={`rounded-md px-2 py-0.5 font-mono-tabular cursor-pointer transition-colors whitespace-nowrap ${
+                  className={`rounded-md px-1.5 py-0.5 font-mono-tabular cursor-pointer transition-colors whitespace-nowrap ${
                     riskPct === pct
                       ? 'bg-slate-900 dark:bg-[#2563EB] text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -3611,17 +3779,17 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 </button>
               ))}
             </div>
-            <span className="font-mono-tabular text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
+            <span className="font-mono-tabular text-[10.5px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
               {formattedLotLabel} Lot · ${activeRiskCalc.riskUsd.toFixed(0)} Risk
             </span>
-            <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400 whitespace-nowrap">
+            <span className="text-[9.5px] font-normal text-slate-500 dark:text-slate-400 whitespace-nowrap">
               TP1: 50% + BE · Trails TP2
             </span>
           </div>
 
           <div className="flex items-center gap-2 sm:justify-end">
             {(execNotice || aiError) && (
-              <p className="text-xs font-medium text-[#E11D48] dark:text-rose-400 truncate min-w-0 flex-1">
+              <p className="text-[11px] font-medium text-[#E11D48] dark:text-rose-400 truncate min-w-0 flex-1">
                 {execNotice ?? aiError}
               </p>
             )}
@@ -3631,7 +3799,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               onClick={handleExecuteAiTrade}
               disabled={!marketStatus.isOpen || (!isSignalLocked && !vipSignal.actionable) || tradeConfirmBusy}
               title={!marketStatus.isOpen ? marketStatus.reopenMessage : undefined}
-              className="inline-flex w-full sm:w-auto h-9 items-center justify-center gap-1.5 rounded-lg px-4 text-xs font-medium text-white cursor-pointer disabled:cursor-not-allowed disabled:opacity-65 whitespace-nowrap shrink-0 transition-all duration-100 hover:brightness-105 active:scale-98"
+              className="inline-flex w-full sm:w-auto h-8 sm:h-9 items-center justify-center gap-1.5 rounded-lg px-4 text-xs font-medium text-white cursor-pointer disabled:cursor-not-allowed disabled:opacity-65 whitespace-nowrap shrink-0 transition-all duration-100 hover:brightness-105 active:scale-98"
               style={{
                 backgroundColor: !marketStatus.isOpen
                   ? '#64748B'
@@ -3650,32 +3818,233 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 <span className="font-medium">{marketStatus.reopenMessage}</span>
               ) : isSignalLocked ? (
                 <>
-                  <Lock className="h-4 w-4 text-white" />
+                  <Lock className="h-3.5 w-3.5 text-white" />
                   <span>Unlock Pro to Execute</span>
                 </>
               ) : !vipSignal.actionable ? (
                 <>
                   <Lock className="h-3.5 w-3.5 text-white shrink-0" />
-                  <span className="font-medium">WAITING FOR 6/7 ULTRA-MAX SETUP</span>
+                  <span className="font-medium">WAITING FOR 4/7 CONFLUENCE</span>
                 </>
               ) : tradeConfirmBusy ? (
                 <>
-                  <Check className="h-4 w-4 text-white" />
+                  <Check className="h-3.5 w-3.5 text-white" />
                   <span>Trade Confirmed ({formattedLotLabel} Lot)</span>
                 </>
               ) : (
                 <>
-                  <Zap className="h-4 w-4 text-white" />
-                  <span>Execute {vipSignal.direction} ({formattedLotLabel} Lot)</span>
+                  <Zap className="h-3.5 w-3.5 text-white" />
+                  <span>EXECUTE ENTRY · {vipSignal.direction} ({formattedLotLabel} Lot)</span>
                 </>
               )}
             </button>
           </div>
         </div>
-        <p className="text-[10.5px] font-normal text-slate-400 dark:text-slate-500 text-center sm:text-right leading-tight">
-          Paper-trading simulator only — AI signals carry no profit guarantee and are not financial advice.
+        <p className="text-[9.5px] font-normal text-slate-400 dark:text-slate-500 text-center sm:text-right leading-none">
+          Paper-trading simulator only — AI signals carry no profit guarantee.
         </p>
       </section>
+
+      {/* AI Engine Settings Modal (Server-Safe Configuration, Light & Dark Mode) */}
+      {engineSettingsOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="AI Engine Settings"
+          className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-900/60 backdrop-blur-[2px] p-3.5"
+          onClick={() => setEngineSettingsOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B] p-4 sm:p-5 text-slate-900 dark:text-slate-100 shadow-2xl space-y-3.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 dark:border-[#334155] bg-slate-100 dark:bg-[#0F172A] px-2.5 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-200">
+                  <Sparkles className="h-3 w-3 text-[#2563EB] dark:text-blue-400" />
+                  <span>AI ENGINE PREFERENCES</span>
+                </div>
+                <h2 className="mt-1.5 text-base font-medium tracking-tight text-slate-900 dark:text-slate-100">
+                  Institutional Desk Settings
+                </h2>
+                <p className="text-[11px] font-normal text-slate-600 dark:text-slate-400">
+                  Customize live commentary routing, thesis focus, and default trade sizing.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEngineSettingsOpen(false)}
+                aria-label="Close AI Engine Settings"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#0F172A] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              {/* Live Commentary Toggle */}
+              <div className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#0F172A] px-3 py-2.5">
+                <div>
+                  <p className="text-xs font-medium text-slate-900 dark:text-slate-100">Live AI Market Commentary</p>
+                  <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                    Enrich the 2-line AI Market Thesis using server desk models
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateAiEnginePrefs((prev) => ({
+                      ...prev,
+                      liveCommentary: !prev.liveCommentary,
+                    }))
+                  }
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                    aiEnginePrefs.liveCommentary
+                      ? 'bg-[#059669] text-white'
+                      : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {aiEnginePrefs.liveCommentary ? 'Enabled' : 'Local Only'}
+                </button>
+              </div>
+
+              {/* Preferred Server AI Provider */}
+              <div className="rounded-xl border border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#0F172A] px-3 py-2.5 space-y-1.5">
+                <p className="text-xs font-medium text-slate-900 dark:text-slate-100">Preferred AI Provider</p>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'auto', label: 'Auto' },
+                      { id: 'gemini', label: 'Gemini' },
+                      { id: 'groq', label: 'Groq' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        updateAiEnginePrefs((prev) => ({
+                          ...prev,
+                          preferredProvider: opt.id,
+                        }))
+                      }
+                      className={`rounded-lg py-1.5 text-[11px] font-medium cursor-pointer transition-colors ${
+                        aiEnginePrefs.preferredProvider === opt.id
+                          ? 'bg-slate-900 dark:bg-[#2563EB] text-white'
+                          : 'border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B] text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Commentary Style & Risk */}
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-xl border border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#0F172A] px-3 py-2 space-y-1.5">
+                  <p className="text-[11px] font-medium text-slate-900 dark:text-slate-100">Thesis Focus</p>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        { id: 'balanced', label: 'Balanced' },
+                        { id: 'flow', label: 'Order Flow' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          updateAiEnginePrefs((prev) => ({
+                            ...prev,
+                            focus: opt.id,
+                          }))
+                        }
+                        className={`rounded-md py-1 text-[10px] font-medium cursor-pointer ${
+                          aiEnginePrefs.focus === opt.id
+                            ? 'bg-slate-900 dark:bg-[#2563EB] text-white'
+                            : 'bg-white dark:bg-[#1E293B] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#0F172A] px-3 py-2 space-y-1.5">
+                  <p className="text-[11px] font-medium text-slate-900 dark:text-slate-100">Default Risk %</p>
+                  <div className="grid grid-cols-2 gap-1">
+                    {([1, 2] as const).map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => {
+                          setRiskPct(pct);
+                          updateAiEnginePrefs((prev) => ({
+                            ...prev,
+                            defaultRiskPct: pct,
+                          }));
+                        }}
+                        className={`rounded-md py-1 font-mono-tabular text-[10.5px] font-medium cursor-pointer ${
+                          riskPct === pct
+                            ? 'bg-slate-900 dark:bg-[#2563EB] text-white'
+                            : 'bg-white dark:bg-[#1E293B] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {pct}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Server Secrets Availability (Read-Only) */}
+              <div className="rounded-xl border border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#0F172A] px-3 py-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-slate-800 dark:text-slate-200">Gemini Server Secret</span>
+                  <span
+                    className={`font-medium ${
+                      aiServerStatus?.geminiConfigured
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {aiServerStatus?.geminiConfigured ? 'Connected' : 'Set GEMINI_API_KEY'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-slate-800 dark:text-slate-200">Groq Server Secret</span>
+                  <span
+                    className={`font-medium ${
+                      aiServerStatus?.groqConfigured
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {aiServerStatus?.groqConfigured ? 'Connected' : 'Optional GROQ_API_KEY'}
+                  </span>
+                </div>
+                <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
+                  Manage server secrets in AI Studio under <strong className="font-medium">Settings &gt; Secrets</strong>. Local institutional quant analysis always stays active instantaneously.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setEngineSettingsOpen(false);
+                handleRunAnalysisNow();
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] hover:brightness-105 px-4 py-2 text-xs font-medium text-white cursor-pointer"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Apply &amp; Refresh Commentary</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Light & Dark Mode Free vs Pro Pricing Popup */}
       {pricingModalOpen && (

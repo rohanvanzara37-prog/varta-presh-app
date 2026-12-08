@@ -2093,7 +2093,7 @@ export function computeAiScalpAnalysis(
   const killzoneNewsPass = inSession && newsSafe;
 
   // =========================================================================
-  // 7-LAYER ULTRA-MAX CONFLUENCE AGGREGATION (>= 6/7 REQUIRED TO UNLOCK)
+  // 7-LAYER CONFLUENCE AGGREGATION (>= 4/7 REQUIRED TO UNLOCK SETUP)
   // =========================================================================
   const buyFactors = [
     bullHtfBiasPass,  // 1. HTF Bias (1H/4H)
@@ -2124,38 +2124,42 @@ export function computeAiScalpAnalysis(
   const matchedCount = dominantSide === 'BUY' ? buyCount : sellCount;
   const opposingCount = dominantSide === 'BUY' ? sellCount : buyCount;
 
-  // Strictly locked until at least 6 out of 7 institutional checks pass
-  const actionable = matchedCount >= 6 && matchedCount > opposingCount;
+  // Unlock setup whenever at least 4 out of 7 institutional checks align
+  const actionable = matchedCount >= 4 && matchedCount > opposingCount;
 
   const confidenceByCount: Record<number, number> = {
-    7: 98,
+    7: 97,
     6: 91,
-    5: 76,
-    4: 62,
-    3: 45,
-    2: 28,
-    1: 15,
-    0: 8,
+    5: 84,
+    4: 75,
+    3: 52,
+    2: 34,
+    1: 18,
+    0: 10,
   };
-  const totalScore = confidenceByCount[matchedCount] ?? 15;
+  const totalScore = confidenceByCount[matchedCount] ?? 18;
 
   const direction: 'BUY' | 'SELL' | 'WAIT' = actionable ? dominantSide : 'WAIT';
   const grade: AiScalpAnalysisState['grade'] =
-    matchedCount >= 7 && actionable
+    matchedCount >= 6 && actionable
       ? 'A+ High Probability'
-      : matchedCount >= 6 && actionable
+      : matchedCount >= 4 && actionable
         ? 'B Moderate'
         : 'WAIT — Low Probability';
 
   const verdictLabel = !actionable
-    ? 'WAITING FOR 6/7 ULTRA-MAX SETUP'
+    ? 'WAITING FOR 4/7 CONFLUENCE'
     : dominantSide === 'BUY'
       ? matchedCount >= 7
         ? 'ULTRA-MAX BUY (7/7)'
-        : 'SNIPER BUY (6/7)'
+        : matchedCount >= 6
+          ? 'SNIPER BUY (6/7)'
+          : `INSTITUTIONAL BUY (${matchedCount}/7)`
       : matchedCount >= 7
         ? 'ULTRA-MAX SELL (7/7)'
-        : 'SNIPER SELL (6/7)';
+        : matchedCount >= 6
+          ? 'SNIPER SELL (6/7)'
+          : `INSTITUTIONAL SELL (${matchedCount}/7)`;
 
   const isBuyTarget = dominantSide === 'BUY';
   const bullMssReason =
@@ -2306,10 +2310,47 @@ export function computeAiScalpAnalysis(
     }
   }
 
-  const passedReasons = rules.filter((r) => r.passed).map((r) => r.detail);
+  const cvdDomPct = isBuyTarget ? bullCvdPct : bearCvdPct;
+  const missingLabels = rules.filter((r) => !r.passed).map((r) => r.label);
+  const drivers: string[] = [];
+  if (isBuyTarget ? bullHtfBiasPass : bearHtfBiasPass) {
+    drivers.push(`higher-timeframe 1H/4H trend aligns ${isBuyTarget ? 'bullish' : 'bearish'}`);
+  }
+  if (isBuyTarget ? bullSweep : bearSweep) {
+    drivers.push(
+      isBuyTarget ? 'price just swept sell-side stops below key support' : 'price just swept buy-side liquidity above resistance'
+    );
+  }
+  if (isBuyTarget ? bullMssDispPass : bearMssDispPass) {
+    drivers.push(
+      isBuyTarget ? 'buyers displaced higher with a bullish structure break' : 'sellers displaced lower with a bearish structure break'
+    );
+  }
+  if (isBuyTarget ? bullOteFvgPass : bearOteFvgPass) {
+    drivers.push(
+      isBuyTarget ? 'candles tapped a discounted FVG / OTE demand pocket' : 'candles rejected off an OTE / FVG supply zone'
+    );
+  }
+  if (isBuyTarget ? bullCvdVolPass : bearCvdVolPass) {
+    drivers.push(`order-flow volume confirms ${cvdDomPct}% ${isBuyTarget ? 'buyer' : 'seller'} control`);
+  }
+  if (isBuyTarget ? bullSmtPass : bearSmtPass) {
+    drivers.push(`correlated ${peerLabel} shows clear SMT divergence`);
+  }
+
+  const leadDriver = drivers[0] ?? `${matchedCount}/7 confluence checks align ${isBuyTarget ? 'bullish' : 'bearish'}`;
+  const secondDriver = drivers[1] ? ` while ${drivers[1]}` : '';
+  const rsiContext = `RSI(14) at ${rsi14.toFixed(0)}`;
+  const slText = sl !== null ? sl.toFixed(precision) : lastClose.toFixed(precision);
+  const tp1Text = tp1 !== null ? tp1.toFixed(precision) : lastClose.toFixed(precision);
+  const tp2Text = tp2 !== null ? tp2.toFixed(precision) : lastClose.toFixed(precision);
+
+  const capFirst = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
   const reason = actionable
-    ? passedReasons.join(' + ')
-    : `Only ${matchedCount}/7 Ultra-Max checks passed — awaiting 6/7 institutional alignment.`;
+    ? `${capFirst(leadDriver)}${secondDriver} (${rsiContext}). Setup targets TP1 at ${tp1Text} and TP2 at ${tp2Text}, protected by SL invalidation at ${slText}.`
+    : `Early ${isBuyTarget ? 'bullish' : 'bearish'} lean (${matchedCount}/7, ${rsiContext}), but ${
+        missingLabels.slice(0, 2).join(' and ') || 'additional confluence'
+      } remain unconfirmed. Execution stays paused until at least 4/7 filters align cleanly.`;
 
   const stage1Passed = isBuyTarget ? bullOteFvgPass || bullSweep : bearOteFvgPass || bearSweep;
   const stage2Passed = actionable;
@@ -2317,10 +2358,10 @@ export function computeAiScalpAnalysis(
     stage1Passed,
     stage2Passed,
     statusLabel: actionable
-      ? `${matchedCount}/7 Ultra-Max Institutional Confluence`
+      ? `${matchedCount}/7 Institutional Confluence Ready`
       : stage1Passed
-        ? 'Stage 1: Liquidity/Zone Active (Awaiting 6/7)'
-        : 'Scanning 7 Ultra-Max Institutional Layers',
+        ? 'Stage 1: Liquidity/Zone Active (Awaiting 4/7)'
+        : 'Scanning 7 Institutional Confluence Layers',
     detail: reason,
   };
 
