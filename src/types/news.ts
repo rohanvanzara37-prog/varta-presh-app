@@ -41,7 +41,7 @@ export type FontOptionId =
 export interface FontOption {
   id: FontOptionId;
   label: string;
-  category: 'Editorial Serif' | 'Modern Sans' | 'Monospace';
+  category: 'Editorial Serif' | 'Modern Sans' | 'Clean Sans';
   cssFamily: string;
   sampleText: string;
 }

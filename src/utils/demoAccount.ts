@@ -23,11 +23,14 @@ export interface DemoPosition {
   entryPrice: number;
   openedAt: number;
   tp?: number;
+  tp2?: number;
   sl?: number;
   trailingDistance?: number;
   trailingMode?: TrailingMode;
   autoBreakeven?: boolean;
   breakevenTriggered?: boolean;
+  partialAtTp1?: boolean;
+  tp1Triggered?: boolean;
   trailingTpStep?: number;
   initialSlDistance?: number;
   isHedge?: boolean;
@@ -208,7 +211,10 @@ function sanitizePositionsList(raw: unknown): DemoPosition[] {
       entryPrice,
       openedAt: typeof p.openedAt === 'number' && Number.isFinite(p.openedAt) ? p.openedAt : Date.now(),
       tp: typeof p.tp === 'number' && Number.isFinite(p.tp) && p.tp > 0 ? p.tp : undefined,
+      tp2: typeof p.tp2 === 'number' && Number.isFinite(p.tp2) && p.tp2 > 0 ? p.tp2 : undefined,
       sl: typeof p.sl === 'number' && Number.isFinite(p.sl) && p.sl > 0 ? p.sl : undefined,
+      partialAtTp1: Boolean(p.partialAtTp1),
+      tp1Triggered: Boolean(p.tp1Triggered),
     });
   }
   return valid;

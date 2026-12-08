@@ -1553,6 +1553,7 @@ export interface HtfTrendSummary {
   bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   tf15mBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   tf1hBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  tf4hBias?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
 }
 
 function evalSingleTfBias(rawCandles: TerminalCandle[]): 'BULLISH' | 'BEARISH' | 'NEUTRAL' {
@@ -1579,32 +1580,47 @@ function evalSingleTfBias(rawCandles: TerminalCandle[]): 'BULLISH' | 'BEARISH' |
 export function computeMultiTimeframeTrend(
   candles15m: TerminalCandle[],
   candles1h: TerminalCandle[],
-  activeTf: string
+  activeTf: string,
+  candles4h?: TerminalCandle[]
 ): HtfTrendSummary | null {
   const b15 = evalSingleTfBias(candles15m);
   const b1h = evalSingleTfBias(candles1h);
+  const b4h = candles4h && candles4h.length >= 25 ? evalSingleTfBias(candles4h) : b1h;
   if (candles15m.length < 25 && candles1h.length < 25) return null;
 
   let bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = 'NEUTRAL';
-  if (activeTf === '1m' || activeTf === '5m') {
+  if (b1h === 'BULLISH' && b4h !== 'BEARISH') bias = 'BULLISH';
+  else if (b1h === 'BEARISH' && b4h !== 'BULLISH') bias = 'BEARISH';
+  else if (b4h !== 'NEUTRAL' && b1h === 'NEUTRAL') bias = b4h;
+  else if (activeTf === '1m' || activeTf === '5m') {
     if (b15 === 'BULLISH' && b1h !== 'BEARISH') bias = 'BULLISH';
     else if (b15 === 'BEARISH' && b1h !== 'BULLISH') bias = 'BEARISH';
-    else if (b1h !== 'NEUTRAL' && b15 === 'NEUTRAL') bias = b1h;
-    else if (b15 !== 'NEUTRAL' && b1h === 'NEUTRAL') bias = b15;
-  } else {
-    bias = b1h !== 'NEUTRAL' ? b1h : b15;
   }
 
   return {
-    label: activeTf === '1m' || activeTf === '5m' ? '15m / 1H' : '1H / 4H',
+    label: '1H / 4H',
     bias,
     tf15mBias: b15,
     tf1hBias: b1h,
+    tf4hBias: b4h,
   };
 }
 
 export interface AiConfluenceRule {
-  id: 'structure' | 'ob_fvg' | 'rsi' | 'ema' | 'volume_liquidity' | 'htf' | 'smc' | 'candle';
+  id:
+    | 'htf'
+    | 'liquidity_sweep'
+    | 'structure'
+    | 'smt_divergence'
+    | 'pattern_fvg'
+    | 'cvd_delta'
+    | 'killzone_news'
+    | 'rsi'
+    | 'ema'
+    | 'ob_fvg'
+    | 'volume_liquidity'
+    | 'smc'
+    | 'candle';
   label: string;
   passed: boolean;
   detail: string;
@@ -1654,12 +1670,22 @@ export interface AiScalpAnalysisState {
   rules: AiConfluenceRule[];
 }
 
+export interface AiUltraMaxContext {
+  symbol?: string;
+  smtCandles?: TerminalCandle[] | null;
+  smtPeerLabel?: string;
+  newsSafe?: boolean;
+  newsReason?: string;
+  nowMs?: number;
+}
+
 export function computeAiScalpAnalysis(
   rawCandles: TerminalCandle[],
   structure: ChartStructureOverlayData | null,
   timeframe: string,
   precision = 2,
-  htfTrend?: HtfTrendSummary | null
+  htfTrend?: HtfTrendSummary | null,
+  context?: AiUltraMaxContext | null
 ): AiScalpAnalysisState | null {
   if (rawCandles.length < 25) return null;
   const candles = rawCandles.length > 260 ? rawCandles.slice(-260) : rawCandles;
@@ -1685,7 +1711,7 @@ export function computeAiScalpAnalysis(
   );
 
   // =========================================================================
-  // FACTOR 4 PRE-COMPUTE: EMA 20 / 50 / 200 Trend Alignment
+  // 1. HTF Bias (1H/4H) + Local EMA 20 / 50 / 200 Stack
   // =========================================================================
   const ema20Arr = calcEmaSeries(candles, 20);
   const ema50Arr = calcEmaSeries(candles, 50);
@@ -1730,8 +1756,55 @@ export function computeAiScalpAnalysis(
     (ema50 < ema200 || lastClose < ema200) &&
     (lastClose <= ema20 * 1.0015 || ema20 <= ema20Prev);
 
+  const htf1h = htfTrend?.tf1hBias ?? htfTrend?.bias ?? 'NEUTRAL';
+  const htf4h = htfTrend?.tf4hBias ?? htf1h;
+  const htfBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' =
+    htfTrend?.bias ?? (htf1h === htf4h ? htf1h : 'NEUTRAL');
+  const htfLabel = htfTrend?.label ?? '1H / 4H';
+
+  const bullHtfAligned = htfTrend
+    ? (htfBias === 'BULLISH' || htf1h === 'BULLISH' || htf4h === 'BULLISH') && htf4h !== 'BEARISH'
+    : true;
+  const bearHtfAligned = htfTrend
+    ? (htfBias === 'BEARISH' || htf1h === 'BEARISH' || htf4h === 'BEARISH') && htf4h !== 'BULLISH'
+    : true;
+  const bullHtfBiasPass = bullEmaPass && bullHtfAligned;
+  const bearHtfBiasPass = bearEmaPass && bearHtfAligned;
+
   // =========================================================================
-  // FACTOR 1: Market Structure (BOS / CHoCH & Swing High/Low)
+  // 2. Liquidity Sweep (BSL/SSL or Asia/London High-Low Stop Hunt)
+  // =========================================================================
+  const sweepWindowStart = candles[Math.max(0, candles.length - 18)].time;
+  const recentSweeps = (structure?.liquiditySweeps ?? []).filter((s) => s.time >= sweepWindowStart);
+  let bullSweep = recentSweeps.some((s) => s.direction === 'bull');
+  let bearSweep = recentSweeps.some((s) => s.direction === 'bear');
+
+  // Check Asia (00:00–05:00 UTC) and London Open (07:00–10:00 UTC) High/Low wick sweeps
+  const priorSessionBars = candles.slice(-140, -2);
+  const asiaBars = priorSessionBars.filter((b) => {
+    const hr = new Date(Number(b.time) * 1000).getUTCHours();
+    return hr >= 0 && hr < 5;
+  });
+  const londonBars = priorSessionBars.filter((b) => {
+    const hr = new Date(Number(b.time) * 1000).getUTCHours();
+    return hr >= 7 && hr < 10;
+  });
+  const recentSweepBars = candles.slice(-16);
+  for (const sessionSet of [asiaBars, londonBars]) {
+    if (sessionSet.length >= 3) {
+      const sHigh = Math.max(...sessionSet.map((b) => b.high));
+      const sLow = Math.min(...sessionSet.map((b) => b.low));
+      if (recentSweepBars.some((b) => b.low < sLow * 0.9999 && b.close > sLow)) {
+        bullSweep = true;
+      }
+      if (recentSweepBars.some((b) => b.high > sHigh * 1.0001 && b.close < sHigh)) {
+        bearSweep = true;
+      }
+    }
+  }
+
+  // =========================================================================
+  // 3. MSS + Displacement (Impulsive BOS / CHoCH confirmation)
   // =========================================================================
   const breaks = structure?.breaks ?? [];
   const latestBreak = breaks[breaks.length - 1] ?? null;
@@ -1742,34 +1815,131 @@ export function computeAiScalpAnalysis(
     recentBreaks.some((b) => b.direction === 'bear') &&
     recentBreaks.length >= 3;
 
-  const bullStructSignal =
+  const displacementWindow = candles.slice(-10);
+  const hasBullDisplacement = displacementWindow.some((b) => {
+    const rng = Math.max(1e-6, b.high - b.low);
+    const body = b.close - b.open;
+    return body >= atr14 * 0.58 && body / rng >= 0.52;
+  });
+  const hasBearDisplacement = displacementWindow.some((b) => {
+    const rng = Math.max(1e-6, b.high - b.low);
+    const body = b.open - b.close;
+    return body >= atr14 * 0.58 && body / rng >= 0.52;
+  });
+
+  const bullStructBase =
     !hasWhipsawBreaks &&
     Boolean(structure) &&
     (latestBreak?.direction === 'bull' ||
       (structure!.smc.trend === 1 &&
         (structure!.smc.lastLowLabel === 'HL' || structure!.smc.lastHighLabel === 'HH')));
-  const bearStructSignal =
+  const bearStructBase =
     !hasWhipsawBreaks &&
     Boolean(structure) &&
     (latestBreak?.direction === 'bear' ||
       (structure!.smc.trend === -1 &&
         (structure!.smc.lastHighLabel === 'LH' || structure!.smc.lastLowLabel === 'LL')));
 
-  const bullStructReason =
-    latestBreak?.direction === 'bull'
-      ? latestBreak.kind === 'CHoCH'
-        ? 'Bullish CHoCH Confirmed'
-        : 'Bullish BOS Confirmed'
-      : 'Bullish HH / HL Structure';
-  const bearStructReason =
-    latestBreak?.direction === 'bear'
-      ? latestBreak.kind === 'CHoCH'
-        ? 'Bearish CHoCH Confirmed'
-        : 'Bearish BOS Confirmed'
-      : 'Bearish LH / LL Structure';
+  const bullMssDispPass = bullStructBase && hasBullDisplacement;
+  const bearMssDispPass = bearStructBase && hasBearDisplacement;
 
   // =========================================================================
-  // FACTOR 2: Order Block / Fair Value Gap (FVG) Proximity
+  // 4. SMT Divergence (Cross-Pair Correlation + RSI Fallback)
+  // =========================================================================
+  const rsiArr = calcRsiSeries(candles, 14);
+  const rsiByTime = new Map(rsiArr.map((r) => [r.time, r.value]));
+  const rsi14 = rsiArr[rsiArr.length - 1]?.value ?? 50;
+  const rsiPrev = rsiArr[Math.max(0, rsiArr.length - 4)]?.value ?? rsi14;
+
+  let bullishRsiDiv = false;
+  let bearishRsiDiv = false;
+  const divStart = Math.max(2, candles.length - 40);
+  const localLows: Array<{ idx: number; price: number; rsi: number }> = [];
+  const localHighs: Array<{ idx: number; price: number; rsi: number }> = [];
+  for (let i = divStart; i < candles.length - 1; i += 1) {
+    const r = rsiByTime.get(candles[i].time);
+    if (r === undefined) continue;
+    if (candles[i].low <= candles[i - 1].low && candles[i].low <= candles[i + 1].low) {
+      localLows.push({ idx: i, price: candles[i].low, rsi: r });
+    }
+    if (candles[i].high >= candles[i - 1].high && candles[i].high >= candles[i + 1].high) {
+      localHighs.push({ idx: i, price: candles[i].high, rsi: r });
+    }
+  }
+  if (localLows.length >= 2) {
+    const l2 = localLows[localLows.length - 1];
+    const l1 = localLows[localLows.length - 2];
+    if (
+      l2.idx >= candles.length - 14 &&
+      l2.idx - l1.idx >= 4 &&
+      l2.price <= l1.price + atr14 * 0.15 &&
+      l2.rsi > l1.rsi + 2.0 &&
+      l1.rsi <= 48 &&
+      rsi14 < 68
+    ) {
+      bullishRsiDiv = true;
+    }
+  }
+  if (localHighs.length >= 2) {
+    const h2 = localHighs[localHighs.length - 1];
+    const h1 = localHighs[localHighs.length - 2];
+    if (
+      h2.idx >= candles.length - 14 &&
+      h2.idx - h1.idx >= 4 &&
+      h2.price >= h1.price - atr14 * 0.15 &&
+      h2.rsi < h1.rsi - 2.0 &&
+      h1.rsi >= 52 &&
+      rsi14 > 32
+    ) {
+      bearishRsiDiv = true;
+    }
+  }
+
+  let bullCrossSmt = false;
+  let bearCrossSmt = false;
+  const smtPeerBars = context?.smtCandles ?? null;
+  const peerLabel = context?.smtPeerLabel ?? 'Correlated Peer';
+  if (smtPeerBars && smtPeerBars.length >= 24 && candles.length >= 24) {
+    const pWin = candles.slice(-28);
+    const qWin = smtPeerBars.slice(-28);
+    const pSplit = Math.floor(pWin.length * 0.55);
+    const qSplit = Math.floor(qWin.length * 0.55);
+    if (pSplit >= 6 && qSplit >= 6) {
+      const pPriorLow = Math.min(...pWin.slice(0, pSplit).map((b) => b.low));
+      const pRecentLow = Math.min(...pWin.slice(pSplit).map((b) => b.low));
+      const qPriorLow = Math.min(...qWin.slice(0, qSplit).map((b) => b.low));
+      const qRecentLow = Math.min(...qWin.slice(qSplit).map((b) => b.low));
+
+      const pPriorHigh = Math.max(...pWin.slice(0, pSplit).map((b) => b.high));
+      const pRecentHigh = Math.max(...pWin.slice(pSplit).map((b) => b.high));
+      const qPriorHigh = Math.max(...qWin.slice(0, qSplit).map((b) => b.high));
+      const qRecentHigh = Math.max(...qWin.slice(qSplit).map((b) => b.high));
+
+      const pPctMove = (pWin[pWin.length - 1].close - pWin[pSplit].open) / Math.max(1e-6, pWin[pSplit].open);
+      const qPctMove = (qWin[qWin.length - 1].close - qWin[qSplit].open) / Math.max(1e-6, qWin[qSplit].open);
+
+      // Classic SMT crack in correlation
+      if ((pRecentLow <= pPriorLow && qRecentLow > qPriorLow) || (pRecentLow > pPriorLow && qRecentLow <= qPriorLow)) {
+        if (rsi14 >= 42 || pPctMove > -0.001) bullCrossSmt = true;
+      }
+      if (pPctMove - qPctMove > 0.0018 && bullEmaPass) {
+        bullCrossSmt = true;
+      }
+
+      if ((pRecentHigh >= pPriorHigh && qRecentHigh < qPriorHigh) || (pRecentHigh < pPriorHigh && qRecentHigh >= qPriorHigh)) {
+        if (rsi14 <= 58 || pPctMove < 0.001) bearCrossSmt = true;
+      }
+      if (qPctMove - pPctMove > 0.0018 && bearEmaPass) {
+        bearCrossSmt = true;
+      }
+    }
+  }
+
+  const bullSmtPass = bullCrossSmt || bullishRsiDiv || (rsi14 <= 42 && rsi14 > rsiPrev + 1.2);
+  const bearSmtPass = bearCrossSmt || bearishRsiDiv || (rsi14 >= 58 && rsi14 < rsiPrev - 1.2);
+
+  // =========================================================================
+  // 5. OTE / FVG Zone (62%–79% Fib Optimal Trade Entry + OB/FVG Tap)
   // =========================================================================
   const recentBars = candles.slice(-6);
   const zonePad = Math.max(atr14 * 0.9, lastClose * 0.0025);
@@ -1799,6 +1969,41 @@ export function computeAiScalpAnalysis(
   const bearObTap = isNearBearZone(bearOb);
   const bearFvgTap = isNearBearZone(bearFvg);
 
+  // 62%–79% Fibonacci Optimal Trade Entry (OTE) Check
+  const fibWin = candles.slice(-Math.min(candles.length, 54));
+  let fibHi = -Infinity;
+  let fibLo = Infinity;
+  let fibHiIdx = 0;
+  let fibLoIdx = 0;
+  fibWin.forEach((c, i) => {
+    if (c.high > fibHi) {
+      fibHi = c.high;
+      fibHiIdx = i;
+    }
+    if (c.low < fibLo) {
+      fibLo = c.low;
+      fibLoIdx = i;
+    }
+  });
+  const fibRange = fibHi - fibLo;
+  let inBullOte = false;
+  let inBearOte = false;
+  if (fibRange > atr14 * 1.2) {
+    if (fibLoIdx < fibHiIdx) {
+      const oteHigh = fibHi - fibRange * 0.618;
+      const oteLow = fibHi - fibRange * 0.79;
+      inBullOte = recentBars.some(
+        (b) => b.low <= oteHigh + atr14 * 0.3 && b.high >= oteLow - atr14 * 0.3
+      );
+    } else if (fibHiIdx < fibLoIdx) {
+      const oteLow = fibLo + fibRange * 0.618;
+      const oteHigh = fibLo + fibRange * 0.79;
+      inBearOte = recentBars.some(
+        (b) => b.high >= oteLow - atr14 * 0.3 && b.low <= oteHigh + atr14 * 0.3
+      );
+    }
+  }
+
   const supportPrice = structure?.smc.supportPrice ?? null;
   const resistancePrice = structure?.smc.resistancePrice ?? null;
   const nearSupport =
@@ -1810,336 +2015,251 @@ export function computeAiScalpAnalysis(
     Math.abs(lastClose - resistancePrice) <= zonePad * 1.1 &&
     lastClose <= resistancePrice + zonePad * 0.5;
 
-  const bullZonePass = bullObTap || bullFvgTap || nearSupport;
-  const bearZonePass = bearObTap || bearFvgTap || nearResistance;
+  const bullOteFvgPass =
+    bullObTap ||
+    bullFvgTap ||
+    inBullOte ||
+    nearSupport ||
+    Boolean(structure?.pattern && structure.pattern.info.bias === 'Bullish');
+  const bearOteFvgPass =
+    bearObTap ||
+    bearFvgTap ||
+    inBearOte ||
+    nearResistance ||
+    Boolean(structure?.pattern && structure.pattern.info.bias === 'Bearish');
 
   const bullZoneReason = bullFvgTap
-    ? 'Price inside Demand FVG'
-    : bullObTap
-      ? 'Bullish Order Block Tap'
-      : 'Price at Support Zone';
+    ? 'Demand FVG Tap'
+    : inBullOte
+      ? '62%–79% OTE Demand Zone'
+      : bullObTap
+        ? 'Bullish Order Block Tap'
+        : 'Support Confluence';
   const bearZoneReason = bearFvgTap
-    ? 'Price inside Supply FVG'
-    : bearObTap
-      ? 'Bearish Order Block Tap'
-      : 'Price at Resistance Zone';
+    ? 'Supply FVG Tap'
+    : inBearOte
+      ? '62%–79% OTE Supply Zone'
+      : bearObTap
+        ? 'Bearish Order Block Tap'
+        : 'Resistance Confluence';
 
   // =========================================================================
-  // FACTOR 3: RSI (14) Overbought/Oversold & Divergence Check
+  // 6. CVD + Vol Spike (Institutional Order Flow Imbalance >= 70% + Volume Spike)
   // =========================================================================
-  const rsiArr = calcRsiSeries(candles, 14);
-  const rsiByTime = new Map(rsiArr.map((r) => [r.time, r.value]));
-  const rsi14 = rsiArr[rsiArr.length - 1]?.value ?? 50;
-  const rsiPrev = rsiArr[Math.max(0, rsiArr.length - 4)]?.value ?? rsi14;
-
-  // Scan recent 40 bars for Bullish / Bearish RSI Divergence
-  let bullishDiv = false;
-  let bearishDiv = false;
-  const divStart = Math.max(2, candles.length - 40);
-  const localLows: Array<{ idx: number; price: number; rsi: number }> = [];
-  const localHighs: Array<{ idx: number; price: number; rsi: number }> = [];
-  for (let i = divStart; i < candles.length - 1; i += 1) {
-    const r = rsiByTime.get(candles[i].time);
-    if (r === undefined) continue;
-    if (candles[i].low <= candles[i - 1].low && candles[i].low <= candles[i + 1].low) {
-      localLows.push({ idx: i, price: candles[i].low, rsi: r });
-    }
-    if (candles[i].high >= candles[i - 1].high && candles[i].high >= candles[i + 1].high) {
-      localHighs.push({ idx: i, price: candles[i].high, rsi: r });
+  let bullVolSum = 0;
+  let bearVolSum = 0;
+  for (let i = Math.max(0, candles.length - 14); i < candles.length; i += 1) {
+    const c = candles[i];
+    const v = c.volume ?? 100;
+    if (c.close >= c.open) {
+      bullVolSum += v * (1 + Math.abs(c.close - c.open) / Math.max(1e-6, c.high - c.low || 1));
+    } else {
+      bearVolSum += v * (1 + Math.abs(c.close - c.open) / Math.max(1e-6, c.high - c.low || 1));
     }
   }
-  if (localLows.length >= 2) {
-    const l2 = localLows[localLows.length - 1];
-    const l1 = localLows[localLows.length - 2];
-    if (
-      l2.idx >= candles.length - 14 &&
-      l2.idx - l1.idx >= 4 &&
-      l2.price <= l1.price + atr14 * 0.15 &&
-      l2.rsi > l1.rsi + 2.2 &&
-      l1.rsi <= 46 &&
-      rsi14 < 66
-    ) {
-      bullishDiv = true;
-    }
-  }
-  if (localHighs.length >= 2) {
-    const h2 = localHighs[localHighs.length - 1];
-    const h1 = localHighs[localHighs.length - 2];
-    if (
-      h2.idx >= candles.length - 14 &&
-      h2.idx - h1.idx >= 4 &&
-      h2.price >= h1.price - atr14 * 0.15 &&
-      h2.rsi < h1.rsi - 2.2 &&
-      h1.rsi >= 54 &&
-      rsi14 > 34
-    ) {
-      bearishDiv = true;
-    }
-  }
+  const totalFlow = bullVolSum + bearVolSum || 1;
+  const bullCvdPct = Math.round((bullVolSum / totalFlow) * 100);
+  const bearCvdPct = Math.round((bearVolSum / totalFlow) * 100);
 
-  const bullRsiPass =
-    rsi14 <= 70 &&
-    (bullishDiv || (rsi14 <= 38 && rsi14 > rsiPrev) || (rsi14 >= 48 && rsi14 <= 69));
-  const bearRsiPass =
-    rsi14 >= 30 &&
-    (bearishDiv || (rsi14 >= 62 && rsi14 < rsiPrev) || (rsi14 <= 52 && rsi14 >= 31));
-
-  const bullRsiReason = bullishDiv
-    ? 'RSI Bullish Divergence'
-    : rsi14 <= 38
-      ? `RSI Oversold Bounce (${rsi14.toFixed(0)})`
-      : `RSI Bullish Momentum (${rsi14.toFixed(0)})`;
-  const bearRsiReason = bearishDiv
-    ? 'RSI Bearish Divergence'
-    : rsi14 >= 62
-      ? `RSI Overbought Reversal (${rsi14.toFixed(0)})`
-      : `RSI Bearish Momentum (${rsi14.toFixed(0)})`;
-
-  // =========================================================================
-  // FACTOR 5: Volume Spike & Liquidity Sweep Confirmation
-  // =========================================================================
-  const sweepWindowStart = candles[Math.max(0, candles.length - 16)].time;
-  const recentSweeps = (structure?.liquiditySweeps ?? []).filter((s) => s.time >= sweepWindowStart);
-  const bullSweep = recentSweeps.some((s) => s.direction === 'bull');
-  const bearSweep = recentSweeps.some((s) => s.direction === 'bear');
-
-  const volSlice = candles.slice(-22, -2);
-  const volSamples = volSlice.map((b) => b.volume ?? 0).filter((v) => v > 0);
+  const volBaselineBars = candles.slice(-24, -4);
   const avgVol20 =
-    volSamples.length >= 6
-      ? volSamples.reduce((acc, v) => acc + v, 0) / volSamples.length
-      : 0;
-  const avgBody20 =
-    volSlice.length > 0
-      ? volSlice.reduce((acc, b) => acc + Math.abs(b.close - b.open), 0) / volSlice.length
-      : atr14 * 0.5;
+    volBaselineBars.length > 0
+      ? volBaselineBars.reduce((acc, b) => acc + (b.volume ?? 100), 0) / volBaselineBars.length
+      : 100;
+  const recentVolBars = candles.slice(-5);
+  const maxRecentVol = Math.max(...recentVolBars.map((b) => b.volume ?? 100));
+  const maxRecentRange = Math.max(...recentVolBars.map((b) => b.high - b.low));
+  const hasVolSpike = maxRecentVol >= avgVol20 * 1.15 || maxRecentRange >= atr14 * 1.15;
 
-  const latestImpulseBars = candles.slice(-4);
-  let bullVolSpike = false;
-  let bearVolSpike = false;
-  let peakVolRatio = 1;
-  for (const bar of latestImpulseBars) {
-    const volRatio = avgVol20 > 0 && (bar.volume ?? 0) > 0 ? (bar.volume ?? 0) / avgVol20 : 0;
-    const bodyRatio = avgBody20 > 0 ? Math.abs(bar.close - bar.open) / avgBody20 : 1;
-    const isSpike = avgVol20 > 0 ? volRatio >= 1.28 : bodyRatio >= 1.38;
-    if (isSpike) {
-      peakVolRatio = Math.max(peakVolRatio, avgVol20 > 0 ? volRatio : bodyRatio);
-      if (bar.close >= bar.open) bullVolSpike = true;
-      if (bar.close <= bar.open) bearVolSpike = true;
-    }
-  }
-
-  const bullVolLiqPass = bullSweep || bullVolSpike;
-  const bearVolLiqPass = bearSweep || bearVolSpike;
-
-  const bullVolLiqReason =
-    bullSweep && bullVolSpike
-      ? 'Liquidity Sweep + Vol Spike'
-      : bullSweep
-        ? 'Sell-Side Liquidity Swept'
-        : `Bullish Volume Spike (${peakVolRatio.toFixed(1)}x)`;
-  const bearVolLiqReason =
-    bearSweep && bearVolSpike
-      ? 'Liquidity Sweep + Vol Spike'
-      : bearSweep
-        ? 'Buy-Side Liquidity Swept'
-        : `Bearish Volume Spike (${peakVolRatio.toFixed(1)}x)`;
+  const bullCvdVolPass = bullCvdPct >= 70 && hasVolSpike;
+  const bearCvdVolPass = bearCvdPct >= 70 && hasVolSpike;
 
   // =========================================================================
-  // 5-LAYER CONFLUENCE SCORING & DIRECTION SELECTION
+  // 7. Killzone + News Guard (Active Session & Safe From Red-Impact Spikes)
+  // =========================================================================
+  const nowMs = context?.nowMs ?? Date.now();
+  const kz = getInstitutionalKillzone(nowMs);
+  const symUpper = (context?.symbol ?? '').toUpperCase();
+  const isCryptoPair =
+    symUpper.includes('BTC') ||
+    symUpper.includes('ETH') ||
+    symUpper.includes('SOL') ||
+    symUpper.includes('BNB') ||
+    symUpper.includes('XRP');
+  const utcHr = new Date(nowMs).getUTCHours();
+  const inLiquidCryptoWindow = isCryptoPair && (kz.isActiveKillzone || (utcHr >= 0 && utcHr < 5) || hasVolSpike);
+  const inSession = kz.isActiveKillzone || inLiquidCryptoWindow;
+  const newsSafe = context?.newsSafe ?? true;
+  const killzoneNewsPass = inSession && newsSafe;
+
+  // =========================================================================
+  // 7-LAYER ULTRA-MAX CONFLUENCE AGGREGATION (>= 6/7 REQUIRED TO UNLOCK)
   // =========================================================================
   const buyFactors = [
-    bullStructSignal,
-    bullEmaPass,
-    bullZonePass,
-    bullRsiPass,
-    bullVolLiqPass,
+    bullHtfBiasPass,  // 1. HTF Bias (1H/4H)
+    bullSweep,        // 2. Liquidity Sweep
+    bullMssDispPass,  // 3. MSS + Displacement
+    bullSmtPass,      // 4. SMT Divergence
+    bullOteFvgPass,   // 5. OTE / FVG Zone
+    bullCvdVolPass,   // 6. CVD + Vol Spike
+    killzoneNewsPass, // 7. Killzone + News Guard
   ];
   const sellFactors = [
-    bearStructSignal,
-    bearEmaPass,
-    bearZonePass,
-    bearRsiPass,
-    bearVolLiqPass,
+    bearHtfBiasPass,
+    bearSweep,
+    bearMssDispPass,
+    bearSmtPass,
+    bearOteFvgPass,
+    bearCvdVolPass,
+    killzoneNewsPass,
   ];
 
   const buyCount = buyFactors.filter(Boolean).length;
   const sellCount = sellFactors.filter(Boolean).length;
 
-  const htfBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = htfTrend?.bias ?? 'NEUTRAL';
-  const htfLabel = htfTrend?.label ?? '15m / 1H';
-
   let dominantSide: 'BUY' | 'SELL' = buyCount >= sellCount ? 'BUY' : 'SELL';
   if (buyCount === sellCount) {
-    dominantSide = htfBias === 'BEARISH' || bearStructSignal ? 'SELL' : 'BUY';
+    dominantSide = htfBias === 'BEARISH' || bearStructBase ? 'SELL' : 'BUY';
   }
   const matchedCount = dominantSide === 'BUY' ? buyCount : sellCount;
   const opposingCount = dominantSide === 'BUY' ? sellCount : buyCount;
 
-  // Require >= 3 of 5 factors aligned AND clear directional edge (not tied)
-  const actionable = matchedCount >= 3 && matchedCount > opposingCount;
+  // Strictly locked until at least 6 out of 7 institutional checks pass
+  const actionable = matchedCount >= 6 && matchedCount > opposingCount;
 
   const confidenceByCount: Record<number, number> = {
-    5: 95,
-    4: 85,
-    3: 72,
-    2: 48,
-    1: 30,
-    0: 15,
+    7: 98,
+    6: 91,
+    5: 76,
+    4: 62,
+    3: 45,
+    2: 28,
+    1: 15,
+    0: 8,
   };
-  let totalScore = confidenceByCount[matchedCount] ?? 15;
-  if (!actionable && matchedCount >= 3 && matchedCount === opposingCount) {
-    totalScore = 50;
-  }
+  const totalScore = confidenceByCount[matchedCount] ?? 15;
 
   const direction: 'BUY' | 'SELL' | 'WAIT' = actionable ? dominantSide : 'WAIT';
   const grade: AiScalpAnalysisState['grade'] =
-    matchedCount >= 4 && actionable
+    matchedCount >= 7 && actionable
       ? 'A+ High Probability'
-      : matchedCount >= 3 && actionable
+      : matchedCount >= 6 && actionable
         ? 'B Moderate'
         : 'WAIT — Low Probability';
 
   const verdictLabel = !actionable
-    ? 'NO CLEAR SETUP — WAIT'
+    ? 'WAITING FOR 6/7 ULTRA-MAX SETUP'
     : dominantSide === 'BUY'
-      ? matchedCount >= 4
-        ? 'STRONG BUY'
-        : 'BUY SETUP'
-      : matchedCount >= 4
-        ? 'STRONG SELL'
-        : 'SELL SETUP';
+      ? matchedCount >= 7
+        ? 'ULTRA-MAX BUY (7/7)'
+        : 'SNIPER BUY (6/7)'
+      : matchedCount >= 7
+        ? 'ULTRA-MAX SELL (7/7)'
+        : 'SNIPER SELL (6/7)';
 
-  // Build ordered 5 rules (preserving index order expected by applyCustomStrategyScore:
-  // 0: Structure, 1: EMA 20/50/200, 2: OB/FVG, 3: RSI(14), 4: Volume/Liquidity Sweep)
   const isBuyTarget = dominantSide === 'BUY';
+  const bullMssReason =
+    latestBreak?.direction === 'bull'
+      ? `Bullish ${latestBreak.kind} + Displacement`
+      : 'Bullish Structure + Impulse';
+  const bearMssReason =
+    latestBreak?.direction === 'bear'
+      ? `Bearish ${latestBreak.kind} + Displacement`
+      : 'Bearish Structure + Impulse';
+
   const rules: AiConfluenceRule[] = [
     {
+      id: 'htf',
+      label: 'HTF Bias (1H/4H)',
+      passed: isBuyTarget ? bullHtfBiasPass : bearHtfBiasPass,
+      detail: isBuyTarget
+        ? bullHtfBiasPass
+          ? fullBullStack
+            ? `1H/4H Bullish Stack aligned`
+            : `1H/4H Bullish Bias confirmed`
+          : `No 1H/4H Bullish Alignment`
+        : bearHtfBiasPass
+          ? fullBearStack
+            ? `1H/4H Bearish Stack aligned`
+            : `1H/4H Bearish Bias confirmed`
+          : `No 1H/4H Bearish Alignment`,
+      shortReason: 'HTF Bias (1H/4H)',
+    },
+    {
+      id: 'liquidity_sweep',
+      label: 'Liquidity Sweep',
+      passed: isBuyTarget ? bullSweep : bearSweep,
+      detail: isBuyTarget
+        ? bullSweep ? 'SSL / Asia-London Low Swept' : 'No Sell-Side Sweep'
+        : bearSweep ? 'BSL / Asia-London High Swept' : 'No Buy-Side Sweep',
+      shortReason: 'Liquidity Sweep',
+    },
+    {
       id: 'structure',
-      label: 'Market Structure',
-      passed: isBuyTarget ? bullStructSignal : bearStructSignal,
+      label: 'MSS + Displacement',
+      passed: isBuyTarget ? bullMssDispPass : bearMssDispPass,
       detail: isBuyTarget
-        ? bullStructSignal
-          ? bullStructReason
-          : 'No Bullish BOS / CHoCH'
-        : bearStructSignal
-          ? bearStructReason
-          : 'No Bearish BOS / CHoCH',
-      shortReason: isBuyTarget
-        ? bullStructSignal
-          ? bullStructReason
-          : 'No Bullish BOS / CHoCH'
-        : bearStructSignal
-          ? bearStructReason
-          : 'No Bearish BOS / CHoCH',
+        ? bullMssDispPass ? bullMssReason : 'No Bullish MSS + Displacement'
+        : bearMssDispPass ? bearMssReason : 'No Bearish MSS + Displacement',
+      shortReason: 'MSS + Displacement',
     },
     {
-      id: 'ema',
-      label: 'EMA 20/50/200',
-      passed: isBuyTarget ? bullEmaPass : bearEmaPass,
+      id: 'smt_divergence',
+      label: 'SMT Divergence',
+      passed: isBuyTarget ? bullSmtPass : bearSmtPass,
       detail: isBuyTarget
-        ? bullEmaPass
-          ? fullBullStack
-            ? 'EMA 20/50/200 Bullish Stack'
-            : 'EMA 20/50 Bullish Trend'
-          : 'EMA 20/50/200 Mixed / Chop'
-        : bearEmaPass
-          ? fullBearStack
-            ? 'EMA 20/50/200 Bearish Stack'
-            : 'EMA 20/50 Bearish Trend'
-          : 'EMA 20/50/200 Mixed / Chop',
-      shortReason: isBuyTarget
-        ? bullEmaPass
-          ? fullBullStack
-            ? 'EMA 20/50/200 Bullish Stack'
-            : 'EMA 20/50 Bullish Trend'
-          : 'EMA 20/50/200 Mixed'
-        : bearEmaPass
-          ? fullBearStack
-            ? 'EMA 20/50/200 Bearish Stack'
-            : 'EMA 20/50 Bearish Trend'
-          : 'EMA 20/50/200 Mixed',
+        ? bullCrossSmt
+          ? `Bullish SMT vs ${peerLabel}`
+          : bullishRsiDiv
+            ? 'Bullish Momentum SMT'
+            : 'No Bullish SMT Divergence'
+        : bearCrossSmt
+          ? `Bearish SMT vs ${peerLabel}`
+          : bearishRsiDiv
+            ? 'Bearish Momentum SMT'
+            : 'No Bearish SMT Divergence',
+      shortReason: 'SMT Divergence',
     },
     {
-      id: 'ob_fvg',
-      label: 'OB / FVG Zone',
-      passed: isBuyTarget ? bullZonePass : bearZonePass,
+      id: 'pattern_fvg',
+      label: 'OTE / FVG Zone',
+      passed: isBuyTarget ? bullOteFvgPass : bearOteFvgPass,
       detail: isBuyTarget
-        ? bullZonePass
-          ? bullZoneReason
-          : 'No Demand OB / FVG Tap'
-        : bearZonePass
-          ? bearZoneReason
-          : 'No Supply OB / FVG Tap',
-      shortReason: isBuyTarget
-        ? bullZonePass
-          ? bullZoneReason
-          : 'No Demand OB / FVG Zone'
-        : bearZonePass
-          ? bearZoneReason
-          : 'No Supply OB / FVG Zone',
+        ? bullOteFvgPass ? bullZoneReason : 'Not in 62–79% OTE / Demand FVG'
+        : bearOteFvgPass ? bearZoneReason : 'Not in 62–79% OTE / Supply FVG',
+      shortReason: 'OTE / FVG Zone',
     },
     {
-      id: 'rsi',
-      label: 'RSI (14)',
-      passed: isBuyTarget ? bullRsiPass : bearRsiPass,
+      id: 'cvd_delta',
+      label: 'CVD + Vol Spike',
+      passed: isBuyTarget ? bullCvdVolPass : bearCvdVolPass,
       detail: isBuyTarget
-        ? bullRsiPass
-          ? bullRsiReason
-          : rsi14 > 70
-            ? `RSI Overbought (${rsi14.toFixed(0)} > 70)`
-            : `RSI Weak (${rsi14.toFixed(0)})`
-        : bearRsiPass
-          ? bearRsiReason
-          : rsi14 < 30
-            ? `RSI Oversold (${rsi14.toFixed(0)} < 30)`
-            : `RSI Weak (${rsi14.toFixed(0)})`,
-      shortReason: isBuyTarget
-        ? bullRsiPass
-          ? bullRsiReason
-          : rsi14 > 70
-            ? `RSI Overbought (${rsi14.toFixed(0)})`
-            : `RSI Neutral (${rsi14.toFixed(0)})`
-        : bearRsiPass
-          ? bearRsiReason
-          : rsi14 < 30
-            ? `RSI Oversold (${rsi14.toFixed(0)})`
-            : `RSI Neutral (${rsi14.toFixed(0)})`,
+        ? `CVD Buy ${bullCvdPct}%${hasVolSpike ? ' + Vol Spike' : ' (Low Vol)'}`
+        : `CVD Sell ${bearCvdPct}%${hasVolSpike ? ' + Vol Spike' : ' (Low Vol)'}`,
+      shortReason: 'CVD + Vol Spike',
     },
     {
-      id: 'volume_liquidity',
-      label: 'Volume & Sweep',
-      passed: isBuyTarget ? bullVolLiqPass : bearVolLiqPass,
-      detail: isBuyTarget
-        ? bullVolLiqPass
-          ? bullVolLiqReason
-          : 'No Bullish Sweep / Vol Spike'
-        : bearVolLiqPass
-          ? bearVolLiqReason
-          : 'No Bearish Sweep / Vol Spike',
-      shortReason: isBuyTarget
-        ? bullVolLiqPass
-          ? bullVolLiqReason
-          : 'No Vol Spike / Sweep'
-        : bearVolLiqPass
-          ? bearVolLiqReason
-          : 'No Vol Spike / Sweep',
+      id: 'killzone_news',
+      label: 'Killzone + News Guard',
+      passed: killzoneNewsPass,
+      detail: !newsSafe
+        ? context?.newsReason ?? 'Blocked: Red-Impact News Spike'
+        : inSession
+          ? `${kz.name} · News Safe`
+          : `Outside Active Killzone (${kz.countdownText})`,
+      shortReason: 'Killzone + News Guard',
     },
   ];
 
-  // Pick 4 concise "Why This Signal?" items (passed reasons first, then missed checks)
-  const orderedForWhy = [
-    ...rules.filter((r) => r.passed),
-    ...rules.filter((r) => !r.passed),
-  ].slice(0, 4);
-  const whySignals = orderedForWhy.map((r) => ({
+  // Crisp, exact 7-item checklist with zero truncation
+  const whySignals = rules.map((r) => ({
     id: r.id,
     text: r.shortReason,
     passed: r.passed,
   }));
 
   // =========================================================================
-  // DYNAMIC 1.5x ATR BEYOND SWING HIGH/LOW SL, 1:1.5 TP1, 1:3 TP2
+  // DYNAMIC SL / TP1 / TP2 CALCULATION
   // =========================================================================
   let swingAnchor: number | null = null;
   let entry: number | null = null;
@@ -2161,11 +2281,11 @@ export function computeAiScalpAnalysis(
         Math.min(lastClose - atr14 * 0.15, nearestSwingLow)
       );
       swingAnchor = Number(clampedSwing.toFixed(precision));
-      const rawSl = clampedSwing - atr14 * 1.5;
+      const rawSl = clampedSwing - atr14 * 1.4;
       sl = Number(Math.max(1e-4, rawSl).toFixed(precision));
-      const risk = Math.max(atr14 * 1.5, entry - sl);
+      const risk = Math.max(atr14 * 1.4, entry - sl);
       tp1 = Number((entry + risk * 1.5).toFixed(precision));
-      tp2 = Number((entry + risk * 3.0).toFixed(precision));
+      tp2 = Number((entry + risk * 2.8).toFixed(precision));
     } else {
       const swingHighsAbove = (structure?.swings ?? [])
         .filter((s) => (s.label === 'LH' || s.label === 'HH') && s.price >= lastClose)
@@ -2178,29 +2298,29 @@ export function computeAiScalpAnalysis(
         Math.max(lastClose + atr14 * 0.15, nearestSwingHigh)
       );
       swingAnchor = Number(clampedSwing.toFixed(precision));
-      const rawSl = clampedSwing + atr14 * 1.5;
+      const rawSl = clampedSwing + atr14 * 1.4;
       sl = Number(rawSl.toFixed(precision));
-      const risk = Math.max(atr14 * 1.5, sl - entry);
+      const risk = Math.max(atr14 * 1.4, sl - entry);
       tp1 = Number(Math.max(1e-4, entry - risk * 1.5).toFixed(precision));
-      tp2 = Number(Math.max(1e-4, entry - risk * 3.0).toFixed(precision));
+      tp2 = Number(Math.max(1e-4, entry - risk * 2.8).toFixed(precision));
     }
   }
 
-  const passedReasons = rules.filter((r) => r.passed).map((r) => r.shortReason);
+  const passedReasons = rules.filter((r) => r.passed).map((r) => r.detail);
   const reason = actionable
     ? passedReasons.join(' + ')
-    : `Only ${matchedCount}/5 confluence factors aligned — wait for 3/5+ confirmation`;
+    : `Only ${matchedCount}/7 Ultra-Max checks passed — awaiting 6/7 institutional alignment.`;
 
-  const stage1Passed = isBuyTarget ? bullZonePass || bullSweep : bearZonePass || bearSweep;
+  const stage1Passed = isBuyTarget ? bullOteFvgPass || bullSweep : bearOteFvgPass || bearSweep;
   const stage2Passed = actionable;
   const twoStage: TwoStageConfirmation = {
     stage1Passed,
     stage2Passed,
     statusLabel: actionable
-      ? `${matchedCount}/5 Confluence Confirmed`
+      ? `${matchedCount}/7 Ultra-Max Institutional Confluence`
       : stage1Passed
-        ? 'Stage 1: Zone Tap (Awaiting 3/5 Confluence)'
-        : 'Scanning 5 Institutional Factors',
+        ? 'Stage 1: Liquidity/Zone Active (Awaiting 6/7)'
+        : 'Scanning 7 Ultra-Max Institutional Layers',
     detail: reason,
   };
 
@@ -2212,7 +2332,7 @@ export function computeAiScalpAnalysis(
     direction,
     verdictLabel,
     confluenceCount: matchedCount,
-    maxConfluence: 5,
+    maxConfluence: 7,
     atr14,
     swingAnchor,
     entry,

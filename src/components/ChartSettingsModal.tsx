@@ -401,7 +401,7 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
                     e.stopPropagation();
                     onChangeThemeMode(nextTheme);
                   }}
-                  className="vp-pill-btn inline-flex min-h-[36px] items-center gap-2 border px-3.5 text-xs font-bold cursor-pointer shrink-0 shadow-[0_0_16px_rgba(245,158,11,0.25)]"
+                  className="vp-pill-btn inline-flex min-h-[36px] items-center gap-2 border px-3.5 text-xs font-bold cursor-pointer shrink-0 shadow-xs"
                   style={{
                     backgroundColor: 'var(--vp-primary)',
                     borderColor: 'var(--vp-primary)',

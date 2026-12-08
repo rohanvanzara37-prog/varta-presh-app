@@ -101,6 +101,7 @@ interface ChartCanvasOverlayProps {
   showLuxAlgo?: boolean;
   showCvdFootprint?: boolean;
   showLiquidityMagnet?: boolean;
+  showLiquidityHeatmap?: boolean;
   showHtfZones?: boolean;
   showOrbExhaustion?: boolean;
   liveDeltaMap?: Map<number, LiveTickDeltaEntry>;
@@ -202,6 +203,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       showLuxAlgo = false,
       showCvdFootprint = false,
       showLiquidityMagnet = false,
+      showLiquidityHeatmap = false,
       showHtfZones = false,
       showOrbExhaustion = false,
       liveDeltaMap,
@@ -335,7 +337,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     };
 
     const measureCached = (text: string, fontSize: number): number => {
-      const font = `700 ${fontSize}px "JetBrains Mono", ui-monospace, monospace`;
+      const font = `700 ${fontSize}px "Inter", "Roboto", system-ui, sans-serif`;
       if (cachedFontKeyRef.current !== font) {
         ctx.font = font;
         cachedFontKeyRef.current = font;
@@ -2262,21 +2264,57 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       }
     }
 
-    // 7D. AI Multi-Confirmation Risk-to-Reward Shaded Boxes & Solid SL / ENTRY / TP 1 / TP 2 Pills
+    // 7D. Thin, Clean AI Risk-to-Reward Guide Lines (SL, ENTRY, TP 1, TP 2) without bulky boxes covering candles
     if (aiTradeSetup && aiTradeSetup.actionable && aiTradeSetup.entry !== null) {
       const { entry, sl, tp1, tp2, isLocked } = aiTradeSetup;
       const liveBarTime = candles[candles.length - 1]?.time;
       const liveBarX = liveBarTime !== undefined ? toX(liveBarTime) : null;
       const boxLeft =
         liveBarX !== null
-          ? Math.max(12, Math.min(plotRight - 92, liveBarX - 18))
-          : Math.max(12, plotRight - 134);
-      const boxRight = Math.max(boxLeft + 68, plotRight - 4);
-      const boxW = boxRight - boxLeft;
+          ? Math.max(12, Math.min(plotRight - 72, liveBarX + 4))
+          : Math.max(12, plotRight - 96);
+      const boxRight = plotRight - 2;
+      const boxW = Math.max(24, boxRight - boxLeft);
 
       const rawEntryY = toY(entry);
       const clampY = (y: number | null): number | null =>
         y === null ? null : Math.max(4, Math.min(height - 4, y));
+
+      const drawEdgeLevelTag = (
+        label: string,
+        y: number,
+        fg: string,
+        bg: string
+      ): PlacedBox => {
+        const fontSize = isCompactMobile ? 8.5 : 9;
+        const textW = measureCached(label, fontSize);
+        const padX = 5;
+        const tagW = Math.ceil(textW + padX * 2);
+        const tagH = 14;
+        const x1 = Math.max(6, plotRight - tagW - 4);
+        const y1 = Math.max(4, Math.min(height - tagH - 4, y - tagH / 2));
+        ctx.save();
+        ctx.fillStyle = bg;
+        ctx.beginPath();
+        const r = 3;
+        ctx.moveTo(x1 + r, y1);
+        ctx.lineTo(x1 + tagW - r, y1);
+        ctx.quadraticCurveTo(x1 + tagW, y1, x1 + tagW, y1 + r);
+        ctx.lineTo(x1 + tagW, y1 + tagH - r);
+        ctx.quadraticCurveTo(x1 + tagW, y1 + tagH, x1 + tagW - r, y1 + tagH);
+        ctx.lineTo(x1 + r, y1 + tagH);
+        ctx.quadraticCurveTo(x1, y1 + tagH, x1, y1 + tagH - r);
+        ctx.lineTo(x1, y1 + r);
+        ctx.quadraticCurveTo(x1, y1, x1 + r, y1);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = fg;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x1 + tagW / 2, y1 + tagH / 2 + 0.5);
+        ctx.restore();
+        return { x1, y1, x2: x1 + tagW, y2: y1 + tagH };
+      };
 
       if (!isLocked && sl !== null && tp1 !== null && tp2 !== null) {
         const yEntryC = clampY(rawEntryY);
@@ -2284,58 +2322,39 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         const yTp1C = clampY(toY(tp1));
         const yTp2C = clampY(toY(tp2));
 
-        // Shaded Red Risk Box (ENTRY -> SL)
+        // Ultra-subtle Risk Shading (ENTRY -> SL)
         if (yEntryC !== null && ySlC !== null && Math.abs(ySlC - yEntryC) >= 2) {
-          const topR = Math.min(yEntryC, ySlC);
-          const hR = Math.abs(ySlC - yEntryC);
           ctx.save();
-          ctx.fillStyle = isLight ? 'rgba(244, 63, 94, 0.13)' : 'rgba(244, 63, 94, 0.20)';
-          ctx.strokeStyle = 'rgba(244, 63, 94, 0.42)';
-          ctx.lineWidth = 1;
-          ctx.fillRect(boxLeft, topR, boxW, hR);
-          ctx.strokeRect(boxLeft, topR, boxW, hR);
+          ctx.fillStyle = isLight ? 'rgba(225, 29, 72, 0.06)' : 'rgba(244, 63, 94, 0.10)';
+          ctx.fillRect(boxLeft, Math.min(yEntryC, ySlC), boxW, Math.abs(ySlC - yEntryC));
           ctx.restore();
         }
 
-        // Shaded Green Reward Box 1 (ENTRY -> TP 1, 1:1.5 RR)
-        if (yEntryC !== null && yTp1C !== null && Math.abs(yTp1C - yEntryC) >= 2) {
-          const topG1 = Math.min(yEntryC, yTp1C);
-          const hG1 = Math.abs(yTp1C - yEntryC);
+        // Ultra-subtle Reward Shading (ENTRY -> TP 2)
+        if (yEntryC !== null && yTp2C !== null && Math.abs(yTp2C - yEntryC) >= 2) {
           ctx.save();
-          ctx.fillStyle = isLight ? 'rgba(16, 185, 129, 0.16)' : 'rgba(16, 185, 129, 0.22)';
-          ctx.strokeStyle = 'rgba(16, 185, 129, 0.45)';
-          ctx.lineWidth = 1;
-          ctx.fillRect(boxLeft, topG1, boxW, hG1);
-          ctx.strokeRect(boxLeft, topG1, boxW, hG1);
+          ctx.fillStyle = isLight ? 'rgba(5, 150, 105, 0.06)' : 'rgba(16, 185, 129, 0.10)';
+          ctx.fillRect(boxLeft, Math.min(yEntryC, yTp2C), boxW, Math.abs(yTp2C - yEntryC));
+          ctx.restore();
+        } else if (yEntryC !== null && yTp1C !== null && Math.abs(yTp1C - yEntryC) >= 2) {
+          ctx.save();
+          ctx.fillStyle = isLight ? 'rgba(5, 150, 105, 0.06)' : 'rgba(16, 185, 129, 0.10)';
+          ctx.fillRect(boxLeft, Math.min(yEntryC, yTp1C), boxW, Math.abs(yTp1C - yEntryC));
           ctx.restore();
         }
 
-        // Shaded Green Reward Box 2 (TP 1 -> TP 2, 1:3 RR)
-        if (yTp1C !== null && yTp2C !== null && Math.abs(yTp2C - yTp1C) >= 2) {
-          const topG2 = Math.min(yTp1C, yTp2C);
-          const hG2 = Math.abs(yTp2C - yTp1C);
-          ctx.save();
-          ctx.fillStyle = isLight ? 'rgba(16, 185, 129, 0.09)' : 'rgba(16, 185, 129, 0.13)';
-          ctx.strokeStyle = 'rgba(5, 150, 105, 0.40)';
-          ctx.lineWidth = 1;
-          ctx.fillRect(boxLeft, topG2, boxW, hG2);
-          ctx.strokeRect(boxLeft, topG2, boxW, hG2);
-          ctx.restore();
-        }
-
-        // Horizontal Guide Lines + Solid Pills
         const levelSpecs: Array<{
           label: string;
           price: number;
+          color: string;
           bg: string;
-          border: string;
-          text: string;
+          fg: string;
           dashed: boolean;
         }> = [
-          { label: 'TP 2', price: tp2, bg: '#047857', border: '#065F46', text: '#FFFFFF', dashed: true },
-          { label: 'TP 1', price: tp1, bg: '#10B981', border: '#059669', text: '#FFFFFF', dashed: true },
-          { label: 'ENTRY', price: entry, bg: '#F59E0B', border: '#D97706', text: '#0F172A', dashed: false },
-          { label: 'SL', price: sl, bg: '#F43F5E', border: '#E11D48', text: '#FFFFFF', dashed: true },
+          { label: 'TP 2', price: tp2, color: '#059669', bg: isLight ? 'rgba(236, 253, 245, 0.94)' : 'rgba(6, 78, 59, 0.92)', fg: isLight ? '#047857' : '#A7F3D0', dashed: true },
+          { label: 'TP 1', price: tp1, color: '#10B981', bg: isLight ? 'rgba(236, 253, 245, 0.94)' : 'rgba(6, 78, 59, 0.92)', fg: isLight ? '#047857' : '#A7F3D0', dashed: true },
+          { label: 'ENTRY', price: entry, color: '#2563EB', bg: isLight ? 'rgba(239, 246, 255, 0.95)' : 'rgba(30, 58, 138, 0.92)', fg: isLight ? '#1D4ED8' : '#BFDBFE', dashed: false },
+          { label: 'SL', price: sl, color: '#E11D48', bg: isLight ? 'rgba(255, 241, 242, 0.94)' : 'rgba(136, 19, 55, 0.92)', fg: isLight ? '#BE123C' : '#FECDD3', dashed: true },
         ];
 
         const positionedSpecs = levelSpecs
@@ -2347,75 +2366,141 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
 
         for (const item of positionedSpecs) {
           ctx.save();
-          ctx.strokeStyle = item.lv.bg;
-          ctx.lineWidth = item.lv.label === 'ENTRY' ? 1.8 : 1.35;
-          if (item.lv.dashed) ctx.setLineDash([5, 3]);
+          ctx.strokeStyle = item.lv.color;
+          ctx.lineWidth = item.lv.label === 'ENTRY' ? 1.2 : 1;
+          if (item.lv.dashed) ctx.setLineDash([4, 3]);
           ctx.beginPath();
-          ctx.moveTo(boxLeft, item.rawY);
-          ctx.lineTo(plotRight, item.rawY);
+          ctx.moveTo(Math.max(12, boxLeft - 24), Math.round(item.rawY) + 0.5);
+          ctx.lineTo(plotRight, Math.round(item.rawY) + 0.5);
           ctx.stroke();
           ctx.restore();
         }
 
-        // Guarantee crisp vertical separation for TP 2 / TP 1 / ENTRY / SL mini tags
         const sortedForTags = [...positionedSpecs]
-          .map((item) => ({ ...item, tagY: Math.max(12, Math.min(height - 12, item.rawY)) }))
+          .map((item) => ({ ...item, tagY: Math.max(10, Math.min(height - 10, item.rawY)) }))
           .sort((a, b) => a.tagY - b.tagY);
 
         for (let i = 1; i < sortedForTags.length; i += 1) {
-          if (sortedForTags[i].tagY - sortedForTags[i - 1].tagY < 15) {
-            sortedForTags[i].tagY = sortedForTags[i - 1].tagY + 15;
+          if (sortedForTags[i].tagY - sortedForTags[i - 1].tagY < 16) {
+            sortedForTags[i].tagY = sortedForTags[i - 1].tagY + 16;
           }
         }
-        const maxTagBottom = height - 12;
+        const maxTagBottom = height - 10;
         if (sortedForTags.length > 0 && sortedForTags[sortedForTags.length - 1].tagY > maxTagBottom) {
           sortedForTags[sortedForTags.length - 1].tagY = maxTagBottom;
           for (let i = sortedForTags.length - 2; i >= 0; i -= 1) {
-            if (sortedForTags[i + 1].tagY - sortedForTags[i].tagY < 15) {
-              sortedForTags[i].tagY = Math.max(12, sortedForTags[i + 1].tagY - 15);
+            if (sortedForTags[i + 1].tagY - sortedForTags[i].tagY < 16) {
+              sortedForTags[i].tagY = Math.max(10, sortedForTags[i + 1].tagY - 16);
             }
           }
         }
 
         for (const item of sortedForTags) {
-          const placedPill = drawPillLabel(
-            item.lv.label,
-            boxLeft + 6,
-            item.tagY,
-            item.lv.bg,
-            item.lv.border,
-            item.lv.text,
-            {
-              align: 'left',
-              fontSize: isCompactMobile ? 8 : 8.5,
-              checkCollision: false,
-            }
-          );
-          if (item.lv.label === 'ENTRY' && placedPill) {
-            aiEntryHitBox = placedPill;
+          const placedTag = drawEdgeLevelTag(item.lv.label, item.tagY, item.lv.fg, item.lv.bg);
+          if (item.lv.label === 'ENTRY') {
+            aiEntryHitBox = placedTag;
           }
         }
       } else if (rawEntryY !== null && rawEntryY >= 6 && rawEntryY <= height - 6) {
         ctx.save();
-        ctx.strokeStyle = '#F59E0B';
-        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = '#2563EB';
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.moveTo(boxLeft, rawEntryY);
-        ctx.lineTo(plotRight, rawEntryY);
+        ctx.moveTo(Math.max(12, boxLeft - 24), Math.round(rawEntryY) + 0.5);
+        ctx.lineTo(plotRight, Math.round(rawEntryY) + 0.5);
         ctx.stroke();
         ctx.restore();
 
-        const placedEntry = drawPillLabel(
+        aiEntryHitBox = drawEdgeLevelTag(
           'ENTRY',
-          boxLeft + 6,
           rawEntryY,
-          '#F59E0B',
-          '#D97706',
-          '#0F172A',
-          { align: 'left', fontSize: isCompactMobile ? 8 : 8.5, checkCollision: false }
+          isLight ? '#1D4ED8' : '#BFDBFE',
+          isLight ? 'rgba(239, 246, 255, 0.95)' : 'rgba(30, 58, 138, 0.92)'
         );
-        if (placedEntry) {
-          aiEntryHitBox = placedEntry;
+      }
+    }
+
+    // 7E. Thin Right-Edge Liquidity Pool Heatmap Strip (BSL / SSL Zones with zero text overlap)
+    if (showLiquidityHeatmap && candles.length >= 24) {
+      let heatCache = magnetCacheRef.current;
+      const latestHeatCandle = candles[candles.length - 1];
+      const heatKey = `${symbol}:${timeframe}:${candles.length}:${latestHeatCandle?.time ?? 0}:${latestHeatCandle?.high ?? 0}:${latestHeatCandle?.low ?? 0}:${latestHeatCandle?.close ?? 0}:${precision}`;
+      if (!heatCache || heatCache.key !== heatKey) {
+        heatCache = { key: heatKey, data: calcLiquidityMagnetZones(candles, precision) };
+        magnetCacheRef.current = heatCache;
+      }
+      const stripW = 9;
+      const stripX = Math.max(4, plotRight - stripW - 1);
+      // Subtle translucent rail track along the right edge
+      ctx.save();
+      ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.035)' : 'rgba(255, 255, 255, 0.035)';
+      ctx.fillRect(stripX, 4, stripW, Math.max(0, height - 8));
+      ctx.restore();
+
+      const occupiedRightYs: number[] = [];
+      if (aiTradeSetup && aiTradeSetup.actionable && aiTradeSetup.entry !== null) {
+        const ey = toY(aiTradeSetup.entry);
+        if (ey !== null) occupiedRightYs.push(ey);
+        if (!aiTradeSetup.isLocked) {
+          if (aiTradeSetup.sl !== null) {
+            const sy = toY(aiTradeSetup.sl);
+            if (sy !== null) occupiedRightYs.push(sy);
+          }
+          if (aiTradeSetup.tp1 !== null) {
+            const t1y = toY(aiTradeSetup.tp1);
+            if (t1y !== null) occupiedRightYs.push(t1y);
+          }
+          if (aiTradeSetup.tp2 !== null) {
+            const t2y = toY(aiTradeSetup.tp2);
+            if (t2y !== null) occupiedRightYs.push(t2y);
+          }
+        }
+      }
+      if (liveY !== null) occupiedRightYs.push(liveY);
+
+      for (const pool of heatCache.data) {
+        const yLow = toY(pool.trapLow);
+        const yHigh = toY(pool.trapHigh);
+        const yPool = toY(pool.price);
+        if (yLow === null || yHigh === null || yPool === null) continue;
+        if (yPool < 8 || yPool > height - 8) continue;
+
+        const isBsl = pool.kind === 'BSL';
+        const bandTop = Math.max(4, Math.min(yLow, yHigh));
+        const bandBot = Math.min(height - 4, Math.max(yLow, yHigh));
+        const bandH = Math.max(6, bandBot - bandTop);
+        const intensity = Math.min(1, 0.45 + pool.touches * 0.2);
+
+        const grad = ctx.createLinearGradient(stripX - 18, bandTop, plotRight, bandTop);
+        if (isBsl) {
+          grad.addColorStop(0, 'rgba(225, 29, 72, 0)');
+          grad.addColorStop(0.55, `rgba(225, 29, 72, ${(0.18 * intensity).toFixed(2)})`);
+          grad.addColorStop(1, `rgba(244, 63, 94, ${(0.58 * intensity).toFixed(2)})`);
+        } else {
+          grad.addColorStop(0, 'rgba(5, 150, 105, 0)');
+          grad.addColorStop(0.55, `rgba(5, 150, 105, ${(0.18 * intensity).toFixed(2)})`);
+          grad.addColorStop(1, `rgba(16, 185, 129, ${(0.58 * intensity).toFixed(2)})`);
+        }
+
+        ctx.save();
+        ctx.fillStyle = grad;
+        ctx.fillRect(stripX - 14, bandTop, stripW + 14, bandH);
+        ctx.fillStyle = isBsl ? '#F43F5E' : '#10B981';
+        ctx.fillRect(plotRight - 3, bandTop, 2.5, bandH);
+        ctx.restore();
+
+        const collides = occupiedRightYs.some((uy) => Math.abs(uy - yPool) < 15);
+        if (!collides) {
+          occupiedRightYs.push(yPool);
+          ctx.save();
+          ctx.font = '600 8px "JetBrains Mono", "Inter", sans-serif';
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = isBsl
+            ? isLight ? '#BE123C' : '#FDA4AF'
+            : isLight ? '#047857' : '#6EE7B7';
+          ctx.fillText(isBsl ? 'BSL' : 'SSL', stripX - 4, Math.max(10, Math.min(height - 10, yPool)));
+          ctx.restore();
         }
       }
     }
@@ -2727,6 +2812,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     props.showLuxAlgo,
     props.showCvdFootprint,
     props.showLiquidityMagnet,
+    props.showLiquidityHeatmap,
     props.showHtfZones,
     props.showOrbExhaustion,
     props.liveDeltaVersion,

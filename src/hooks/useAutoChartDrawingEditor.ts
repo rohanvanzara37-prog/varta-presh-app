@@ -36,7 +36,7 @@ const RESTORE_SCROLL_OPTIONS = {
     pinch: true,
     axisPressedMouseMove: {
       time: true,
-      price: true,
+      price: false,
     },
     axisDoubleClickReset: {
       time: true,

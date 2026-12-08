@@ -6,65 +6,68 @@
 }
 
 :root {
-  --vp-primary: #F59E0B;
-  --vp-primary-fg: #0F172A;
+  --vp-primary: #0F172A;
+  --vp-primary-fg: #FFFFFF;
   --vp-secondary: #E2E8F0;
   --vp-secondary-fg: #0F172A;
-  --vp-accent: #D97706;
+  --vp-accent: #2563EB;
   --vp-accent-fg: #FFFFFF;
-  --vp-accent-text: #B45309;
+  --vp-accent-text: #1D4ED8;
   --vp-canvas: #FFFFFF;
   --vp-surface: #FFFFFF;
-  --vp-surface-glass: rgba(255, 255, 255, 0.94);
+  --vp-surface-glass: rgba(255, 255, 255, 0.96);
   --vp-header: #FFFFFF;
-  --vp-elevated: #F1F5F9;
-  --vp-control: #E2E8F0;
+  --vp-elevated: #F8FAFC;
+  --vp-control: #F1F5F9;
   --vp-text: #0F172A;
-  --vp-muted: #334155;
+  --vp-muted: #64748B;
   --vp-border: #E2E8F0;
   --vp-bull: #10B981;
   --vp-bear: #F43F5E;
-  --vp-card-shadow: 0 10px 26px -12px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --vp-glow-gold: 0 0 18px rgba(245, 158, 11, 0.22);
-  --vp-msg-self-bg: #F59E0B;
-  --vp-msg-self-fg: #0F172A;
+  --vp-card-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  --vp-glow-gold: 0 1px 3px rgba(15, 23, 42, 0.08);
+  --vp-msg-self-bg: #2563EB;
+  --vp-msg-self-fg: #FFFFFF;
   --vp-msg-other-bg: #F1F5F9;
   --vp-msg-other-fg: #0F172A;
 }
 
 .dark {
-  --vp-primary: #F59E0B;
-  --vp-primary-fg: #060911;
+  --vp-primary: #3B82F6;
+  --vp-primary-fg: #FFFFFF;
   --vp-secondary: #141D33;
   --vp-secondary-fg: #FFFFFF;
-  --vp-accent: #F59E0B;
-  --vp-accent-fg: #060911;
-  --vp-accent-text: #F59E0B;
+  --vp-accent: #3B82F6;
+  --vp-accent-fg: #FFFFFF;
+  --vp-accent-text: #60A5FA;
   --vp-canvas: #060911;
   --vp-surface: #0F1626;
   --vp-surface-glass: rgba(15, 22, 38, 0.94);
   --vp-header: #0F1626;
-  --vp-elevated: #0F1626;
+  --vp-elevated: #141D33;
   --vp-control: #162138;
   --vp-text: #FFFFFF;
-  --vp-muted: #FFFFFF;
-  --vp-border: rgba(255, 255, 255, 0.25);
+  --vp-muted: #94A3B8;
+  --vp-border: rgba(255, 255, 255, 0.14);
   --vp-bull: #10B981;
   --vp-bear: #F43F5E;
-  --vp-card-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  --vp-msg-self-bg: #F59E0B;
-  --vp-msg-self-fg: #060911;
+  --vp-card-shadow: 0 4px 16px -4px rgba(0, 0, 0, 0.55);
+  --vp-msg-self-bg: #2563EB;
+  --vp-msg-self-fg: #FFFFFF;
   --vp-msg-other-bg: #0F1626;
   --vp-msg-other-fg: #FFFFFF;
 }
 
 .light {
-  --vp-accent-text: #B45309;
+  --vp-primary: #0F172A;
+  --vp-primary-fg: #FFFFFF;
+  --vp-accent: #2563EB;
+  --vp-accent-text: #1D4ED8;
   --vp-bull: #10B981;
   --vp-bear: #F43F5E;
   --vp-border: #E2E8F0;
-  --vp-surface-glass: rgba(255, 255, 255, 0.94);
-  --vp-card-shadow: 0 10px 26px -12px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --vp-surface-glass: rgba(255, 255, 255, 0.96);
+  --vp-card-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 
 @layer base {
@@ -116,7 +119,7 @@
     overflow-x: clip;
     overscroll-behavior: none;
     max-width: 100%;
-    font-family: "Inter", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+    font-family: "Inter", "Roboto", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -127,14 +130,14 @@
 }
 
 .font-display {
-  font-family: "Inter", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+  font-family: "Inter", "Roboto", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
   letter-spacing: -0.02em;
 }
 
 .font-mono-tabular {
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: "Inter", "Roboto", system-ui, -apple-system, sans-serif;
   font-variant-numeric: tabular-nums lining-nums;
-  font-feature-settings: "tnum" 1, "zero" 1;
+  font-feature-settings: "tnum" 1;
 }
 
 /* Flagship institutional glass cards & micro-polish */

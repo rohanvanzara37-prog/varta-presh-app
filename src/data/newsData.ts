@@ -14,17 +14,17 @@ import type {
 
 export const LIGHT_TERMINAL_PALETTE: ColorPalette = {
   id: 'light-white-terminal',
-  name: 'Pro Light Exchange',
+  name: 'Clean Light',
   mode: 'light',
-  primary: '#F59E0B',
+  primary: '#0F172A',
   secondary: '#E2E8F0',
-  accent: '#D97706',
+  accent: '#2563EB',
   canvas: '#FFFFFF',
   surface: '#FFFFFF',
-  elevated: '#F1F5F9',
+  elevated: '#F8FAFC',
   text: '#0F172A',
-  mutedText: '#334155',
-  msgSelfBg: '#F59E0B',
+  mutedText: '#475569',
+  msgSelfBg: '#0F172A',
   msgOtherBg: '#F1F5F9',
 };
 
@@ -165,10 +165,10 @@ export const FONT_OPTIONS: FontOption[] = [
   },
   {
     id: 'jetbrains',
-    label: 'JetBrains Mono',
-    category: 'Monospace',
-    cssFamily: '"JetBrains Mono", ui-monospace, monospace',
-    sampleText: 'Precision wire-service dispatch & score telemetry',
+    label: 'Roboto',
+    category: 'Clean Sans',
+    cssFamily: '"Roboto", "Inter", system-ui, sans-serif',
+    sampleText: 'Crisp everyday financial typography & price numerals',
   },
 ];
 

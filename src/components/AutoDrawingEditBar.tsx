@@ -70,7 +70,7 @@ export const AutoDrawingEditBar: React.FC<AutoDrawingEditBarProps> = ({
         type="button"
         onClick={() => onUpdate(drawing.id, { dashed: !drawing.dashed })}
         title={drawing.dashed ? 'Switch to Solid Line' : 'Switch to Dashed Line'}
-        className="rounded-md border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1.5 py-0.5 text-[8.5px] font-mono-tabular font-bold text-[var(--vp-text)] hover:border-[#F59E0B] cursor-pointer whitespace-nowrap"
+        className="rounded-md border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1.5 py-0.5 text-[9px] font-bold text-[var(--vp-text)] hover:border-[var(--vp-accent)] cursor-pointer whitespace-nowrap"
       >
         {drawing.dashed ? 'Dashed' : 'Solid'}
       </button>
@@ -83,8 +83,8 @@ export const AutoDrawingEditBar: React.FC<AutoDrawingEditBarProps> = ({
         aria-label={drawing.locked ? 'Unlock Drawing' : 'Lock Drawing'}
         className={`inline-flex h-5 w-5 items-center justify-center rounded-md border cursor-pointer ${
           drawing.locked
-            ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
-            : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
+            ? 'border-[var(--vp-primary)] bg-[var(--vp-primary)] text-[var(--vp-primary-fg)]'
+            : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[var(--vp-accent)]'
         }`}
       >
         {drawing.locked ? <Lock className="h-2.5 w-2.5" /> : <Unlock className="h-2.5 w-2.5" />}

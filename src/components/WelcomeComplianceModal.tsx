@@ -54,11 +54,11 @@ export const WelcomeComplianceModal: React.FC<WelcomeComplianceModalProps> = ({
           <div className="space-y-1">
             <h2
               id="tredaura-compliance-title"
-              className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-[#0F172A]"
+              className="font-display text-lg sm:text-xl font-medium tracking-tight text-[#0F172A]"
             >
               Welcome to TRED<span className="text-[#F59E0B]">AURA</span>
             </h2>
-            <p className="text-xs font-semibold text-[#475569]">
+            <p className="text-xs font-medium text-[#475569]">
               Educational Market Analysis &amp; Paper-Trading Simulator
             </p>
           </div>
@@ -68,7 +68,7 @@ export const WelcomeComplianceModal: React.FC<WelcomeComplianceModalProps> = ({
           <div className="rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] p-3.5 text-[#0F172A]">
             <div className="flex items-start gap-2.5">
               <ShieldAlert className="h-4.5 w-4.5 text-[#D97706] shrink-0 mt-0.5" />
-              <p className="font-semibold text-[12px] sm:text-[12.5px] leading-relaxed text-[#0F172A]">
+              <p className="font-normal text-[12px] sm:text-[12.5px] leading-relaxed text-[#0F172A]">
                 TREDAURA is strictly an educational market analysis &amp; virtual paper-trading simulator. No real money is deposited or traded, and AI signals are for educational purposes only, not financial advice.
               </p>
             </div>
@@ -78,14 +78,14 @@ export const WelcomeComplianceModal: React.FC<WelcomeComplianceModalProps> = ({
             <div className="flex items-start gap-2.5">
               <ShieldCheck className="h-4 w-4 text-[#10B981] shrink-0 mt-0.5" />
               <div>
-                <span className="font-bold text-[#0F172A]">100% Virtual Demo Simulator:</span>{' '}
+                <span className="font-medium text-[#0F172A]">100% Virtual Demo Simulator:</span>{' '}
                 All demo balances, lots, and orders use simulated funds with zero real-world monetary value.
               </div>
             </div>
             <div className="flex items-start gap-2.5">
               <BookOpen className="h-4 w-4 text-[#0284C7] shrink-0 mt-0.5" />
               <div>
-                <span className="font-bold text-[#0F172A]">Educational Research Only:</span>{' '}
+                <span className="font-medium text-[#0F172A]">Educational Research Only:</span>{' '}
                 Chart indicators and AI confluence setups are technical study tools and carry no guarantee of profit.
               </div>
             </div>
@@ -122,7 +122,7 @@ export const WelcomeComplianceModal: React.FC<WelcomeComplianceModalProps> = ({
           <button
             type="button"
             onClick={onAccept}
-            className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 active:scale-[0.99] px-4 py-2.5 text-sm font-extrabold text-[#FFFFFF] shadow-sm cursor-pointer transition-all"
+            className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-lg bg-[#0F172A] hover:bg-slate-800 active:scale-[0.99] px-4 py-2 text-sm font-medium text-[#FFFFFF] shadow-sm cursor-pointer transition-all"
           >
             <CheckCircle2 className="h-4 w-4 text-[#10B981] shrink-0" />
             <span>I Understand &amp; Agree</span>

@@ -37,7 +37,7 @@ function buildWidgetConfig(params: {
     autosize: true,
     symbol: params.symbol,
     interval: params.interval,
-    timezone: 'Asia/Kolkata',
+    timezone: 'Etc/UTC',
     theme: isDark ? 'dark' : 'light',
     style: '1',
     locale: 'en',

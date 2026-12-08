@@ -327,7 +327,7 @@ export default function App() {
     root.style.setProperty('--vp-secondary-fg', isDark ? '#FFFFFF' : getContrastText(activePalette.secondary));
     root.style.setProperty('--vp-accent', activePalette.accent);
     root.style.setProperty('--vp-accent-fg', isDark ? '#060911' : getContrastText(activePalette.accent));
-    root.style.setProperty('--vp-accent-text', isDark ? '#F59E0B' : '#B45309');
+    root.style.setProperty('--vp-accent-text', isDark ? '#60A5FA' : '#1D4ED8');
     root.style.setProperty('--vp-canvas', activePalette.canvas);
     root.style.setProperty('--vp-surface', activePalette.surface);
     root.style.setProperty(
@@ -914,39 +914,63 @@ export default function App() {
         });
 
         const triggeredIds = new Set<string>();
+        const partialRows: DemoClosedTrade[] = [];
+        let partialRealized = 0;
         let anyTpHit = false;
-        for (const pos of updatedPositions) {
+        const nextPositionsAfterTp1 = updatedPositions.map((pos) => {
           const mid = prices[pos.symbol];
-          if (!mid || !Number.isFinite(mid)) continue;
+          if (!mid || !Number.isFinite(mid)) return pos;
+          const pSpec = DEMO_SYMBOL_SPECS[pos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
           const { bid, ask } = getBidAskPrices(pos.symbol, mid, { simMode: nextAcct.simMode });
-          if (pos.side === 'BUY') {
-            const hitTp = pos.tp !== undefined && bid >= pos.tp;
-            const hitSl = pos.sl !== undefined && bid <= pos.sl;
-            if (hitTp || hitSl) {
-              if (hitTp) anyTpHit = true;
-              triggeredIds.add(pos.id);
-            }
-          } else {
-            const hitTp = pos.tp !== undefined && ask <= pos.tp;
-            const hitSl = pos.sl !== undefined && ask >= pos.sl;
-            if (hitTp || hitSl) {
-              if (hitTp) anyTpHit = true;
-              triggeredIds.add(pos.id);
+          const isBuy = pos.side === 'BUY';
+          const hitTp = pos.tp !== undefined && (isBuy ? bid >= pos.tp : ask <= pos.tp);
+          const hitSl = pos.sl !== undefined && (isBuy ? bid <= pos.sl : ask >= pos.sl);
+
+          if (hitTp && pos.partialAtTp1 && !pos.tp1Triggered) {
+            const closeLots = Number((pos.lots * 0.5).toFixed(2));
+            if (closeLots >= 0.01 && pos.lots - closeLots >= 0.01) {
+              anyPosUpdated = true;
+              anyTpHit = true;
+              const now = Date.now();
+              const row = createClosedRow(pos, mid, closeLots, now, nextAcct.simMode);
+              partialRows.push({
+                ...row,
+                aiReview: 'TP1 Hit: 50% Partial Profit closed, SL moved to Break-Even & trailing to TP2.',
+              });
+              if (Number.isFinite(row.pnl)) partialRealized += row.pnl;
+              const slRiskDist = pos.initialSlDistance ?? (pos.sl !== undefined ? Math.abs(pos.entryPrice - pos.sl) : pSpec.pipSize * 10);
+              return {
+                ...pos,
+                lots: Number((pos.lots - closeLots).toFixed(2)),
+                sl: Number(pos.entryPrice.toFixed(pSpec.precision)),
+                breakevenTriggered: true,
+                tp1Triggered: true,
+                tp: pos.tp2 ?? undefined,
+                trailingDistance:
+                  pos.trailingDistance ??
+                  Math.max(pSpec.pipSize * 4, Number((slRiskDist * 0.55).toFixed(pSpec.precision))),
+              };
             }
           }
-        }
 
-        if (anyPosUpdated || triggeredIds.size > 0) {
+          if (hitTp || hitSl) {
+            if (hitTp) anyTpHit = true;
+            triggeredIds.add(pos.id);
+          }
+          return pos;
+        });
+
+        if (anyPosUpdated || triggeredIds.size > 0 || partialRows.length > 0) {
           mutated = true;
-          if (triggeredIds.size > 0) {
+          if (triggeredIds.size > 0 || partialRows.length > 0) {
             playTradeChime(anyTpHit ? 'tp' : 'sl', nextAcct.propShield.soundEnabled);
             triggerHaptic(anyTpHit ? [20, 40, 20] : 40, nextAcct.propShield.hapticsEnabled);
           }
-          let realized = 0;
-          const closedRows: DemoClosedTrade[] = [];
+          let realized = partialRealized;
+          const closedRows: DemoClosedTrade[] = [...partialRows];
           const remaining: DemoPosition[] = [];
           const now = Date.now();
-          for (const uPos of updatedPositions) {
+          for (const uPos of nextPositionsAfterTp1) {
             if (!triggeredIds.has(uPos.id)) {
               remaining.push(uPos);
               continue;
@@ -1120,6 +1144,10 @@ export default function App() {
         typeof opts?.tp === 'number' && Number.isFinite(opts.tp) && opts.tp > 0
           ? Number(opts.tp.toFixed(spec.precision))
           : undefined;
+      const cleanTp2 =
+        typeof opts?.tp2 === 'number' && Number.isFinite(opts.tp2) && opts.tp2 > 0
+          ? Number(opts.tp2.toFixed(spec.precision))
+          : undefined;
       const cleanSl =
         typeof opts?.sl === 'number' && Number.isFinite(opts.sl) && opts.sl > 0
           ? Number(opts.sl.toFixed(spec.precision))
@@ -1133,9 +1161,12 @@ export default function App() {
         entryPrice,
         openedAt: Date.now(),
         tp: cleanTp,
+        tp2: cleanTp2,
         sl: cleanSl,
         initialSlDistance: cleanSl ? Math.abs(entryPrice - cleanSl) : undefined,
         autoBreakeven: opts?.autoBreakeven ?? false,
+        partialAtTp1: opts?.partialAtTp1 ?? false,
+        tp1Triggered: false,
         trailingMode: opts?.trailingMode ?? 'fixed',
         note: opts?.note,
       };
@@ -1608,15 +1639,15 @@ export default function App() {
           />
         </div>
         <div className="text-center space-y-1">
-          <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#0F172A]">
-            TRED<span className="text-[#F59E0B]">AURA</span>
+          <h1 className="text-2xl sm:text-3xl font-medium tracking-tight text-[#0F172A]">
+            TREDAURA
           </h1>
-          <p className="text-xs font-semibold tracking-wide text-[#475569]">
-            Educational Market Analysis &amp; Simulator
+          <p className="text-xs font-medium tracking-wide text-[#64748B]">
+            Market Analysis &amp; Trading Simulator
           </p>
         </div>
         <div className="mt-1 h-1 w-28 overflow-hidden rounded-full bg-[#E2E8F0]">
-          <div className="h-full w-2/3 animate-pulse rounded-full bg-[#F59E0B]" />
+          <div className="h-full w-2/3 animate-pulse rounded-full bg-[#2563EB]" />
         </div>
       </div>
     </div>
@@ -1650,7 +1681,6 @@ export default function App() {
       >
         {introSplashOverlay}
         <AcademyView
-          onOpenPairInTerminal={handleOpenPairInTerminal}
           onNavigateTab={handleSelectTab}
           themeMode={themeMode}
           demoFloatingPnl={demoMetrics.floatingPnl}
@@ -1725,7 +1755,7 @@ export default function App() {
           key={orderToast.id}
           role="status"
           aria-live="polite"
-          className="vp-modal-in pointer-events-none fixed top-2.5 left-1/2 -translate-x-1/2 z-[160] flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-extrabold shadow-2xl backdrop-blur-md whitespace-nowrap"
+          className="vp-modal-in pointer-events-none fixed top-2.5 left-1/2 -translate-x-1/2 z-[160] flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium shadow-2xl backdrop-blur-md whitespace-nowrap"
           style={{
             backgroundColor: themeMode === 'dark' ? 'rgba(15, 22, 38, 0.96)' : 'rgba(255, 255, 255, 0.96)',
             borderColor: orderToast.side === 'BUY' ? '#10B981' : '#F43F5E',
@@ -1751,7 +1781,7 @@ export default function App() {
             }}
           >
             <div className="min-w-0">
-              <strong className="font-bold" style={{ color: 'var(--vp-accent-text)' }}>
+              <strong className="font-medium" style={{ color: 'var(--vp-accent-text)' }}>
                 {alertBanner.title}:{' '}
               </strong>
               <span className="break-words">{alertBanner.body}</span>
@@ -1759,7 +1789,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setAlertBanner(null)}
-              className="vp-pill-btn px-3 py-1 text-xs font-bold cursor-pointer shrink-0 border border-[var(--vp-border)] bg-[var(--vp-elevated)]"
+              className="vp-pill-btn px-3 py-1 text-xs font-medium cursor-pointer shrink-0 border border-[var(--vp-border)] bg-[var(--vp-elevated)]"
               style={{ color: 'var(--vp-accent-text)' }}
             >
               Dismiss

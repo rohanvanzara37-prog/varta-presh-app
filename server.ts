@@ -971,7 +971,7 @@ function parseRssItems(xml: string): Omit<RawRssHeadline, 'id'>[] {
       source: source || 'Market Wire',
       url,
       publishedAt: formatShortPubDate(decodedPub),
-      publishedAtMs: Number.isFinite(parsedPubMs) ? parsedPubMs : undefined,
+      publishedAtMs: Number.isFinite(parsedPubMs) ? parsedPubMs : Date.now(),
     });
   }
 

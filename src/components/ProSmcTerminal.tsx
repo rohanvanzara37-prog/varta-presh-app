@@ -110,7 +110,6 @@ import {
   type FallbackCalendarEvent,
 } from '../utils/newsCalendarFallback';
 import { apiUrl, wsUrl } from '../utils/apiConfig';
-import { formatIstCrosshairTime, formatIstTickMark } from '../utils/istTimeFormat';
 import { AUTO_DRAW_CATEGORIES_META } from '../utils/autoDrawingsEngine';
 import { useAutoChartDrawingEditor } from '../hooks/useAutoChartDrawingEditor';
 import { AutoDrawingEditBar } from './AutoDrawingEditBar';
@@ -164,9 +163,11 @@ export type SmcTimeframe = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1d' | '1
 
 export interface ExecuteOrderOptions {
   tp?: number;
+  tp2?: number;
   sl?: number;
   trailingMode?: TrailingMode;
   autoBreakeven?: boolean;
+  partialAtTp1?: boolean;
   note?: string;
 }
 
@@ -234,27 +235,27 @@ function getMarketSessionBadge(nowMs = Date.now()): {
 } {
   const utcHour = new Date(nowMs).getUTCHours();
   if (utcHour >= 13 && utcHour < 22) {
-    return { label: 'NY Open', dotColor: '#089981', bgColor: 'rgba(8,153,129,0.16)', textColor: '#089981' };
+    return { label: 'NY Open', dotColor: '#059669', bgColor: '#ECFDF5', textColor: '#059669' };
   }
   if (utcHour >= 8 && utcHour < 13) {
-    return { label: 'London', dotColor: '#F59E0B', bgColor: 'rgba(245,158,11,0.16)', textColor: '#F59E0B' };
+    return { label: 'London', dotColor: '#2563EB', bgColor: '#EFF6FF', textColor: '#1D4ED8' };
   }
-  return { label: 'Asian', dotColor: '#F59E0B', bgColor: 'rgba(255,255,255,0.08)', textColor: 'var(--vp-text)' };
+  return { label: 'Asian', dotColor: '#64748B', bgColor: '#F1F5F9', textColor: '#475569' };
 }
 
 function getChartThemeOptions(themeMode: ThemeMode, showGrid = true) {
   const isDark = themeMode === 'dark';
   const gridCol = showGrid
     ? isDark
-      ? 'rgba(255, 255, 255, 0.10)'
-      : 'rgba(148, 163, 184, 0.15)'
+      ? 'rgba(255, 255, 255, 0.08)'
+      : 'rgba(148, 163, 184, 0.14)'
     : 'rgba(0, 0, 0, 0)';
   return {
     layout: {
       background: { type: ColorType.Solid, color: isDark ? '#060911' : '#FFFFFF' },
       textColor: isDark ? '#FFFFFF' : '#0F172A',
-      fontFamily: '"JetBrains Mono", ui-monospace, monospace',
-      fontSize: 10,
+      fontFamily: '"Inter", "Roboto", -apple-system, BlinkMacSystemFont, sans-serif',
+      fontSize: 11,
     },
     grid: {
       vertLines: {
@@ -268,28 +269,24 @@ function getChartThemeOptions(themeMode: ThemeMode, showGrid = true) {
     },
     crosshair: {
       vertLine: {
-        color: isDark ? 'rgba(245, 158, 11, 0.75)' : 'rgba(180, 83, 9, 0.45)',
+        color: isDark ? 'rgba(96, 165, 250, 0.55)' : 'rgba(37, 99, 235, 0.35)',
         labelBackgroundColor: isDark ? '#0F1626' : '#0F172A',
       },
       horzLine: {
-        color: isDark ? 'rgba(245, 158, 11, 0.75)' : 'rgba(180, 83, 9, 0.45)',
+        color: isDark ? 'rgba(96, 165, 250, 0.55)' : 'rgba(37, 99, 235, 0.35)',
         labelBackgroundColor: isDark ? '#0F1626' : '#0F172A',
       },
     },
-    localization: {
-      timeFormatter: formatIstCrosshairTime,
-    },
     timeScale: {
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.2)' : '#E2E8F0',
       fixLeftEdge: false,
       fixRightEdge: false,
-      tickMarkFormatter: formatIstTickMark,
     },
     rightPriceScale: {
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.2)' : '#E2E8F0',
       autoScale: true,
       minimumWidth: 68,
-      scaleMargins: { top: 0.15, bottom: 0.15 },
+      scaleMargins: { top: 0.18, bottom: 0.18 },
     },
   };
 }
@@ -851,6 +848,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   onLivePriceTickRef.current = onLivePriceTick;
   const demoPositionsRef = useRef(demoPositions);
   demoPositionsRef.current = demoPositions;
+  const demoPendingOrdersRef = useRef(demoPendingOrders);
+  demoPendingOrdersRef.current = demoPendingOrders;
   const demoMetricsRef = useRef(demoMetrics);
   demoMetricsRef.current = demoMetrics;
   const simModeRef = useRef<BrokerSimMode>(simMode);
@@ -871,10 +870,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const headerCountdownSyncRef = useRef<(() => void) | null>(null);
   const tradePnlSyncRef = useRef<(() => void) | null>(null);
   const domSyncRef = useRef<(() => void) | null>(null);
-  const lastEntryProfitMapRef = useRef<Map<string, boolean>>(new Map());
-  const primaryPositionLineMapRef = useRef<
-    Map<string, ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>
-  >(new Map());
 
   const [streamStatus, setStreamStatus] = useState<'CONNECTING' | 'LIVE WS' | 'RECONNECTING' | 'CLOSED'>('CONNECTING');
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -895,6 +890,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [isScrolledHistory, setIsScrolledHistory] = useState(false);
   const [dragPreview, setDragPreview] = useState<{ positionId: string; kind: 'tp' | 'sl'; price: number } | null>(null);
+  const dragPreviewRef = useRef(dragPreview);
+  dragPreviewRef.current = dragPreview;
+  const axisBadgeYsRef = useRef<number[]>([]);
+  const lastFormattedAxisLiveYRef = useRef<number | null>(null);
+  const lastAxisFormatRefreshMsRef = useRef<number>(0);
   const splitChartWrapRef = useRef<HTMLDivElement | null>(null);
   const splitChartApiRef = useRef<IChartApi | null>(null);
   const splitSeriesRef = useRef<ISeriesApi<'Candlestick', Time> | null>(null);
@@ -1181,7 +1181,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         fontSize: 10,
         attributionLogo: false,
       },
-      localization: initialChartTheme.localization,
       grid: initialChartTheme.grid,
       crosshair: {
         mode: CrosshairMode.Normal,
@@ -1201,7 +1200,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         pinch: true,
         axisPressedMouseMove: {
           time: true,
-          price: true,
+          price: false,
         },
         axisDoubleClickReset: {
           time: true,
@@ -1217,9 +1216,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 10,
-        barSpacing: 8,
-        minBarSpacing: 0.35,
-        maxBarSpacing: 36,
+        barSpacing: 11,
+        minBarSpacing: 2.5,
+        maxBarSpacing: 44,
         fixLeftEdge: false,
         fixRightEdge: false,
         lockVisibleTimeRangeOnResize: false,
@@ -1233,7 +1232,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         entireTextOnly: true,
         alignLabels: true,
         minimumWidth: initW < 400 ? 64 : 74,
-        scaleMargins: { top: 0.15, bottom: 0.15 },
+        scaleMargins: { top: 0.18, bottom: 0.18 },
       },
     });
 
@@ -1273,7 +1272,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     });
     candleSeries.priceScale().applyOptions({
       autoScale: true,
-      scaleMargins: { top: 0.15, bottom: 0.15 },
+      scaleMargins: { top: 0.18, bottom: 0.18 },
     });
 
     const lineModeSeries = chart.addSeries(LineSeries, {
@@ -1288,7 +1287,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     });
 
     const ema20Series = chart.addSeries(LineSeries, {
-      color: '#F59E0B',
+      color: '#D97706',
       lineWidth: 1,
       title: '',
       priceLineVisible: false,
@@ -1448,6 +1447,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         if (isDraggingPriceAxisRef.current) {
           touchGestureMode = 'price-scale';
           priceScaleStartRange = getCurrentPriceVisibleRange();
+          try {
+            chart.applyOptions({ handleScroll: false });
+          } catch {
+            // ignore
+          }
         }
       }
       scheduleOverlayTick();
@@ -1521,19 +1525,41 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
 
     const handleTouchEnd = () => {
+      const wasPriceScaleGesture = touchGestureMode === 'price-scale';
       if (touchStartX !== null && touchStartY !== null && touchTotalDistance < 8) {
-        if (touchGestureMode === 'price-scale') {
+        if (wasPriceScaleGesture) {
           const now = Date.now();
           if (now - lastAxisTapTs < 340) {
             manualPriceScaleRef.current = false;
-            chart.priceScale('right').applyOptions({
-              autoScale: true,
-              scaleMargins: { top: 0.15, bottom: 0.15 },
-            });
             lastAxisTapTs = 0;
+            window.requestAnimationFrame(() => {
+              if (chartDisposed || chartApiRef.current !== chart) return;
+              try {
+                chart.priceScale('right').applyOptions({
+                  autoScale: true,
+                  scaleMargins: { top: 0.18, bottom: 0.18 },
+                });
+              } catch {
+                // ignore
+              }
+            });
           } else {
             lastAxisTapTs = now;
           }
+        }
+      }
+      if (wasPriceScaleGesture) {
+        try {
+          chart.applyOptions({
+            handleScroll: {
+              horzTouchDrag: true,
+              vertTouchDrag: true,
+              mouseWheel: true,
+              pressedMouseMove: true,
+            },
+          });
+        } catch {
+          // ignore
         }
       }
       touchStartX = null;
@@ -1559,6 +1585,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           manualPriceScaleRef.current = true;
           mouseAxisStartY = e.clientY;
           mouseAxisStartRange = getCurrentPriceVisibleRange();
+          try {
+            chart.applyOptions({ handleScroll: false });
+          } catch {
+            // ignore
+          }
         }
       }
     };
@@ -1591,10 +1622,25 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
     const handleMouseUp = () => {
       const wasDragging = isMouseDraggingRef.current;
+      const wasAxisDragging = isDraggingPriceAxisRef.current;
       isMouseDraggingRef.current = false;
       isDraggingPriceAxisRef.current = false;
       mouseAxisStartY = null;
       mouseAxisStartRange = null;
+      if (wasAxisDragging) {
+        try {
+          chart.applyOptions({
+            handleScroll: {
+              horzTouchDrag: true,
+              vertTouchDrag: true,
+              mouseWheel: true,
+              pressedMouseMove: true,
+            },
+          });
+        } catch {
+          // ignore
+        }
+      }
       if (wasDragging) {
         flushLatestQuoteOnRelease();
       }
@@ -1625,7 +1671,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         manualPriceScaleRef.current = false;
         chart.priceScale('right').applyOptions({
           autoScale: true,
-          scaleMargins: { top: 0.15, bottom: 0.15 },
+          scaleMargins: { top: 0.18, bottom: 0.18 },
         });
         scheduleOverlayTick();
         return;
@@ -1673,10 +1719,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           }
           setIsScrolledHistory((prev) => (prev === scrolledBack ? prev : scrolledBack));
         }
-        if (!manualPriceScaleRef.current && !isDraggingPriceAxisRef.current && !chart.priceScale('right').options().autoScale) {
+        if (
+          !manualPriceScaleRef.current &&
+          !isDraggingPriceAxisRef.current &&
+          !isTouchPanningRef.current &&
+          !isMouseDraggingRef.current &&
+          !chart.priceScale('right').options().autoScale
+        ) {
           chart.priceScale('right').applyOptions({
             autoScale: true,
-            scaleMargins: { top: 0.15, bottom: 0.15 },
+            scaleMargins: { top: 0.18, bottom: 0.18 },
           });
         }
       }
@@ -1772,7 +1824,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         shiftOnNewBarRef.current = true;
       }
       chart.timeScale().applyOptions({
-        barSpacing: 8,
+        barSpacing: 11,
         rightOffset: 10,
         fixLeftEdge: false,
         shiftVisibleRangeOnNewBar: true,
@@ -1781,13 +1833,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         chart.priceScale('right').applyOptions({
           autoScale: true,
           minimumWidth: w < 400 ? 64 : 74,
-          scaleMargins: { top: 0.15, bottom: 0.15 },
+          scaleMargins: { top: 0.18, bottom: 0.18 },
         });
       }
       isProgrammaticRangeRef.current = true;
       try {
         chart.timeScale().setVisibleLogicalRange({
-          from: candles.length - 64,
+          from: candles.length - 48,
           to: candles.length + 10,
         });
       } finally {
@@ -1809,9 +1861,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         lastSyncedH = h;
         chart.resize(w, h);
         chart.priceScale('right').applyOptions({
-          autoScale: true,
+          ...(manualPriceScaleRef.current || isDraggingPriceAxisRef.current || isTouchPanningRef.current || isMouseDraggingRef.current
+            ? {}
+            : { autoScale: true }),
           minimumWidth: w < 400 ? 64 : 74,
-          scaleMargins: { top: 0.15, bottom: 0.15 },
+          scaleMargins: { top: 0.18, bottom: 0.18 },
         });
         const majorResize = prevZero || Math.abs(w - prevW) > 12 || Math.abs(h - prevH) > 24;
         if (latestCandlesRef.current.length > 0) {
@@ -1872,7 +1926,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const cw = Math.floor(el.clientWidth || 360);
       chart.applyOptions({
         rightPriceScale: {
-          autoScale: true,
+          ...(manualPriceScaleRef.current || isDraggingPriceAxisRef.current || isTouchPanningRef.current || isMouseDraggingRef.current
+            ? {}
+            : { autoScale: true }),
           minimumWidth: cw < 400 ? 64 : 74,
           scaleMargins: { top: 0.15, bottom: 0.15 },
         },
@@ -1946,7 +2002,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   }, []);
 
   useEffect(() => {
-    chartApiRef.current?.applyOptions(getChartThemeOptions(themeMode, showGrid));
+    const themeOpts = getChartThemeOptions(themeMode, showGrid);
+    chartApiRef.current?.applyOptions({
+      ...themeOpts,
+      rightPriceScale: {
+        ...themeOpts.rightPriceScale,
+        ...(manualPriceScaleRef.current || isDraggingPriceAxisRef.current || isTouchPanningRef.current || isMouseDraggingRef.current
+          ? { autoScale: false }
+          : {}),
+      },
+    });
     candleSeriesRef.current?.applyOptions(getCandleStyleOptions(themeMode));
     scheduleOverlayRafRef.current?.();
   }, [themeMode, showGrid]);
@@ -1997,7 +2062,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       height: Math.max(140, Math.floor(el.clientHeight || 160)),
       autoSize: false,
       layout: { ...themeOpts.layout, fontSize: 9.5, attributionLogo: false },
-      localization: themeOpts.localization,
       grid: themeOpts.grid,
       crosshair: {
         mode: CrosshairMode.Normal,
@@ -2015,7 +2079,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       handleScale: {
         mouseWheel: true,
         pinch: true,
-        axisPressedMouseMove: { time: true, price: true },
+        axisPressedMouseMove: { time: true, price: false },
         axisDoubleClickReset: { time: true, price: true },
       },
       kineticScroll: { touch: true, mouse: true },
@@ -2023,14 +2087,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         ...themeOpts.timeScale,
         timeVisible: true,
         rightOffset: 10,
-        barSpacing: 8,
+        barSpacing: 10,
+        minBarSpacing: 2.5,
         fixLeftEdge: false,
         fixRightEdge: false,
       },
       rightPriceScale: {
         ...themeOpts.rightPriceScale,
         autoScale: true,
-        scaleMargins: { top: 0.15, bottom: 0.15 },
+        scaleMargins: { top: 0.18, bottom: 0.18 },
         minimumWidth: 68,
       },
     });
@@ -2082,9 +2147,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         const res = await fetchCandles(symbol, splitTf, controller.signal, { limit: 120 });
         if (!splitDisposed && splitChartApiRef.current === sc && res.candles.length > 0 && splitSeriesRef.current) {
           splitSeriesRef.current.setData(res.candles.map(toPureCandle));
-          sc.timeScale().applyOptions({ barSpacing: 8, rightOffset: 10, fixLeftEdge: false });
+          sc.timeScale().applyOptions({ barSpacing: 10, rightOffset: 10, fixLeftEdge: false });
           sc.timeScale().setVisibleLogicalRange({
-            from: res.candles.length - 64,
+            from: res.candles.length - 48,
             to: res.candles.length + 10,
           });
         }
@@ -2114,15 +2179,105 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
   }, [splitScreen, symbol, splitTf, themeMode, showGrid]);
 
-  useEffect(() => {
+  const refreshCollisionPriceFormatRef = useRef<(() => void) | null>(null);
+
+  const applyCollisionPriceFormat = useCallback(() => {
     candleSeriesRef.current?.applyOptions({
       priceFormat: {
-        type: 'price',
-        precision: symbolMeta.precision,
+        type: 'custom',
         minMove: symbolMeta.minMove,
+        formatter: (price: number) => {
+          const series = candleSeriesRef.current;
+          const chart = chartApiRef.current;
+          const lp = livePriceRef.current;
+          const curSym = symbolRef.current;
+          const preview = dragPreviewRef.current;
+
+          if (series && chart) {
+            const pane = chart.paneSize(0);
+            const paneH = pane?.height ?? 0;
+            const rawTickY = series.priceToCoordinate(price);
+            if (rawTickY !== null && Number.isFinite(Number(rawTickY)) && paneH > 0) {
+              const ty = Number(rawTickY);
+
+              // Live price + timer pill is 30px tall, clamped within [2, paneH - 32]
+              if (lp !== null && Number.isFinite(lp)) {
+                const rawLiveY = series.priceToCoordinate(lp);
+                if (rawLiveY !== null && Number.isFinite(Number(rawLiveY))) {
+                  const badgeH = 30;
+                  let top = Number(rawLiveY) - badgeH / 2;
+                  if (top + badgeH > paneH - 2) top = paneH - badgeH - 2;
+                  else if (top < 2) top = 2;
+                  const liveCenterY = top + badgeH / 2;
+                  if (Math.abs(ty - liveCenterY) <= 22) {
+                    return '';
+                  }
+                }
+              }
+
+              // Resolved right-axis Entry / TP / SL badge Y coordinates
+              for (const badgeY of axisBadgeYsRef.current) {
+                if (Math.abs(ty - badgeY) <= 19) {
+                  return '';
+                }
+              }
+
+              // Raw Entry / TP / SL / Limit / DragPreview coordinates for active symbol
+              for (const p of demoPositionsRef.current) {
+                if (p.symbol !== curSym) continue;
+                const activeTp =
+                  preview && preview.positionId === p.id && preview.kind === 'tp' ? preview.price : p.tp;
+                const activeSl =
+                  preview && preview.positionId === p.id && preview.kind === 'sl' ? preview.price : p.sl;
+                const levels = [p.entryPrice, activeTp, activeSl];
+                for (const lvl of levels) {
+                  if (lvl !== undefined && Number.isFinite(lvl)) {
+                    const ly = series.priceToCoordinate(lvl);
+                    if (ly !== null && Number.isFinite(Number(ly)) && Math.abs(ty - Number(ly)) <= 19) {
+                      return '';
+                    }
+                  }
+                }
+              }
+
+              for (const ord of demoPendingOrdersRef.current) {
+                if (ord.symbol !== curSym) continue;
+                const ly = series.priceToCoordinate(ord.limitPrice);
+                if (ly !== null && Number.isFinite(Number(ly)) && Math.abs(ty - Number(ly)) <= 19) {
+                  return '';
+                }
+              }
+
+              return price.toFixed(symbolMeta.precision);
+            }
+          }
+
+          // Fallback before chart coordinates resolve
+          const activeLevels: number[] = [];
+          if (lp !== null && Number.isFinite(lp)) activeLevels.push(lp);
+          for (const p of demoPositionsRef.current) {
+            if (p.symbol !== curSym) continue;
+            if (Number.isFinite(p.entryPrice)) activeLevels.push(p.entryPrice);
+            if (p.tp !== undefined && Number.isFinite(p.tp)) activeLevels.push(p.tp);
+            if (p.sl !== undefined && Number.isFinite(p.sl)) activeLevels.push(p.sl);
+          }
+          const threshold = (symbolMeta.minMove || 0.01) * 16;
+          for (const lvl of activeLevels) {
+            if (Math.abs(price - lvl) < threshold) {
+              return '';
+            }
+          }
+          return price.toFixed(symbolMeta.precision);
+        },
       },
     });
   }, [symbolMeta.precision, symbolMeta.minMove]);
+
+  refreshCollisionPriceFormatRef.current = applyCollisionPriceFormat;
+
+  useEffect(() => {
+    applyCollisionPriceFormat();
+  }, [applyCollisionPriceFormat, demoPositions, demoPendingOrders, dragPreview, symbol]);
 
   const fitCandlesToViewport = useCallback((preserveHistoryIfScrolled = false) => {
     const chart = chartApiRef.current;
@@ -2139,7 +2294,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       chart.priceScale('right').applyOptions({
         autoScale: true,
         minimumWidth: containerW < 400 ? 64 : 74,
-        scaleMargins: { top: 0.15, bottom: 0.15 },
+        scaleMargins: { top: 0.18, bottom: 0.18 },
       });
     }
 
@@ -2166,7 +2321,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     shiftOnNewBarRef.current = true;
     setIsScrolledHistory(false);
     chart.timeScale().applyOptions({
-      barSpacing: 8,
+      barSpacing: 11,
       rightOffset: 10,
       fixLeftEdge: false,
       shiftVisibleRangeOnNewBar: true,
@@ -2175,7 +2330,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     isProgrammaticRangeRef.current = true;
     try {
       chart.timeScale().setVisibleLogicalRange({
-        from: candles.length - 64,
+        from: candles.length - 48,
         to: candles.length + 10,
       });
     } finally {
@@ -2204,7 +2359,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (!manualPriceScaleRef.current) {
       chart.priceScale('right').applyOptions({
         autoScale: true,
-        scaleMargins: { top: 0.15, bottom: 0.15 },
+        scaleMargins: { top: 0.18, bottom: 0.18 },
       });
     }
     isProgrammaticRangeRef.current = true;
@@ -2225,7 +2380,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (!range) return;
     const candles = latestCandlesRef.current;
     const span = range.to - range.from;
-    const maxSpan = Math.max(candles.length + 20, 320);
+    const maxSpan = Math.max(80, Math.min(candles.length + 16, 160));
     const nextSpan = Math.min(maxSpan, span * 1.45);
     const nearLive = !isScrolledHistoryRef.current && candles.length > 0 && range.to >= candles.length - 2.5;
     const nextRightOffset = Math.max(6, Math.round(nextSpan * 0.2));
@@ -2237,7 +2392,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (!manualPriceScaleRef.current) {
       chart.priceScale('right').applyOptions({
         autoScale: true,
-        scaleMargins: { top: 0.15, bottom: 0.15 },
+        scaleMargins: { top: 0.18, bottom: 0.18 },
       });
     }
     isProgrammaticRangeRef.current = true;
@@ -2292,8 +2447,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       if (!chart) return;
 
       const themeOpts = getChartThemeOptions(themeMode, showGrid);
+      const keepManualScale =
+        manualPriceScaleRef.current || isDraggingPriceAxisRef.current || isTouchPanningRef.current || isMouseDraggingRef.current;
       chart.applyOptions({
         ...themeOpts,
+        rightPriceScale: {
+          ...themeOpts.rightPriceScale,
+          ...(keepManualScale ? { autoScale: false } : {}),
+        },
         layout: {
           ...themeOpts.layout,
           attributionLogo: false,
@@ -2306,13 +2467,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const measuredW = Math.floor(el?.clientWidth || 0);
       const measuredH = Math.floor(el?.clientHeight || 0);
       const targetW = measuredW > 20 ? measuredW : Math.max(240, vpW);
-      const targetH = measuredH > 20 ? measuredH : isFullScreen ? Math.max(240, vpH - 80) : Math.max(220, measuredH);
+      const targetH = measuredH > 20 ? measuredH : isFullScreen ? Math.max(240, vpH - 80) : Math.max(340, measuredH);
 
       if (targetW > 20 && targetH > 20) {
         chart.resize(targetW, targetH);
         chart.priceScale('right').applyOptions({
-          autoScale: true,
-          scaleMargins: { top: 0.15, bottom: 0.15 },
+          ...(keepManualScale ? {} : { autoScale: true }),
+          scaleMargins: { top: 0.18, bottom: 0.18 },
         });
         if (refitCandles) {
           fitCandlesToViewport(true);
@@ -2738,7 +2899,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             LineSeries,
             {
               priceScaleId: 'right',
-              color: '#F59E0B',
+              color: '#D97706',
               lineWidth: 1,
               title: 'Sig',
               priceLineVisible: false,
@@ -2802,7 +2963,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
       if (!hasUserInteractedRef.current && candles.length > 0 && chartApiRef.current === chart) {
         chart.timeScale().applyOptions({
-          barSpacing: 8,
+          barSpacing: 11,
           rightOffset: 10,
           fixLeftEdge: false,
           shiftVisibleRangeOnNewBar: true,
@@ -2810,7 +2971,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         isProgrammaticRangeRef.current = true;
         try {
           chart.timeScale().setVisibleLogicalRange({
-            from: candles.length - 64,
+            from: candles.length - 48,
             to: candles.length + 10,
           });
         } finally {
@@ -3022,7 +3183,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     shiftOnNewBarRef.current = true;
     setIsScrolledHistory(false);
     chartApiRef.current?.timeScale().applyOptions({
-      barSpacing: 8,
+      barSpacing: 11,
       rightOffset: 10,
       fixLeftEdge: false,
       shiftVisibleRangeOnNewBar: true,
@@ -3910,11 +4071,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         manualPriceScaleRef.current = false;
         chartApiRef.current.priceScale('right').applyOptions({
           autoScale: true,
-          scaleMargins: { top: 0.15, bottom: 0.15 },
+          scaleMargins: { top: 0.18, bottom: 0.18 },
         });
         candleSeriesRef.current?.priceScale().applyOptions({
           autoScale: true,
-          scaleMargins: { top: 0.15, bottom: 0.15 },
+          scaleMargins: { top: 0.18, bottom: 0.18 },
         });
         fitCandlesToViewport(false);
       };
@@ -4192,7 +4353,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     const matching = demoPositions.filter((p) => p.symbol === symbol).slice(0, 6);
     const matchingLimits = demoPendingOrders.filter((o) => o.symbol === symbol).slice(0, 6);
-    const mark = livePriceRef.current ?? livePrice ?? matching[0]?.entryPrice ?? 0;
 
     const nextSig = [
       symbol,
@@ -4226,63 +4386,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
     }
     primaryPositionLinesRef.current = [];
-    primaryPositionLineMapRef.current.clear();
-    lastEntryProfitMapRef.current.clear();
 
-    if (matching.length > 0) {
-      for (const pos of matching) {
-        const pnl = calcPositionPnl(pos, mark, simMode);
-        const isProfit = pnl >= 0;
-        const color = isProfit ? '#089981' : '#F23645';
-        try {
-          const entryLine = series.createPriceLine({
-            price: pos.entryPrice,
-            color,
-            lineWidth: 1,
-            lineStyle: LineStyle.Dashed,
-            axisLabelVisible: false,
-            title: '',
-          });
-          primaryPositionLinesRef.current.push(entryLine);
-          primaryPositionLineMapRef.current.set(pos.id, entryLine);
-          lastEntryProfitMapRef.current.set(pos.id, isProfit);
-
-          const activeTp =
-            dragPreview && dragPreview.positionId === pos.id && dragPreview.kind === 'tp'
-              ? dragPreview.price
-              : pos.tp;
-          if (activeTp !== undefined && Number.isFinite(activeTp)) {
-            const tpLine = series.createPriceLine({
-              price: activeTp,
-              color: '#089981',
-              lineWidth: 1,
-              lineStyle: LineStyle.Dotted,
-              axisLabelVisible: false,
-              title: '',
-            });
-            primaryPositionLinesRef.current.push(tpLine);
-          }
-
-          const activeSl =
-            dragPreview && dragPreview.positionId === pos.id && dragPreview.kind === 'sl'
-              ? dragPreview.price
-              : pos.sl;
-          if (activeSl !== undefined && Number.isFinite(activeSl)) {
-            const slLine = series.createPriceLine({
-              price: activeSl,
-              color: '#F23645',
-              lineWidth: 1,
-              lineStyle: LineStyle.Dotted,
-              axisLabelVisible: false,
-              title: '',
-            });
-            primaryPositionLinesRef.current.push(slLine);
-          }
-        } catch {
-          // ignore if series disposed
-        }
-      }
-    }
+    // Entry, TP, and SL horizontal 1.5px dashed lines are rendered cleanly in TradeLinesOverlay SVG
 
     for (const ord of matchingLimits) {
       try {
@@ -4319,15 +4424,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (!showAiSignals || !aiAnalysis?.actionable || aiAnalysis.entry === null) return;
 
     const specs = [
-      { price: aiAnalysis.entry, color: '#FBBF24', style: LineStyle.Solid, title: 'ENTRY' },
+      { price: aiAnalysis.entry, color: '#2563EB', style: LineStyle.Solid, title: 'ENTRY' },
       ...(aiAnalysis.sl !== null
-        ? [{ price: aiAnalysis.sl, color: '#FF2A5F', style: LineStyle.Dashed, title: 'SL' }]
+        ? [{ price: aiAnalysis.sl, color: '#E11D48', style: LineStyle.Dashed, title: 'SL' }]
         : []),
       ...(aiAnalysis.tp1 !== null
-        ? [{ price: aiAnalysis.tp1, color: '#00FFA3', style: LineStyle.Dashed, title: 'TP 1' }]
+        ? [{ price: aiAnalysis.tp1, color: '#059669', style: LineStyle.Dashed, title: 'TP 1' }]
         : []),
       ...(aiAnalysis.tp2 !== null
-        ? [{ price: aiAnalysis.tp2, color: '#00FFA3', style: LineStyle.Dashed, title: 'TP 2' }]
+        ? [{ price: aiAnalysis.tp2, color: '#059669', style: LineStyle.Dashed, title: 'TP 2' }]
         : []),
     ];
 
@@ -4336,9 +4441,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         const line = series.createPriceLine({
           price: sp.price,
           color: sp.color,
-          lineWidth: 2,
+          lineWidth: 1,
           lineStyle: sp.style,
-          axisLabelVisible: true,
+          axisLabelVisible: false,
           title: sp.title,
         });
         aiSetupLinesRef.current.push(line);
@@ -4346,18 +4451,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         // ignore disposed series
       }
     }
-    if (!manualPriceScaleRef.current && chartApiRef.current) {
+    if (
+      !manualPriceScaleRef.current &&
+      !isDraggingPriceAxisRef.current &&
+      !isTouchPanningRef.current &&
+      !isMouseDraggingRef.current &&
+      chartApiRef.current
+    ) {
       try {
         if (specs.length > 0) {
           chartApiRef.current.priceScale('right').applyOptions({ autoScale: false });
         }
         chartApiRef.current.priceScale('right').applyOptions({
           autoScale: true,
-          scaleMargins: { top: 0.15, bottom: 0.15 },
+          scaleMargins: { top: 0.18, bottom: 0.18 },
         });
         series.priceScale().applyOptions({
           autoScale: true,
-          scaleMargins: { top: 0.15, bottom: 0.15 },
+          scaleMargins: { top: 0.18, bottom: 0.18 },
         });
       } catch {
         // ignore disposed chart
@@ -4550,7 +4661,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             t2: cleanTime,
             p2: cleanPrice,
             p3,
-            color: activeDrawTool === 'ruler' ? '#0284C7' : '#F59E0B',
+            color: activeDrawTool === 'ruler' ? '#0284C7' : '#2563EB',
           },
         ]);
         setPendingTrendPoint(null);
@@ -4674,16 +4785,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       if (pos.symbol === symbol) {
         activeCount += 1;
         activeSymPnl += pnl;
-        const entryLine = primaryPositionLineMapRef.current.get(pos.id);
-        const nextProfit = pnl >= 0;
-        if (entryLine && lastEntryProfitMapRef.current.get(pos.id) !== nextProfit) {
-          lastEntryProfitMapRef.current.set(pos.id, nextProfit);
-          try {
-            entryLine.applyOptions({ color: nextProfit ? '#089981' : '#F23645' });
-          } catch {
-            // ignore disposed series
-          }
-        }
       }
       const rowSpan = openPosPnlRefs.current.get(pos.id);
       if (rowSpan) {
@@ -4704,6 +4805,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     headerCountdownSyncRef.current?.();
     tradePnlSyncRef.current?.();
+
+    const activeSeries = candleSeriesRef.current;
+    if (activeSeries && lp !== null && Number.isFinite(lp)) {
+      const lyRaw = activeSeries.priceToCoordinate(lp);
+      if (lyRaw !== null && Number.isFinite(Number(lyRaw))) {
+        const ly = Number(lyRaw);
+        const now = performance.now();
+        if (
+          (lastFormattedAxisLiveYRef.current === null ||
+            Math.abs(ly - lastFormattedAxisLiveYRef.current) >= 4) &&
+          now - lastAxisFormatRefreshMsRef.current > 180
+        ) {
+          lastFormattedAxisLiveYRef.current = ly;
+          lastAxisFormatRefreshMsRef.current = now;
+          refreshCollisionPriceFormatRef.current?.();
+        }
+      }
+    }
   }, [livePrice, symbol, symbolMeta.precision]);
 
   domSyncRef.current = syncLiveDomRefs;
@@ -4909,15 +5028,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       className={
         isFullScreen
           ? 'vp-fullscreen-root flex flex-col bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-clip'
-          : 'h-full min-h-0 flex-1 flex flex-col gap-1 bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full max-w-full overflow-clip'
+          : 'h-full min-h-0 flex-1 flex flex-col gap-0.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full max-w-full overflow-clip'
       }
     >
-      {/* Initial Single-Screen Workspace (~55% Chart + Single-Row SELL/Lot/BUY + Trades Bar + Disclaimer) */}
+      {/* Initial Single-Screen Workspace (Expanded Chart + Single-Row SELL/Lot/BUY + Trades Bar + Disclaimer) */}
       <div
         className={
           isFullScreen
             ? 'flex-1 min-h-0 flex flex-col w-full h-full bg-[var(--vp-canvas)]'
-            : 'flex-1 min-h-0 flex flex-col justify-between gap-1 w-full max-w-full h-full overflow-y-auto overflow-x-clip md:overflow-clip no-scrollbar'
+            : 'flex-1 min-h-0 flex flex-col justify-between gap-0.5 w-full max-w-full h-full overflow-y-auto overflow-x-clip md:overflow-clip no-scrollbar'
         }
       >
       {/* 1. Primary Chart Area (fills remaining viewport cleanly on mobile & desktop) */}
@@ -4925,7 +5044,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         className={
           isFullScreen
             ? 'flex-1 min-h-0 flex flex-col w-full h-full bg-[var(--vp-canvas)]'
-            : 'flex-1 min-h-[220px] flex flex-col w-full max-w-full overflow-clip'
+            : 'flex-1 min-h-[340px] flex flex-col w-full max-w-full overflow-clip'
         }
       >
         <div
@@ -4944,16 +5063,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     type="button"
                     onClick={() => setMarketPickerOpen(true)}
                     aria-label="Select trading market"
-                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#10B981] px-2 font-bold text-[11px] sm:text-xs text-[var(--vp-text)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#10B981] px-2 font-medium text-[11px] sm:text-xs text-[var(--vp-text)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                   >
-                    <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#10B981]' : 'bg-[#F59E0B]'}`} />
-                    <span>{symbolMeta.shortLabel}</span>
-                    <ChevronDown className="h-3 w-3 text-[var(--vp-muted)] shrink-0" />
+                    <span className={`h-2 w-2 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#059669]' : 'bg-slate-400'}`} />
+                    <span className="font-medium">{symbolMeta.shortLabel}</span>
+                    <ChevronDown className="h-3.5 w-3.5 text-[var(--vp-muted)] shrink-0" />
                   </button>
                   <span
                     ref={fsHdrPriceRef}
-                    className="font-mono-tabular text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0"
-                    style={{ color: isBullTick ? '#10B981' : '#F43F5E' }}
+                    className="font-mono-tabular text-xs sm:text-sm font-medium whitespace-nowrap shrink-0"
+                    style={{ color: isBullTick ? '#059669' : '#E11D48' }}
                   >
                     ${formatTerminalPrice(livePrice, symbolMeta.precision)}
                   </span>
@@ -4983,10 +5102,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         type="button"
                         onClick={() => setTimeframe(tf.value)}
                         aria-pressed={active}
-                        className={`rounded-md border px-2 py-1 min-h-[28px] text-[11px] font-mono-tabular font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        className={`rounded-lg px-2.5 py-1 min-h-[30px] text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                           active
-                            ? 'border-[#F59E0B] bg-[var(--vp-primary)] text-[var(--vp-primary-fg)]'
-                            : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
+                            ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                            : 'bg-slate-100 dark:bg-[#1E293B] border border-transparent dark:border-[#334155] text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-200 dark:hover:bg-[#334155] dark:hover:text-white'
                         }`}
                       >
                         {tf.label}
@@ -4998,12 +5117,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
                   {!isDepleted && (
                     <>
-                      <div className="inline-flex h-7 items-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] shrink-0 overflow-hidden">
+                      <div className="inline-flex h-7 items-center rounded-lg border border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#1E293B] shrink-0 overflow-hidden">
                         <button
                           type="button"
                           aria-label="Decrease lot size"
                           onClick={() => handleStepCornerLot(-0.01)}
-                          className="h-7 w-6 flex items-center justify-center text-xs font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-r border-[var(--vp-border)] shrink-0"
+                          className="h-7 w-6 flex items-center justify-center text-xs font-medium text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer shrink-0"
                         >
                           −
                         </button>
@@ -5011,37 +5130,37 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           type="button"
                           aria-label="Select Lot Size"
                           onClick={() => setLotPopupOpen(true)}
-                          className="inline-flex h-7 min-w-[78px] items-center justify-center gap-1 bg-[var(--vp-surface)] hover:bg-emerald-500/10 px-2 text-[10.5px] font-mono-tabular font-extrabold text-[var(--vp-text)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                          className="inline-flex h-7 min-w-[70px] items-center justify-center gap-1 bg-white dark:bg-[#1E293B] px-2 text-[11px] font-mono-tabular font-medium text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                         >
-                          <span className="text-[9px] font-bold uppercase text-[var(--vp-muted)]">Lot</span>
+                          <span className="text-[10px] font-normal text-slate-500 dark:text-slate-300">Lot</span>
                           <span>
                             {demoDefaultLot >= 1000
                               ? demoDefaultLot.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
                               : demoDefaultLot.toFixed(2)}
                           </span>
-                          <ChevronDown className="h-2.5 w-2.5 text-[#10B981] shrink-0" />
+                          <ChevronDown className="h-3 w-3 text-slate-400 dark:text-slate-300 shrink-0" />
                         </button>
                         <button
                           type="button"
                           aria-label="Increase lot size"
                           onClick={() => handleStepCornerLot(0.01)}
-                          className="h-7 w-6 flex items-center justify-center text-xs font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-l border-[var(--vp-border)] shrink-0"
+                          className="h-7 w-6 flex items-center justify-center text-xs font-medium text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer shrink-0"
                         >
                           +
                         </button>
                       </div>
 
-                      <div className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] p-0.5 shrink-0">
+                      <div className="inline-flex items-center gap-1 shrink-0">
                         <button
                           ref={fsSellBtnRef}
                           type="button"
                           disabled={!marketStatus.isOpen || livePrice === null}
                           onClick={() => handleQuickDemoOrder('SELL')}
                           title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Sell @ $${formatTerminalPrice(livePrice, symbolMeta.precision)}`}
-                          className="h-[22px] px-2 rounded bg-[#F43F5E] hover:brightness-110 disabled:opacity-50 text-[#FFFFFF] cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 leading-none whitespace-nowrap shrink-0"
+                          className="px-3 py-1.5 rounded-lg bg-[#E11D48] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 text-xs font-medium leading-none whitespace-nowrap shrink-0"
                         >
-                          <span className="text-[9px] font-extrabold uppercase tracking-wider">SELL</span>
-                          <span ref={fsSellPriceSpanRef} className="font-mono-tabular text-[10px] font-extrabold">
+                          <span>SELL</span>
+                          <span ref={fsSellPriceSpanRef} className="font-mono-tabular text-[11px] font-normal opacity-95">
                             {formatTerminalPrice(livePrice, symbolMeta.precision)}
                           </span>
                         </button>
@@ -5051,10 +5170,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           disabled={!marketStatus.isOpen || livePrice === null}
                           onClick={() => handleQuickDemoOrder('BUY')}
                           title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Buy @ $${formatTerminalPrice(livePrice, symbolMeta.precision)}`}
-                          className="h-[22px] px-2 rounded bg-[#10B981] hover:brightness-110 disabled:opacity-50 text-[#FFFFFF] cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 leading-none whitespace-nowrap shrink-0"
+                          className="px-3 py-1.5 rounded-lg bg-[#059669] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 text-xs font-medium leading-none whitespace-nowrap shrink-0"
                         >
-                          <span className="text-[9px] font-extrabold uppercase tracking-wider">BUY</span>
-                          <span ref={fsBuyPriceSpanRef} className="font-mono-tabular text-[10px] font-extrabold">
+                          <span>BUY</span>
+                          <span ref={fsBuyPriceSpanRef} className="font-mono-tabular text-[11px] font-normal opacity-95">
                             {formatTerminalPrice(livePrice, symbolMeta.precision)}
                           </span>
                         </button>
@@ -5072,20 +5191,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       setLayersOpen(false);
                       setFxMenuOpen((o) => !o);
                     }}
-                    className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       fxMenuOpen || activeFxCount > 0
-                        ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
-                        : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#10B981]'
+                        ? 'border-emerald-200 dark:border-emerald-500/40 bg-emerald-50 dark:bg-[#1E293B] text-[#059669] dark:text-emerald-400'
+                        : 'border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#1E293B] text-slate-700 dark:text-white hover:bg-slate-100 dark:hover:bg-[#334155]'
                     }`}
                   >
-                    <span className="font-serif italic font-black text-[11px] leading-none">fx</span>
+                    <span className="font-serif italic font-semibold text-xs leading-none">fx</span>
                     <span>Indicators</span>
                     {activeFxCount > 0 && (
-                      <span className="rounded bg-[#10B981] px-1 py-0.2 font-mono-tabular text-[8.5px] font-extrabold text-white leading-none">
+                      <span className="rounded-full bg-[#059669] px-1.5 py-0.2 font-mono-tabular text-[10px] font-medium text-white leading-none">
                         {activeFxCount}
                       </span>
                     )}
-                    <ChevronDown className="h-3 w-3 shrink-0" />
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
                   </button>
                   <button
                     ref={isFullScreen ? layersBtnRef : undefined}
@@ -5098,15 +5217,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       setFxMenuOpen(false);
                       setLayersOpen((o) => !o);
                     }}
-                    className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       layersOpen || activeDrawTool !== 'none'
-                        ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
-                        : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
+                        ? 'border-slate-900 dark:border-blue-500 bg-slate-900 dark:bg-blue-600 text-white'
+                        : 'border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#1E293B] text-slate-700 dark:text-white hover:bg-slate-100 dark:hover:bg-[#334155]'
                     }`}
                   >
                     <Layers className="h-3.5 w-3.5 shrink-0" />
                     <span>Tools</span>
-                    <ChevronDown className="h-3 w-3 shrink-0" />
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
                   </button>
                   <button
                     type="button"
@@ -5119,17 +5238,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     }}
                     aria-label="Chart Settings"
                     title="Chart Settings"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B] cursor-pointer shrink-0"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#1E293B] text-slate-700 dark:text-white hover:bg-slate-100 dark:hover:bg-[#334155] cursor-pointer shrink-0"
                   >
-                    <Settings className="h-3.5 w-3.5" />
+                    <Settings className="h-4 w-4" />
                   </button>
                   <button
                     type="button"
                     onClick={toggleFullScreen}
                     aria-label="Exit Full Screen"
-                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-2 text-[10.5px] sm:text-[11px] font-bold text-[var(--vp-text)] cursor-pointer shrink-0 whitespace-nowrap hover:border-[#F59E0B]"
+                    className="inline-flex h-8 items-center gap-1 rounded-xl border border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#1E293B] px-2.5 text-xs font-medium text-slate-700 dark:text-white cursor-pointer shrink-0 whitespace-nowrap hover:bg-slate-100 dark:hover:bg-[#334155]"
                   >
-                    <Minimize2 className="h-3.5 w-3.5 text-[var(--vp-text)] shrink-0" />
+                    <Minimize2 className="h-3.5 w-3.5 text-slate-700 dark:text-white shrink-0" />
                     <span>Exit</span>
                   </button>
                 </div>
@@ -5149,10 +5268,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       type="button"
                       onClick={() => setTimeframe(tf.value)}
                       aria-pressed={active}
-                      className={`rounded-md border px-2.5 py-0.5 min-h-[26px] text-[10.5px] font-mono-tabular font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      className={`rounded-lg px-2.5 py-1 min-h-[28px] text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                         active
-                          ? 'border-[#F59E0B] bg-[var(--vp-primary)] text-[var(--vp-primary-fg)]'
-                          : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
+                          ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                          : 'bg-slate-100 dark:bg-[#1E293B] border border-transparent dark:border-[#334155] text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-200 dark:hover:bg-[#334155] dark:hover:text-white'
                       }`}
                     >
                       {tf.label}
@@ -5163,36 +5282,39 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             </div>
           )}
 
-          {/* Clean TradingView-Style Top Header: Market + Price + Settings/Fullscreen + Single Clean 1m–1D & Tools Row */}
+          {/* Clean Everyday App Top Header: Market + Live Price + Actions + Timeframes Row */}
           {!isFullScreen && (
-            <div className="shrink-0 w-full max-w-full overflow-hidden border-b border-[var(--vp-border)] bg-[var(--vp-surface)] px-1.5 sm:px-2 py-1 space-y-1">
-              <div className="flex items-center justify-between gap-1 w-full min-w-0 overflow-hidden">
-                <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
+            <div className="shrink-0 w-full max-w-full overflow-hidden border-b border-[var(--vp-border)] bg-[var(--vp-surface)] px-2 sm:px-3 py-1 space-y-1">
+              <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <button
                     type="button"
                     aria-label="Market selector"
                     onClick={() => setMarketPickerOpen(true)}
-                    className="inline-flex items-center gap-1 shrink min-w-0 max-w-[104px] min-[375px]:max-w-[122px] sm:max-w-[175px] rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#10B981] text-[var(--vp-text)] px-1.5 sm:px-2 py-0.5 text-[9.5px] min-[375px]:text-[10px] sm:text-[11px] font-bold cursor-pointer transition-colors shadow-2xs"
+                    className="inline-flex items-center gap-1 shrink-0 rounded-xl border border-slate-200/80 dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200/80 dark:hover:bg-[#334155] text-slate-900 dark:text-white px-2 sm:px-2.5 py-1 text-[13px] sm:text-sm font-medium cursor-pointer transition-colors whitespace-nowrap"
                   >
-                    <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#10B981]' : 'bg-[#F59E0B]'}`} />
-                    <span className="truncate">{symbolMeta.shortLabel}</span>
-                    <ChevronDown className="h-3 w-3 text-[var(--vp-muted)] shrink-0" />
+                    <span className={`h-2 w-2 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#059669] dark:bg-[#10B981]' : 'bg-slate-400'}`} />
+                    <span>{symbolMeta.shortLabel}</span>
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-500 dark:text-white shrink-0" />
                   </button>
 
                   <span
                     aria-label="Market status and feed"
                     title={marketStatus.isOpen ? `Live feed (${streamStatus}) • Spread ${(activeSpec.pipSize > 0 ? bidAsk.spread / activeSpec.pipSize : 0).toFixed(1)} pips` : marketStatus.badgeTooltip}
-                    className={`inline-flex items-center gap-0.5 sm:gap-1 rounded-full border px-1.5 py-0.5 text-[7.5px] min-[390px]:text-[8.5px] sm:text-[9.5px] font-mono-tabular font-bold whitespace-nowrap shrink-0 shadow-xs ${marketStatus.pillClasses}`}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] sm:text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                      marketStatus.isOpen
+                        ? 'border-emerald-200/70 dark:border-[#334155] bg-emerald-50 dark:bg-[#1E293B] text-[#059669] dark:text-white'
+                        : 'border-slate-200/80 dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] text-slate-600 dark:text-[#CBD5E1]'
+                    }`}
                   >
-                    <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${marketStatus.dotClasses}`} />
+                    <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#059669] dark:bg-[#10B981]' : 'bg-slate-400'}`} />
                     <span>
                       {marketStatus.isOpen ? (
                         <>
                           Live
-                          <span className="hidden min-[380px]:inline">
-                            {' '}• {(activeSpec.pipSize > 0 ? bidAsk.spread / activeSpec.pipSize : 0).toFixed(1)}p
+                          <span className="hidden sm:inline">
+                            {' '}· {(activeSpec.pipSize > 0 ? bidAsk.spread / activeSpec.pipSize : 0).toFixed(1)} pips
                           </span>
-                          <span className="hidden sm:inline">ips</span>
                         </>
                       ) : (
                         marketStatus.badgeShortText
@@ -5202,7 +5324,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
                   <span
                     aria-label="Active trading session"
-                    className="hidden sm:inline-flex items-center gap-1 rounded-md border border-[var(--vp-border)] px-1.5 py-0.5 text-[9.5px] font-bold whitespace-nowrap shrink-0"
+                    className="hidden md:inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap shrink-0"
                     style={{ backgroundColor: sessionBadge.bgColor, color: sessionBadge.textColor }}
                   >
                     <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: sessionBadge.dotColor }} />
@@ -5210,30 +5332,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   </span>
                 </div>
 
-                <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+                <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                   <span
                     ref={hdrPriceRef}
-                    className="font-mono-tabular text-[9.5px] min-[375px]:text-[10.5px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 mr-0.5"
-                    style={{ color: isBullTick ? '#10B981' : '#F43F5E' }}
+                    className="font-mono-tabular text-[13px] sm:text-sm font-medium whitespace-nowrap shrink-0 mr-0.5"
+                    style={{ color: isBullTick ? '#059669' : '#E11D48' }}
                   >
                     ${formatTerminalPrice(livePrice, symbolMeta.precision)}
                   </span>
-                  <HeaderCountdownChip
-                    syncRef={headerCountdownSyncRef}
-                    symbol={symbol}
-                    timeframe={timeframe}
-                    latestBarTime={latestBarTime}
-                    latestBarRef={latestBarRef}
-                    currentTfLabel={currentTfLabel}
-                    isBullTick={isBullTick}
-                    isBullTickRef={isBullTickRef}
-                  />
                   <button
                     type="button"
                     onClick={() => setShareModalOpen(true)}
                     aria-label="Share Setup"
                     title="Share Trade Setup"
-                    className="inline-flex h-6 w-6 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#F59E0B] text-[var(--vp-text)] cursor-pointer active:scale-95 transition-transform duration-100"
+                    className="inline-flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200/80 dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200/80 dark:hover:bg-[#334155] text-slate-700 dark:text-white cursor-pointer active:scale-95 transition-all duration-100"
                   >
                     <ArrowUpRight className="h-3.5 w-3.5" />
                   </button>
@@ -5242,7 +5354,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     onClick={toggleFullScreen}
                     aria-label="Enter Full Screen"
                     title="Full Screen"
-                    className="inline-flex h-6 w-6 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#F59E0B] text-[var(--vp-text)] cursor-pointer active:scale-95 transition-transform duration-100"
+                    className="inline-flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200/80 dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200/80 dark:hover:bg-[#334155] text-slate-700 dark:text-white cursor-pointer active:scale-95 transition-all duration-100"
                   >
                     <Maximize2 className="h-3.5 w-3.5" />
                   </button>
@@ -5257,19 +5369,19 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     }}
                     aria-label="Chart Settings"
                     title="Chart Settings"
-                    className="inline-flex h-6 w-6 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#F59E0B] text-[var(--vp-text)] cursor-pointer active:scale-95 transition-transform duration-100"
+                    className="inline-flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200/80 dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200/80 dark:hover:bg-[#334155] text-slate-700 dark:text-white cursor-pointer active:scale-95 transition-all duration-100"
                   >
                     <Settings className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
 
-              {/* Clean Single Toolbar Row: 1m–1D Timeframes + Tools Button */}
-              <div className="flex items-center justify-between gap-1 min-w-0">
+              {/* Clean Single Toolbar Row: Timeframes + Countdown + Indicators & Tools */}
+              <div className="flex items-center justify-between gap-1.5 min-w-0">
                 <div
                   role="group"
                   aria-label="Chart timeframe selector"
-                  className="flex items-center gap-0.5 min-[400px]:gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1"
+                  className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1"
                 >
                   {COMPACT_TIMEFRAMES.map((tf) => {
                     const active = timeframe === tf.value;
@@ -5279,10 +5391,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         type="button"
                         onClick={() => setTimeframe(tf.value)}
                         aria-pressed={active}
-                        className={`rounded-md border px-1.5 min-[400px]:px-2 py-0.5 min-h-[22px] min-[400px]:min-h-[24px] text-[9px] min-[400px]:text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-transform duration-100 active:scale-95 ${
+                        className={`rounded-lg px-2 py-1 min-h-[26px] text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                           active
-                            ? 'border-[#F59E0B] bg-[var(--vp-primary)] text-[var(--vp-primary-fg)]'
-                            : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
+                            ? 'bg-slate-900 dark:bg-blue-600 border border-transparent text-white'
+                            : 'bg-slate-100 dark:bg-[#1E293B] border border-transparent dark:border-[#334155] text-slate-600 dark:text-[#CBD5E1] hover:bg-slate-200/80 dark:hover:bg-[#334155] hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
                         {tf.label}
@@ -5292,6 +5404,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
+                  <HeaderCountdownChip
+                    syncRef={headerCountdownSyncRef}
+                    symbol={symbol}
+                    timeframe={timeframe}
+                    latestBarTime={latestBarTime}
+                    latestBarRef={latestBarRef}
+                    currentTfLabel={currentTfLabel}
+                    isBullTick={isBullTick}
+                    isBullTickRef={isBullTickRef}
+                  />
                   <button
                     ref={!isFullScreen ? fxBtnRef : undefined}
                     type="button"
@@ -5303,23 +5425,22 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       setLayersOpen(false);
                       setFxMenuOpen((o) => !o);
                     }}
-                    className={`inline-flex items-center gap-0.5 sm:gap-1 rounded-md border px-1.5 sm:px-2 py-0.5 min-h-[24px] text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 min-h-[26px] text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       fxMenuOpen || activeFxCount > 0
-                        ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
-                        : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#10B981]'
+                        ? 'border-emerald-200/80 dark:border-emerald-500/40 bg-emerald-50 dark:bg-[#1E293B] text-[#059669] dark:text-emerald-400'
+                        : 'border-slate-200/80 dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] text-slate-700 dark:text-white hover:bg-slate-200/80 dark:hover:bg-[#334155]'
                     }`}
                   >
-                    <span className="font-serif italic font-black text-[10.5px] leading-none">fx</span>
-                    <span className="hidden min-[380px]:inline">Indicators</span>
+                    <span className="font-serif italic font-semibold text-[11px] leading-none">fx</span>
+                    <span className="hidden min-[390px]:inline">Indicators</span>
                     {activeFxCount > 0 && (
-                      <span className="rounded bg-[#10B981] px-1 py-0.2 font-mono-tabular text-[8px] font-extrabold text-white leading-none">
+                      <span className="rounded-full bg-[#059669] px-1.5 py-0.2 font-mono-tabular text-[9px] font-medium text-white leading-none">
                         {activeFxCount}
                       </span>
                     )}
-                    <ChevronDown className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                    <ChevronDown className="h-3 w-3" />
                   </button>
 
-                  {/* Single Compact Tools & Layers Menu Button */}
                   <button
                     ref={!isFullScreen ? layersBtnRef : undefined}
                     type="button"
@@ -5331,15 +5452,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       setFxMenuOpen(false);
                       setLayersOpen((o) => !o);
                     }}
-                    className={`inline-flex items-center gap-0.5 sm:gap-1 rounded-md border px-1.5 sm:px-2 py-0.5 min-h-[24px] text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 min-h-[26px] text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       layersOpen || activeDrawTool !== 'none'
-                        ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
-                        : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
+                        ? 'border-slate-900 dark:border-blue-500 bg-slate-900 dark:bg-blue-600 text-white'
+                        : 'border-slate-200/80 dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] text-slate-700 dark:text-white hover:bg-slate-200/80 dark:hover:bg-[#334155]'
                     }`}
                   >
-                    <Layers className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                    <Layers className="h-3 w-3" />
                     <span>Tools</span>
-                    <ChevronDown className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                    <ChevronDown className="h-3 w-3" />
                   </button>
                 </div>
               </div>
@@ -5349,10 +5470,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 <div
                   role="status"
                   title={newsShieldAlert.event.title}
-                  className="flex items-center justify-between gap-1.5 rounded-md border border-[#F59E0B]/45 bg-[#F59E0B]/10 px-2 py-0.5 text-[10px] font-bold text-[#D97706]"
+                  className="flex items-center justify-between gap-2 rounded-xl border border-transparent dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] px-2.5 py-1 text-[11px] font-medium text-slate-800 dark:text-slate-100"
                 >
                   <span className="truncate">{newsShieldAlert.bannerText}</span>
-                  <span className="font-mono-tabular text-[9.5px] shrink-0">
+                  <span className="font-mono-tabular text-[10px] font-normal text-slate-600 dark:text-slate-300 shrink-0">
                     {newsShieldAlert.event.currency} · {newsShieldAlert.event.title}
                   </span>
                 </div>
@@ -5370,8 +5491,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             style={{ backgroundColor: 'var(--vp-canvas)', touchAction: 'none' }}
             className={
               isFullScreen
-                ? 'relative flex-1 min-w-0 w-full max-w-full min-h-[220px] overflow-clip touch-none select-none bg-[var(--vp-canvas)]'
-                : 'relative flex-1 min-h-[220px] w-full max-w-full min-w-0 overflow-clip touch-none select-none bg-[var(--vp-canvas)]'
+                ? 'relative flex-1 min-w-0 w-full max-w-full min-h-[340px] overflow-clip touch-none select-none bg-[var(--vp-canvas)]'
+                : 'relative flex-1 min-h-[340px] w-full max-w-full min-w-0 overflow-clip touch-none select-none bg-[var(--vp-canvas)]'
             }
           >
             <div
@@ -5408,7 +5529,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               >
                 <div
                   onClick={(e) => e.stopPropagation()}
-                  className="absolute top-10 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full border border-[#F59E0B] bg-[var(--vp-surface)]/95 px-2.5 py-0.5 text-[10px] font-bold text-[#F59E0B] shadow-md whitespace-nowrap"
+                  className="absolute top-10 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full border border-blue-500/40 bg-white/95 dark:bg-[#0F172A]/95 px-3 py-1 text-xs font-bold text-[#1D4ED8] dark:text-blue-300 shadow-md whitespace-nowrap"
                 >
                   <span>
                     {activeDrawTool === 'hline' || activeDrawTool === 'anchored_vwap'
@@ -5423,7 +5544,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       setActiveDrawTool('none');
                       setPendingTrendPoint(null);
                     }}
-                    className="rounded-full bg-[#F59E0B]/20 px-1.5 py-0.2 text-[9px] text-[#FFFFFF] hover:bg-[#F59E0B] hover:text-[#060911] cursor-pointer"
+                    className="rounded-full bg-slate-900 dark:bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-slate-800 dark:hover:bg-blue-500 cursor-pointer"
                   >
                     Done
                   </button>
@@ -5458,16 +5579,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
                 onTouchStart={(e) => e.stopPropagation()}
-                className="absolute top-1.5 right-2 z-[45] w-[286px] max-w-[calc(100vw-1rem)] max-h-[74vh] overflow-y-auto no-scrollbar rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-2.5 shadow-2xl space-y-2.5 text-[#0F172A]"
+                className="absolute top-1.5 right-2 z-[45] w-[286px] max-w-[calc(100vw-1rem)] max-h-[74vh] overflow-y-auto no-scrollbar rounded-xl border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#0F172A] p-2.5 shadow-2xl space-y-2.5 text-[#0F172A] dark:text-slate-100"
               >
                 {/* Popover Header + Clear All */}
-                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E2E8F0]">
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E2E8F0] dark:border-[#334155]">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[11px] font-extrabold text-[#0F172A] truncate">
+                    <span className="text-[11px] font-extrabold text-[#0F172A] dark:text-white truncate">
                       Tools &amp; Auto-Draw
                     </span>
                     {activeLayerCount > 0 && (
-                      <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 font-mono-tabular text-[9px] font-bold text-[#059669]">
+                      <span className="rounded-md bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/35 px-1.5 py-0.2 font-mono-tabular text-[9px] font-bold text-[#059669] dark:text-emerald-300">
                         {activeLayerCount}
                       </span>
                     )}
@@ -5479,7 +5600,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         e.stopPropagation();
                         handleClearAllTools();
                       }}
-                      className="rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2 py-0.5 text-[9.5px] font-bold text-[#E11D48] cursor-pointer transition-colors"
+                      className="rounded-md border border-rose-200 dark:border-rose-500/35 bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 px-2 py-0.5 text-[9.5px] font-bold text-[#E11D48] dark:text-rose-400 cursor-pointer transition-colors"
                     >
                       Clear All
                     </button>
@@ -5490,7 +5611,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         setLayersOpen(false);
                       }}
                       aria-label="Close Tools"
-                      className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-bold text-[#475569] hover:text-[#0F172A] cursor-pointer"
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-xs font-bold text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer"
                     >
                       ×
                     </button>
@@ -5500,7 +5621,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 {/* 1. SMC / ICT Institutional Suite */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B]">
+                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
                       SMC / ICT Suite
                     </span>
                     <button
@@ -5511,8 +5632,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`rounded-md border px-1.5 py-0.5 text-[8.5px] font-extrabold cursor-pointer ${
                         autoDrawConfig.enabled
-                          ? 'border-emerald-300 bg-[#10B981] text-white'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]'
+                          ? 'border-emerald-300 dark:border-emerald-500/40 bg-[#10B981] text-white'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#64748B] dark:text-slate-300'
                       }`}
                     >
                       {autoDrawConfig.enabled ? `AUTO ON (${enabledCategoryCount})` : 'AUTO OFF'}
@@ -5540,14 +5661,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           }}
                           className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold cursor-pointer transition-colors ${
                             active
-                              ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
-                              : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                              ? 'border-[#10B981] bg-emerald-50 dark:bg-emerald-500/15 text-[#047857] dark:text-emerald-300'
+                              : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200 hover:border-[#CBD5E1] dark:hover:border-slate-500'
                           }`}
                         >
                           <span className="truncate">{item.label}</span>
                           <span
                             className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                              active ? 'bg-[#10B981]' : 'bg-[#CBD5E1]'
+                              active ? 'bg-[#10B981]' : 'bg-[#CBD5E1] dark:bg-slate-600'
                             }`}
                           />
                         </button>
@@ -5557,8 +5678,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 </div>
 
                 {/* 2. Pro Trend & Momentum */}
-                <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0]">
-                  <span className="block text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B]">
+                <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0] dark:border-[#334155]">
+                  <span className="block text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
                     Pro Trend &amp; Momentum
                   </span>
                   <div className="grid grid-cols-2 gap-1">
@@ -5571,12 +5692,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold cursor-pointer transition-colors ${
                         showSupertrend
-                          ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                          ? 'border-[#10B981] bg-emerald-50 dark:bg-emerald-500/15 text-[#047857] dark:text-emerald-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200 hover:border-[#CBD5E1] dark:hover:border-slate-500'
                       }`}
                     >
                       <span className="truncate">Supertrend B/S</span>
-                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showSupertrend ? 'bg-[#10B981]' : 'bg-[#CBD5E1]'}`} />
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showSupertrend ? 'bg-[#10B981]' : 'bg-[#CBD5E1] dark:bg-slate-600'}`} />
                     </button>
                     <button
                       type="button"
@@ -5587,12 +5708,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold cursor-pointer transition-colors ${
                         showIchimoku
-                          ? 'border-[#0284C7] bg-sky-50 text-[#0369A1]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                          ? 'border-[#0284C7] bg-sky-50 dark:bg-sky-500/15 text-[#0369A1] dark:text-sky-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200 hover:border-[#CBD5E1] dark:hover:border-slate-500'
                       }`}
                     >
                       <span className="truncate">Ichimoku Cloud</span>
-                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showIchimoku ? 'bg-[#0284C7]' : 'bg-[#CBD5E1]'}`} />
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showIchimoku ? 'bg-[#0284C7]' : 'bg-[#CBD5E1] dark:bg-slate-600'}`} />
                     </button>
                     <button
                       type="button"
@@ -5603,12 +5724,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold cursor-pointer transition-colors ${
                         showBollinger
-                          ? 'border-[#0284C7] bg-sky-50 text-[#0369A1]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                          ? 'border-[#0284C7] bg-sky-50 dark:bg-sky-500/15 text-[#0369A1] dark:text-sky-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200 hover:border-[#CBD5E1] dark:hover:border-slate-500'
                       }`}
                     >
                       <span className="truncate">Bollinger + Sqz</span>
-                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showBollinger ? 'bg-[#0284C7]' : 'bg-[#CBD5E1]'}`} />
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showBollinger ? 'bg-[#0284C7]' : 'bg-[#CBD5E1] dark:bg-slate-600'}`} />
                     </button>
                     <button
                       type="button"
@@ -5619,12 +5740,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold cursor-pointer transition-colors ${
                         showVwapBands
-                          ? 'border-[#7C3AED] bg-violet-50 text-[#6D28D9]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                          ? 'border-[#7C3AED] bg-violet-50 dark:bg-violet-500/15 text-[#6D28D9] dark:text-violet-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200 hover:border-[#CBD5E1] dark:hover:border-slate-500'
                       }`}
                     >
                       <span className="truncate">VWAP SD 1 &amp; 2</span>
-                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showVwapBands ? 'bg-[#7C3AED]' : 'bg-[#CBD5E1]'}`} />
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showVwapBands ? 'bg-[#7C3AED]' : 'bg-[#CBD5E1] dark:bg-slate-600'}`} />
                     </button>
                     <button
                       type="button"
@@ -5635,12 +5756,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`col-span-2 flex items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold cursor-pointer transition-colors ${
                         showMacdStochRsi
-                          ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                          ? 'border-[#10B981] bg-emerald-50 dark:bg-emerald-500/15 text-[#047857] dark:text-emerald-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200 hover:border-[#CBD5E1] dark:hover:border-slate-500'
                       }`}
                     >
                       <span className="truncate">MACD + Stochastic RSI Pane</span>
-                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showMacdStochRsi ? 'bg-[#10B981]' : 'bg-[#CBD5E1]'}`} />
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${showMacdStochRsi ? 'bg-[#10B981]' : 'bg-[#CBD5E1] dark:bg-slate-600'}`} />
                     </button>
                   </div>
 
@@ -5656,8 +5777,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
                         showEma20 || showEma50
-                          ? 'border-[#F59E0B] bg-amber-50 text-[#B45309]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                          ? 'border-[#2563EB] bg-blue-50 dark:bg-blue-500/15 text-[#1D4ED8] dark:text-blue-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200'
                       }`}
                     >
                       EMA 20/50
@@ -5671,8 +5792,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
                         showEma200
-                          ? 'border-[#7C3AED] bg-violet-50 text-[#6D28D9]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                          ? 'border-[#7C3AED] bg-violet-50 dark:bg-violet-500/15 text-[#6D28D9] dark:text-violet-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200'
                       }`}
                     >
                       EMA 200
@@ -5686,8 +5807,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
                         showRsi
-                          ? 'border-[#7C3AED] bg-violet-50 text-[#6D28D9]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                          ? 'border-[#7C3AED] bg-violet-50 dark:bg-violet-500/15 text-[#6D28D9] dark:text-violet-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200'
                       }`}
                     >
                       RSI{liveRsi !== null ? ` ${liveRsi.toFixed(0)}` : ' 14'}
@@ -5696,8 +5817,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 </div>
 
                 {/* 2B. Predictive Edge (Short & Long-Term) */}
-                <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0]">
-                  <span className="block text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B]">
+                <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0] dark:border-[#334155]">
+                  <span className="block text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
                     Predictive Edge
                   </span>
                   <div className="grid grid-cols-2 gap-1">
@@ -5711,8 +5832,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer truncate ${
                         showBiasOverlay
-                          ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                          ? 'border-[#10B981] bg-emerald-50 dark:bg-emerald-500/15 text-[#047857] dark:text-emerald-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200'
                       }`}
                     >
                       Bias ST / LT
@@ -5727,8 +5848,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer truncate ${
                         showLiquidityMagnet
-                          ? 'border-[#F59E0B] bg-amber-50 text-[#B45309]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                          ? 'border-[#2563EB] bg-blue-50 dark:bg-blue-500/15 text-[#1D4ED8] dark:text-blue-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200'
                       }`}
                     >
                       Liq Magnet
@@ -5743,8 +5864,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer truncate ${
                         showHtfZones
-                          ? 'border-[#0284C7] bg-sky-50 text-[#0369A1]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                          ? 'border-[#0284C7] bg-sky-50 dark:bg-sky-500/15 text-[#0369A1] dark:text-sky-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200'
                       }`}
                     >
                       HTF 1H / 4H
@@ -5759,8 +5880,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer truncate ${
                         showOrbExhaustion
-                          ? 'border-[#7C3AED] bg-violet-50 text-[#6D28D9]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                          ? 'border-[#7C3AED] bg-violet-50 dark:bg-violet-500/15 text-[#6D28D9] dark:text-violet-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200'
                       }`}
                     >
                       ORB &amp; Exhaust
@@ -5769,8 +5890,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 </div>
 
                 {/* 3. Sessions & Volume */}
-                <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0]">
-                  <span className="block text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B]">
+                <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0] dark:border-[#334155]">
+                  <span className="block text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
                     Sessions &amp; Volume
                   </span>
                   <div className="space-y-1">
@@ -5784,17 +5905,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left cursor-pointer transition-colors ${
                         showKillzones
-                          ? 'border-[#0284C7] bg-sky-50 text-[#0369A1]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                          ? 'border-[#0284C7] bg-sky-50 dark:bg-sky-500/15 text-[#0369A1] dark:text-sky-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200 hover:border-[#CBD5E1] dark:hover:border-slate-500'
                       }`}
                     >
                       <div className="min-w-0">
                         <span className="block text-[10px] font-bold leading-tight">Killzones (Sessions)</span>
-                        <span className="block text-[8.5px] text-[#64748B] truncate">Asian, London &amp; New York boxes</span>
+                        <span className="block text-[8.5px] text-[#64748B] dark:text-slate-400 truncate">Asian, London &amp; New York boxes</span>
                       </div>
                       <span
                         className={`rounded px-1.5 py-0.5 text-[8.5px] font-mono-tabular font-bold shrink-0 ${
-                          showKillzones ? 'bg-[#0284C7] text-white' : 'bg-[#E2E8F0] text-[#475569]'
+                          showKillzones ? 'bg-[#0284C7] text-white' : 'bg-[#E2E8F0] dark:bg-[#334155] text-[#475569] dark:text-slate-300'
                         }`}
                       >
                         {showKillzones ? 'ON' : 'OFF'}
@@ -5810,17 +5931,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left cursor-pointer transition-colors ${
                         showVolumeProfile
-                          ? 'border-[#F59E0B] bg-amber-50 text-[#B45309]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                          ? 'border-[#2563EB] bg-blue-50 dark:bg-blue-500/15 text-[#1D4ED8] dark:text-blue-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200 hover:border-[#CBD5E1] dark:hover:border-slate-500'
                       }`}
                     >
                       <div className="min-w-0">
                         <span className="block text-[10px] font-bold leading-tight">Visible Volume Profile</span>
-                        <span className="block text-[8.5px] text-[#64748B] truncate">Histogram + Point of Control (POC)</span>
+                        <span className="block text-[8.5px] text-[#64748B] dark:text-slate-400 truncate">Histogram + Point of Control (POC)</span>
                       </div>
                       <span
                         className={`rounded px-1.5 py-0.5 text-[8.5px] font-mono-tabular font-bold shrink-0 ${
-                          showVolumeProfile ? 'bg-[#F59E0B] text-white' : 'bg-[#E2E8F0] text-[#475569]'
+                          showVolumeProfile ? 'bg-[#2563EB] text-white' : 'bg-[#E2E8F0] dark:bg-[#334155] text-[#475569] dark:text-slate-300'
                         }`}
                       >
                         {showVolumeProfile ? 'ON' : 'OFF'}
@@ -5836,17 +5957,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left cursor-pointer transition-colors ${
                         showKeyLevels
-                          ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#CBD5E1]'
+                          ? 'border-[#10B981] bg-emerald-50 dark:bg-emerald-500/15 text-[#047857] dark:text-emerald-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200 hover:border-[#CBD5E1] dark:hover:border-slate-500'
                       }`}
                     >
                       <div className="min-w-0">
                         <span className="block text-[10px] font-bold leading-tight">PDH / PDL / Weekly Open</span>
-                        <span className="block text-[8.5px] text-[#64748B] truncate">Institutional daily &amp; weekly levels</span>
+                        <span className="block text-[8.5px] text-[#64748B] dark:text-slate-400 truncate">Institutional daily &amp; weekly levels</span>
                       </div>
                       <span
                         className={`rounded px-1.5 py-0.5 text-[8.5px] font-mono-tabular font-bold shrink-0 ${
-                          showKeyLevels ? 'bg-[#10B981] text-white' : 'bg-[#E2E8F0] text-[#475569]'
+                          showKeyLevels ? 'bg-[#10B981] text-white' : 'bg-[#E2E8F0] dark:bg-[#334155] text-[#475569] dark:text-slate-300'
                         }`}
                       >
                         {showKeyLevels ? 'ON' : 'OFF'}
@@ -5856,9 +5977,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 </div>
 
                 {/* 4. Auto-Draw Geometry & AI Signals */}
-                <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0]">
+                <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0] dark:border-[#334155]">
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B]">
+                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
                       Auto-Draw &amp; AI Projections
                     </span>
                     {editedCountInScope > 0 && (
@@ -5868,7 +5989,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           e.stopPropagation();
                           resetAllAutoDrawOverrides();
                         }}
-                        className="rounded border border-[#0284C7]/40 bg-sky-50 px-1.5 py-0.5 text-[8.5px] font-bold text-[#0284C7] cursor-pointer"
+                        className="rounded border border-[#0284C7]/40 bg-sky-50 dark:bg-sky-500/15 px-1.5 py-0.5 text-[8.5px] font-bold text-[#0284C7] dark:text-sky-300 cursor-pointer"
                       >
                         Reset ({editedCountInScope})
                       </button>
@@ -5906,8 +6027,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           }}
                           className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer truncate ${
                             active
-                              ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
-                              : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                              ? 'border-[#10B981] bg-emerald-50 dark:bg-emerald-500/15 text-[#047857] dark:text-emerald-300'
+                              : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200'
                           }`}
                         >
                           {shortName}
@@ -5923,8 +6044,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer truncate ${
                         showSwingLabels
-                          ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                          ? 'border-[#10B981] bg-emerald-50 dark:bg-emerald-500/15 text-[#047857] dark:text-emerald-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200'
                       }`}
                     >
                       Swing HH/HL
@@ -5938,8 +6059,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer truncate ${
                         showGhostCandles
-                          ? 'border-[#0284C7] bg-sky-50 text-[#0369A1]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                          ? 'border-[#0284C7] bg-sky-50 dark:bg-sky-500/15 text-[#0369A1] dark:text-sky-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200'
                       }`}
                     >
                       Ghost Path
@@ -5955,8 +6076,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer truncate ${
                         showAiSignals
-                          ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                          ? 'border-[#10B981] bg-emerald-50 dark:bg-emerald-500/15 text-[#047857] dark:text-emerald-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200'
                       }`}
                     >
                       AI Target
@@ -5965,9 +6086,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 </div>
 
                 {/* 5. Manual Drawing Tools */}
-                <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0]">
+                <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0] dark:border-[#334155]">
                   <div className="flex items-center justify-between">
-                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B]">
+                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
                       Manual Drawing Tools
                     </span>
                     {userDrawings.some((d) => d.symbol === symbol) && (
@@ -5983,7 +6104,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                               return prev.filter((_, idx) => idx !== removeIdx);
                             });
                           }}
-                          className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 text-[9px] font-bold text-[#334155] cursor-pointer"
+                          className="rounded border border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] px-1.5 py-0.5 text-[9px] font-bold text-[#334155] dark:text-slate-200 cursor-pointer"
                         >
                           Undo
                         </button>
@@ -5994,7 +6115,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                             setUserDrawings((prev) => prev.filter((d) => d.symbol !== symbol));
                             setPendingTrendPoint(null);
                           }}
-                          className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[9px] font-bold text-[#E11D48] cursor-pointer"
+                          className="rounded border border-rose-200 dark:border-rose-500/35 bg-rose-50 dark:bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-bold text-[#E11D48] dark:text-rose-400 cursor-pointer"
                         >
                           Clear
                         </button>
@@ -6027,7 +6148,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           className={`inline-flex items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
                             active
                               ? 'border-[#10B981] bg-[#10B981] text-white'
-                              : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#10B981]'
+                              : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200 hover:border-[#10B981]'
                           }`}
                         >
                           <ToolIcon className="h-3 w-3 shrink-0" />
@@ -6047,7 +6168,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
                         activeDrawTool === 'anchored_vwap'
                           ? 'border-[#10B981] bg-[#10B981] text-white'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:border-[#10B981]'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200 hover:border-[#10B981]'
                       }`}
                     >
                       AVWAP
@@ -6065,8 +6186,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         }}
                         className={`inline-flex items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
                           focusMode
-                            ? 'border-[#F59E0B] bg-amber-50 text-[#B45309]'
-                            : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                            ? 'border-[#2563EB] bg-blue-50 dark:bg-blue-500/15 text-[#1D4ED8] dark:text-blue-300'
+                            : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200'
                         }`}
                       >
                         {focusMode ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
@@ -6081,8 +6202,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         }}
                         className={`inline-flex items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
                           splitScreen
-                            ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
-                            : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                            ? 'border-[#10B981] bg-emerald-50 dark:bg-emerald-500/15 text-[#047857] dark:text-emerald-300'
+                            : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200'
                         }`}
                       >
                         <Columns2 className="h-3 w-3" />
@@ -6097,8 +6218,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         }}
                         className={`rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
                           showMtfMatrix
-                            ? 'border-[#F59E0B] bg-amber-50 text-[#B45309]'
-                            : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]'
+                            ? 'border-[#2563EB] bg-blue-50 dark:bg-blue-500/15 text-[#1D4ED8] dark:text-blue-300'
+                            : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#334155] dark:text-slate-200'
                         }`}
                       >
                         MTF
@@ -6119,18 +6240,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
                 onTouchStart={(e) => e.stopPropagation()}
-                className="absolute top-1.5 right-2 z-[46] w-[294px] max-w-[calc(100vw-1rem)] max-h-[74vh] overflow-y-auto no-scrollbar rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-2.5 shadow-2xl space-y-2 text-[#0F172A]"
+                className="absolute top-1.5 right-2 z-[46] w-[294px] max-w-[calc(100vw-1rem)] max-h-[74vh] overflow-y-auto no-scrollbar rounded-xl border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#0F172A] p-2.5 shadow-2xl space-y-2 text-[#0F172A] dark:text-slate-100"
               >
-                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E2E8F0]">
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E2E8F0] dark:border-[#334155]">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="inline-flex h-5 items-center justify-center rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 font-serif italic font-black text-[11px] text-[#0F172A]">
+                    <span className="inline-flex h-5 items-center justify-center rounded border border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] px-1.5 font-serif italic font-black text-[11px] text-[#0F172A] dark:text-white">
                       fx
                     </span>
-                    <span className="text-[11px] font-extrabold text-[#0F172A] truncate">
+                    <span className="text-[11px] font-extrabold text-[#0F172A] dark:text-white truncate">
                       Quant Indicators
                     </span>
                     {activeFxCount > 0 && (
-                      <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 font-mono-tabular text-[9px] font-bold text-[#059669]">
+                      <span className="rounded-md bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/35 px-1.5 py-0.2 font-mono-tabular text-[9px] font-bold text-[#059669] dark:text-emerald-300">
                         {activeFxCount}
                       </span>
                     )}
@@ -6143,7 +6264,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           e.stopPropagation();
                           handleClearFxIndicators();
                         }}
-                        className="rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2 py-0.5 text-[9.5px] font-bold text-[#E11D48] cursor-pointer transition-colors"
+                        className="rounded-md border border-rose-200 dark:border-rose-500/35 bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 px-2 py-0.5 text-[9.5px] font-bold text-[#E11D48] dark:text-rose-400 cursor-pointer transition-colors"
                       >
                         Clear fx
                       </button>
@@ -6155,7 +6276,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         setFxMenuOpen(false);
                       }}
                       aria-label="Close fx Indicators"
-                      className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-bold text-[#475569] hover:text-[#0F172A] cursor-pointer"
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-xs font-bold text-[#475569] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer"
                     >
                       ×
                     </button>
@@ -6206,21 +6327,21 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left cursor-pointer transition-colors ${
                         fxItem.active
-                          ? 'border-[#10B981] bg-emerald-50/75 text-[#047857]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] hover:border-[#CBD5E1]'
+                          ? 'border-[#10B981] bg-emerald-50/75 dark:bg-emerald-500/15 text-[#047857] dark:text-emerald-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#0F172A] dark:text-white hover:border-[#CBD5E1] dark:hover:border-slate-500'
                       }`}
                     >
                       <div className="min-w-0">
                         <span className="block text-[10.5px] font-extrabold leading-tight">
                           {fxItem.label}
                         </span>
-                        <span className="block text-[8.5px] text-[#64748B] truncate mt-0.5">
+                        <span className="block text-[8.5px] text-[#64748B] dark:text-slate-400 truncate mt-0.5">
                           {fxItem.desc}
                         </span>
                       </div>
                       <span
                         className={`rounded-md px-1.5 py-0.5 text-[8.5px] font-mono-tabular font-bold shrink-0 ${
-                          fxItem.active ? 'bg-[#10B981] text-white' : 'bg-[#E2E8F0] text-[#475569]'
+                          fxItem.active ? 'bg-[#10B981] text-white' : 'bg-[#E2E8F0] dark:bg-[#334155] text-[#475569] dark:text-slate-300'
                         }`}
                       >
                         {fxItem.active ? 'ON' : 'OFF'}
@@ -6230,12 +6351,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 </div>
 
                 {/* Predictive Edge · Short & Long-Term */}
-                <div className="pt-1.5 border-t border-[#E2E8F0] space-y-1.5">
+                <div className="pt-1.5 border-t border-[#E2E8F0] dark:border-[#334155] space-y-1.5">
                   <div className="flex items-center justify-between gap-1 px-0.5">
-                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B]">
+                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
                       Predictive Edge · Short &amp; Long-Term
                     </span>
-                    <span className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0.2 text-[8px] font-bold text-[#0284C7]">
+                    <span className="rounded bg-sky-50 dark:bg-sky-500/15 border border-sky-200 dark:border-sky-500/35 px-1.5 py-0.2 text-[8px] font-bold text-[#0284C7] dark:text-sky-300">
                       PRO
                     </span>
                   </div>
@@ -6282,21 +6403,21 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left cursor-pointer transition-colors ${
                         predItem.active
-                          ? 'border-[#10B981] bg-emerald-50/75 text-[#047857]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] hover:border-[#CBD5E1]'
+                          ? 'border-[#10B981] bg-emerald-50/75 dark:bg-emerald-500/15 text-[#047857] dark:text-emerald-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#0F172A] dark:text-white hover:border-[#CBD5E1] dark:hover:border-slate-500'
                       }`}
                     >
                       <div className="min-w-0">
                         <span className="block text-[10.5px] font-extrabold leading-tight">
                           {predItem.label}
                         </span>
-                        <span className="block text-[8.5px] text-[#64748B] truncate mt-0.5">
+                        <span className="block text-[8.5px] text-[#64748B] dark:text-slate-400 truncate mt-0.5">
                           {predItem.desc}
                         </span>
                       </div>
                       <span
                         className={`rounded-md px-1.5 py-0.5 text-[8.5px] font-mono-tabular font-bold shrink-0 ${
-                          predItem.active ? 'bg-[#10B981] text-white' : 'bg-[#E2E8F0] text-[#475569]'
+                          predItem.active ? 'bg-[#10B981] text-white' : 'bg-[#E2E8F0] dark:bg-[#334155] text-[#475569] dark:text-slate-300'
                         }`}
                       >
                         {predItem.active ? 'ON' : 'OFF'}
@@ -6337,7 +6458,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     </span>
                     <span className="text-[var(--vp-muted)]">·</span>
                     <span className="text-[var(--vp-text)]">
-                      {aiAnalysis.score}% ({aiAnalysis.confluenceCount}/5)
+                      {aiAnalysis.score}% ({aiAnalysis.confluenceCount}/{aiAnalysis.maxConfluence})
                     </span>
                   </div>
                 )}
@@ -6345,11 +6466,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 {showBiasOverlay && predictiveBias && (
                   <div
                     aria-label="Short-Term and Long-Term Directional Bias"
-                    className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]/95 px-2 py-1 shadow-sm text-[9px] font-mono-tabular text-[#0F172A]"
+                    className="rounded-lg border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF]/95 dark:bg-[#0F172A]/95 px-2 py-1 shadow-sm text-[9px] font-mono-tabular text-[#0F172A] dark:text-slate-100"
                   >
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span className="inline-flex items-center gap-1">
-                        <span className="font-bold text-[#64748B]">Short-Term (5M-15M):</span>
+                        <span className="font-bold text-[#64748B] dark:text-slate-400">Short-Term (5M-15M):</span>
                         <span
                           className="font-extrabold"
                           style={{
@@ -6358,15 +6479,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                                 ? '#059669'
                                 : predictiveBias.shortTermBias === 'BEARISH'
                                   ? '#E11D48'
-                                  : '#475569',
+                                  : '#64748B',
                           }}
                         >
                           {predictiveBias.shortTermBias}
                         </span>
                       </span>
-                      <span className="text-[#CBD5E1]">|</span>
+                      <span className="text-[#CBD5E1] dark:text-slate-600">|</span>
                       <span className="inline-flex items-center gap-1">
-                        <span className="font-bold text-[#64748B]">Long-Term (4H-1D):</span>
+                        <span className="font-bold text-[#64748B] dark:text-slate-400">Long-Term (4H-1D):</span>
                         <span
                           className="font-extrabold"
                           style={{
@@ -6375,7 +6496,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                                 ? '#059669'
                                 : predictiveBias.longTermBias === 'BEARISH'
                                   ? '#E11D48'
-                                  : '#475569',
+                                  : '#64748B',
                           }}
                         >
                           {predictiveBias.longTermBias}
@@ -6383,15 +6504,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       </span>
                     </div>
                     <div className="mt-0.5 flex items-center justify-between gap-2 text-[8.5px]">
-                      <span className="text-[#475569] font-semibold">
+                      <span className="text-[#475569] dark:text-slate-300 font-semibold">
                         Next Target ({predictiveBias.nextLiquiditySide}):{' '}
-                        <span className="font-extrabold text-[#0F172A]">
+                        <span className="font-extrabold text-[#0F172A] dark:text-white">
                           {predictiveBias.nextLiquidityPrice !== null
                             ? formatTerminalPrice(predictiveBias.nextLiquidityPrice, symbolMeta.precision)
                             : 'Scanning'}
                         </span>
                       </span>
-                      <span className="rounded bg-[#F1F5F9] px-1 py-0.2 text-[8px] font-extrabold text-[#334155]">
+                      <span className="rounded bg-[#F1F5F9] dark:bg-[#1E293B] px-1 py-0.2 text-[8px] font-extrabold text-[#334155] dark:text-slate-200">
                         {predictiveBias.confluenceTag}
                       </span>
                     </div>
@@ -6401,16 +6522,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 {showOrbExhaustion && orbExhaustionStatus && (
                   <div
                     aria-label="Session Opening Range Breakout and Exhaustion Status"
-                    className="inline-flex flex-wrap items-center gap-1.5 rounded-md border bg-[#FFFFFF]/95 px-2 py-0.5 font-mono-tabular text-[8.5px] font-bold shadow-sm"
+                    className="inline-flex flex-wrap items-center gap-1.5 rounded-md border bg-[#FFFFFF]/95 dark:bg-[#0F172A]/95 px-2 py-0.5 font-mono-tabular text-[8.5px] font-bold shadow-sm"
                     style={{
                       borderColor: orbExhaustionStatus.exhaustion.active
                         ? orbExhaustionStatus.exhaustion.kind === 'BULLISH EXHAUSTION'
                           ? 'rgba(225,29,72,0.55)'
                           : 'rgba(5,150,105,0.55)'
-                        : '#E2E8F0',
+                        : 'var(--vp-border)',
                     }}
                   >
-                    <span className="text-[#475569]">
+                    <span className="text-[#475569] dark:text-slate-300">
                       {orbExhaustionStatus.sessionName} ORB:
                     </span>
                     <span
@@ -6428,7 +6549,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     </span>
                     {orbExhaustionStatus.exhaustion.active && (
                       <>
-                        <span className="text-[#CBD5E1]">|</span>
+                        <span className="text-[#CBD5E1] dark:text-slate-600">|</span>
                         <span
                           className="rounded px-1 py-0.2 font-extrabold"
                           style={{
@@ -6452,10 +6573,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 {showCvdFootprint && cvdSummary && (
                   <div
                     aria-label="CVD and Footprint Imbalance Meter"
-                    className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF]/94 px-2 py-1 shadow-sm text-[9px] font-mono-tabular text-[#0F172A] min-w-[168px] sm:min-w-[192px]"
+                    className="rounded-lg border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF]/94 dark:bg-[#0F172A]/94 px-2 py-1 shadow-sm text-[9px] font-mono-tabular text-[#0F172A] dark:text-slate-100 min-w-[168px] sm:min-w-[192px]"
                   >
                     <div className="flex items-center justify-between gap-2 leading-none">
-                      <span className="font-extrabold text-[#334155]">CVD Δ</span>
+                      <span className="font-extrabold text-[#334155] dark:text-slate-200">CVD Δ</span>
                       <span
                         className="font-extrabold"
                         style={{ color: cvdSummary.netCvd >= 0 ? '#10B981' : '#F43F5E' }}
@@ -6473,40 +6594,40 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                               ? 'rgba(16,185,129,0.14)'
                               : cvdSummary.sellPressurePct >= 54
                                 ? 'rgba(244,63,94,0.14)'
-                                : 'rgba(100,116,139,0.12)',
+                                : 'rgba(100,116,139,0.16)',
                           color:
                             cvdSummary.buyPressurePct >= 54
-                              ? '#047857'
+                              ? '#10B981'
                               : cvdSummary.sellPressurePct >= 54
-                                ? '#E11D48'
-                                : '#475569',
+                                ? '#F43F5E'
+                                : 'var(--vp-muted)',
                         }}
                       >
                         {cvdSummary.statusLabel}
                       </span>
                     </div>
                     <div className="mt-1 flex items-center gap-1.5">
-                      <span className="font-bold text-[#059669]">{cvdSummary.buyPressurePct}%</span>
+                      <span className="font-bold text-[#059669] dark:text-emerald-400">{cvdSummary.buyPressurePct}%</span>
                       <div className="h-1.5 flex-1 rounded-full bg-[#F43F5E]/80 overflow-hidden">
                         <div
                           className="h-full bg-[#10B981] transition-all duration-200"
                           style={{ width: `${cvdSummary.buyPressurePct}%` }}
                         />
                       </div>
-                      <span className="font-bold text-[#E11D48]">{cvdSummary.sellPressurePct}%</span>
+                      <span className="font-bold text-[#E11D48] dark:text-rose-400">{cvdSummary.sellPressurePct}%</span>
                     </div>
                   </div>
                 )}
 
                 {showMarketCipher && cipherSnapshot && (
-                  <div className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-[#FFFFFF]/92 px-1.5 py-0.5 font-mono-tabular text-[8.5px] font-bold text-[#0F172A] shadow-sm">
-                    <span className="text-[#475569]">Cipher</span>
-                    <span style={{ color: cipherSnapshot.mf >= 0 ? '#059669' : '#E11D48' }}>
+                  <div className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF]/92 dark:bg-[#0F172A]/92 px-1.5 py-0.5 font-mono-tabular text-[8.5px] font-bold text-[#0F172A] dark:text-slate-100 shadow-sm">
+                    <span className="text-[#475569] dark:text-slate-400">Cipher</span>
+                    <span style={{ color: cipherSnapshot.mf >= 0 ? '#10B981' : '#F43F5E' }}>
                       MF {cipherSnapshot.mf >= 0 ? '+' : ''}
                       {cipherSnapshot.mf.toFixed(1)}
                     </span>
-                    <span className="text-[#CBD5E1]">|</span>
-                    <span style={{ color: cipherSnapshot.wt1 >= cipherSnapshot.wt2 ? '#0284C7' : '#E11D48' }}>
+                    <span className="text-[#CBD5E1] dark:text-slate-600">|</span>
+                    <span style={{ color: cipherSnapshot.wt1 >= cipherSnapshot.wt2 ? '#38BDF8' : '#F43F5E' }}>
                       WT {cipherSnapshot.wt1.toFixed(1)}
                     </span>
                   </div>
@@ -6623,19 +6744,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               precision={symbolMeta.precision}
               minMove={symbolMeta.minMove}
               dragPreview={dragPreview}
+              axisBadgeYsRef={axisBadgeYsRef}
+              onAxisLayoutSync={() => refreshCollisionPriceFormatRef.current?.()}
               onDragPreviewChange={setDragPreview}
               onUpdateTpSl={onUpdateDemoPositionTpSl}
-              onToggleTrailingStop={onToggleDemoTrailingStop}
               onClosePosition={onCloseDemoPosition}
             />
 
             {/* Replay Controls when active */}
             {!isFullScreen && replayActive && (
-              <div className="absolute top-2 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center gap-1.5 rounded-full border border-[#F59E0B]/50 bg-[var(--vp-surface)]/95 px-3 py-1 shadow-md">
+              <div className="absolute top-2 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center gap-1.5 rounded-full border border-slate-200 dark:border-[#334155] bg-white/95 dark:bg-[#0F172A]/95 px-3 py-1 shadow-md">
                 <button
                   type="button"
                   onClick={() => setReplayPlaying((p) => !p)}
-                  className="vp-pill-btn inline-flex h-6 items-center gap-1 bg-[#F59E0B] px-2 text-[10px] font-bold text-[#0B0E14] cursor-pointer"
+                  className="vp-pill-btn inline-flex h-6 items-center gap-1 bg-slate-900 dark:bg-blue-600 px-2.5 text-[10.5px] font-medium text-white cursor-pointer"
                 >
                   {replayPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
                   {replayPlaying ? 'Pause' : 'Play'}
@@ -6644,7 +6766,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   type="button"
                   onClick={() => applyReplaySlice(replayIndex + 1)}
                   disabled={replayIndex >= replayTotal}
-                  className="vp-pill-btn inline-flex h-6 items-center gap-0.5 bg-[var(--vp-elevated)] px-2 text-[10px] font-semibold text-[var(--vp-text)] cursor-pointer"
+                  className="vp-pill-btn inline-flex h-6 items-center gap-0.5 bg-[var(--vp-elevated)] px-2 text-[10px] font-medium text-[var(--vp-text)] cursor-pointer"
                 >
                   <SkipForward className="h-3 w-3" />
                   +1
@@ -6652,7 +6774,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 <button
                   type="button"
                   onClick={() => setReplaySpeed((s) => (s === 1 ? 2 : s === 2 ? 4 : 1))}
-                  className="vp-pill-btn h-6 bg-[var(--vp-elevated)] px-2 text-[10px] font-mono-tabular font-bold text-[#0284C7] cursor-pointer"
+                  className="vp-pill-btn h-6 bg-[var(--vp-elevated)] px-2 text-[10px] font-mono-tabular font-medium text-[#0284C7] cursor-pointer"
                 >
                   {replaySpeed}x
                 </button>
@@ -6685,7 +6807,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 type="button"
                 onClick={handleZoomIn}
                 aria-label="Zoom In"
-                className="flex h-5 w-5 items-center justify-center rounded bg-[var(--vp-elevated)] text-[11px] font-bold text-[var(--vp-text)] hover:opacity-85 cursor-pointer"
+                className="flex h-5 w-5 items-center justify-center rounded bg-[var(--vp-elevated)] text-[11px] font-medium text-[var(--vp-text)] hover:opacity-85 cursor-pointer"
               >
                 +
               </button>
@@ -6693,7 +6815,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 type="button"
                 onClick={handleZoomOut}
                 aria-label="Zoom Out"
-                className="flex h-5 w-5 items-center justify-center rounded bg-[var(--vp-elevated)] text-[11px] font-bold text-[var(--vp-text)] hover:opacity-85 cursor-pointer"
+                className="flex h-5 w-5 items-center justify-center rounded bg-[var(--vp-elevated)] text-[11px] font-medium text-[var(--vp-text)] hover:opacity-85 cursor-pointer"
               >
                 -
               </button>
@@ -6701,7 +6823,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 type="button"
                 onClick={handleZoomReset}
                 aria-label="Auto Fit Chart"
-                className="flex h-5 items-center justify-center rounded bg-[var(--vp-elevated)] px-1.5 text-[9.5px] font-semibold text-[var(--vp-accent-text)] hover:opacity-85 cursor-pointer"
+                className="flex h-5 items-center justify-center rounded bg-[var(--vp-elevated)] px-1.5 text-[9.5px] font-medium text-[var(--vp-accent-text)] hover:opacity-85 cursor-pointer"
               >
                 Fit
               </button>
@@ -6709,7 +6831,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 type="button"
                 onClick={handleJumpLive}
                 aria-label="Snap Live"
-                className="flex h-5 items-center justify-center rounded bg-[var(--vp-elevated)] px-1.5 text-[9.5px] font-semibold text-[var(--vp-text)] hover:opacity-85 cursor-pointer"
+                className="flex h-5 items-center justify-center rounded bg-[var(--vp-elevated)] px-1.5 text-[9.5px] font-medium text-[var(--vp-text)] hover:opacity-85 cursor-pointer"
               >
                 Live
               </button>
@@ -6721,7 +6843,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 type="button"
                 onClick={handleJumpLive}
                 aria-label="Reset zoom and jump to live candle"
-                className="vp-pill-btn absolute bottom-8 right-[82px] z-[27] inline-flex items-center gap-1 rounded-full border border-[#F59E0B]/80 bg-[var(--vp-surface)]/95 px-2.5 py-1 text-[10px] font-extrabold text-[var(--vp-text)] shadow-lg backdrop-blur-md hover:bg-[#F59E0B] hover:text-[#060911] cursor-pointer whitespace-nowrap"
+                className="vp-pill-btn absolute bottom-8 right-[82px] z-[27] inline-flex items-center gap-1 rounded-full border border-slate-200 dark:border-[#334155] bg-white/95 dark:bg-[#1E293B]/95 px-3 py-1 text-[11px] font-medium text-slate-900 dark:text-white shadow-md hover:bg-slate-900 dark:hover:bg-blue-600 hover:text-white cursor-pointer whitespace-nowrap"
               >
                 <span>Reset / Live →</span>
               </button>
@@ -6733,7 +6855,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 <button
                   type="button"
                   onClick={() => setReloadNonce((n) => n + 1)}
-                  className="vp-pill-btn bg-[#F59E0B] px-3.5 py-1.5 font-extrabold text-[#060911] cursor-pointer"
+                  className="vp-pill-btn bg-slate-900 dark:bg-blue-600 px-4 py-2 font-medium text-white cursor-pointer"
                 >
                   Retry Chart
                 </button>
@@ -6747,7 +6869,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       key={r.tf}
                       className="rounded border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1.5 py-1 text-center"
                     >
-                      <div className="font-extrabold text-[var(--vp-text)]">{r.tf.toUpperCase()}</div>
+                      <div className="font-medium text-[var(--vp-text)]">{r.tf.toUpperCase()}</div>
                       <div style={{ color: r.trend === 'UP' ? '#089981' : r.trend === 'DOWN' ? '#F23645' : 'var(--vp-muted)' }}>
                         {r.trend} · {r.macdBias}
                       </div>
@@ -6765,7 +6887,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           {splitScreen && !isFullScreen && (
             <div className="relative h-40 md:h-auto md:w-[38%] shrink-0 border-t md:border-t-0 md:border-l border-[var(--vp-border)] bg-[var(--vp-canvas)] flex flex-col min-h-0">
               <div className="h-6 shrink-0 border-b border-[var(--vp-border)] bg-[var(--vp-surface)] px-2 flex items-center justify-between text-[9.5px] font-mono-tabular">
-                <span className="font-bold text-[var(--vp-text)]">
+                <span className="font-medium text-[var(--vp-text)]">
                   {symbolMeta.shortLabel} · {splitTf.toUpperCase()} HTF
                 </span>
                 <div className="flex items-center gap-1">
@@ -6774,7 +6896,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       key={tfOption}
                       type="button"
                       onClick={() => setSplitTf(tfOption)}
-                      className={`rounded px-1.5 py-0.2 font-bold cursor-pointer ${
+                      className={`rounded px-1.5 py-0.2 font-medium cursor-pointer ${
                         splitTf === tfOption
                           ? 'bg-[var(--vp-primary)] text-[var(--vp-primary-fg)]'
                           : 'text-[var(--vp-muted)]'
@@ -6800,7 +6922,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
       {/* Clean Single-Row [SELL | Lot 0.10 | BUY] Execution Bar + Trades Bar + Disclaimer */}
       {!isFullScreen && (
-        <div className="shrink-0 w-full max-w-full overflow-hidden space-y-1">
+        <div className="shrink-0 w-full max-w-full overflow-hidden space-y-0.5">
           {isDepleted && (
             <div
               role="alert"
@@ -6808,7 +6930,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             >
               <div className="flex items-center gap-1.5 min-w-0">
                 <AlertTriangle className="h-3.5 w-3.5 text-[#F23645] shrink-0" />
-                <span className="text-[10.5px] sm:text-xs font-extrabold text-[#F23645] truncate">
+                <span className="text-[10.5px] sm:text-xs font-medium text-[#F23645] truncate">
                   Margin Call / Account Liquidated — Click Reset to $1,000
                 </span>
               </div>
@@ -6816,7 +6938,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 <button
                   type="button"
                   onClick={onResetDemoAccount}
-                  className="shrink-0 rounded-lg bg-[#089981] hover:brightness-110 px-2.5 py-1 text-[10.5px] font-extrabold text-[#FFFFFF] cursor-pointer whitespace-nowrap active:scale-95 transition-transform"
+                  className="shrink-0 rounded-lg bg-[#089981] hover:brightness-110 px-2.5 py-1 text-[10.5px] font-medium text-[#FFFFFF] cursor-pointer whitespace-nowrap active:scale-95 transition-transform"
                 >
                   Reset to $1,000
                 </button>
@@ -6830,7 +6952,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               <div
                 role="group"
                 aria-label="Quick market order execution"
-                className="w-full max-w-full box-border overflow-hidden rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] px-1 min-[400px]:px-2 py-1 shadow-[var(--vp-card-shadow)] grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 min-[400px]:gap-1.5"
+                className="w-full max-w-full box-border overflow-hidden rounded-xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#0B1120] px-1.5 py-1 shadow-[var(--vp-card-shadow)] flex items-center justify-center gap-1.5 sm:gap-2"
               >
                 <button
                   ref={sellBtnRef}
@@ -6838,20 +6960,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   disabled={!marketStatus.isOpen || (livePriceRef.current ?? livePrice) === null || isDepleted}
                   onClick={() => handleQuickDemoOrder('SELL')}
                   title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Sell @ $${syncedPriceStr}`}
-                  className="w-full min-w-0 h-7 min-[400px]:h-8 rounded-lg bg-[#F43F5E] hover:brightness-110 disabled:opacity-50 text-[#FFFFFF] cursor-pointer disabled:cursor-not-allowed active:scale-95 transition-transform duration-100 flex items-center justify-center gap-0.5 min-[400px]:gap-1 px-1 min-[400px]:px-2 leading-none overflow-hidden"
+                  className="min-w-0 flex-1 sm:flex-initial max-w-[148px] rounded-lg bg-[#E11D48] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed active:scale-98 transition-all duration-100 flex items-center justify-center gap-1 py-1.5 px-3 text-xs font-medium leading-none overflow-hidden"
                 >
-                  <span className="text-[8.5px] min-[400px]:text-[10.5px] font-extrabold uppercase tracking-tight min-[400px]:tracking-wide shrink-0">SELL</span>
-                  <span ref={sellPriceSpanRef} className="font-mono-tabular text-[8.5px] min-[375px]:text-[9.5px] min-[400px]:text-[11px] font-extrabold opacity-95 truncate min-w-0">
+                  <span className="shrink-0">SELL</span>
+                  <span ref={sellPriceSpanRef} className="font-mono-tabular text-[11px] font-normal opacity-95 truncate min-w-0">
                     {syncedPriceStr}
                   </span>
                 </button>
 
-                <div className="flex items-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] overflow-hidden shrink-0">
+                <div className="flex items-center rounded-lg border border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#1E293B] overflow-hidden shrink-0">
                   <button
                     type="button"
                     aria-label="Decrease lot size"
                     onClick={() => handleStepCornerLot(-0.01)}
-                    className="h-7 min-[400px]:h-8 w-5 min-[400px]:w-6 flex items-center justify-center text-[11px] min-[400px]:text-xs font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-r border-[var(--vp-border)]"
+                    className="h-7 w-6 flex items-center justify-center text-xs font-medium text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer"
                   >
                     −
                   </button>
@@ -6859,21 +6981,21 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     type="button"
                     aria-label="Lot Size"
                     onClick={() => setLotPopupOpen(true)}
-                    className="flex items-center justify-center gap-0.5 px-1.5 min-[400px]:px-2 bg-[var(--vp-surface)] hover:bg-emerald-500/8 h-7 min-[400px]:h-8 cursor-pointer transition-colors min-w-[60px] max-w-[148px]"
+                    className="flex items-center justify-center gap-1 px-1.5 bg-white dark:bg-[#1E293B] h-7 cursor-pointer transition-colors min-w-[58px] max-w-[120px]"
                   >
-                    <span className="hidden min-[400px]:inline text-[9px] font-bold uppercase text-[var(--vp-muted)]">Lot</span>
-                    <span className="font-mono-tabular text-[9.5px] min-[400px]:text-[11px] font-extrabold text-[var(--vp-text)] truncate">
+                    <span className="hidden min-[400px]:inline text-[10px] font-normal text-slate-500 dark:text-slate-300">Lot</span>
+                    <span className="font-mono-tabular text-[11px] font-medium text-slate-900 dark:text-white truncate">
                       {demoDefaultLot >= 1000
                         ? demoDefaultLot.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
                         : demoDefaultLot.toFixed(2)}
                     </span>
-                    <ChevronDown className="h-2.5 w-2.5 text-[#10B981] shrink-0" />
+                    <ChevronDown className="h-3 w-3 text-slate-400 dark:text-slate-300 shrink-0" />
                   </button>
                   <button
                     type="button"
                     aria-label="Increase lot size"
                     onClick={() => handleStepCornerLot(0.01)}
-                    className="h-7 min-[400px]:h-8 w-5 min-[400px]:w-6 flex items-center justify-center text-[11px] min-[400px]:text-xs font-bold text-[var(--vp-text)] hover:bg-[#F59E0B]/20 cursor-pointer border-l border-[var(--vp-border)]"
+                    className="h-7 w-6 flex items-center justify-center text-xs font-medium text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer"
                   >
                     +
                   </button>
@@ -6885,10 +7007,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   disabled={!marketStatus.isOpen || (livePriceRef.current ?? livePrice) === null || isDepleted}
                   onClick={() => handleQuickDemoOrder('BUY')}
                   title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Buy @ $${syncedPriceStr}`}
-                  className="w-full min-w-0 h-7 min-[400px]:h-8 rounded-lg bg-[#10B981] hover:brightness-110 disabled:opacity-50 text-[#FFFFFF] cursor-pointer disabled:cursor-not-allowed active:scale-95 transition-transform duration-100 flex items-center justify-center gap-0.5 min-[400px]:gap-1 px-1 min-[400px]:px-2 leading-none overflow-hidden"
+                  className="min-w-0 flex-1 sm:flex-initial max-w-[148px] rounded-lg bg-[#059669] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed active:scale-98 transition-all duration-100 flex items-center justify-center gap-1 py-1.5 px-3 text-xs font-medium leading-none overflow-hidden"
                 >
-                  <span className="text-[8.5px] min-[400px]:text-[10.5px] font-extrabold uppercase tracking-tight min-[400px]:tracking-wide shrink-0">BUY</span>
-                  <span ref={buyPriceSpanRef} className="font-mono-tabular text-[8.5px] min-[375px]:text-[9.5px] min-[400px]:text-[11px] font-extrabold opacity-95 truncate min-w-0">
+                  <span className="shrink-0">BUY</span>
+                  <span ref={buyPriceSpanRef} className="font-mono-tabular text-[11px] font-normal opacity-95 truncate min-w-0">
                     {syncedPriceStr}
                   </span>
                 </button>
@@ -6897,21 +7019,21 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           })()}
 
           {!marketStatus.isOpen && (
-            <div className="w-full rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-2 py-1 text-center text-[10px] font-extrabold text-[#D97706] shadow-xs">
+            <div className="w-full rounded-xl border border-transparent dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] px-3 py-1.5 text-center text-[11px] font-medium text-slate-600 dark:text-slate-300">
               {marketStatus.reopenMessage}
             </div>
           )}
 
-        <div className="w-full max-w-full rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] overflow-hidden">
-          <div className="flex flex-nowrap items-center justify-between gap-1 sm:gap-2 px-1 sm:px-3 py-1 min-w-0 overflow-x-auto no-scrollbar">
-            <div className="flex flex-nowrap items-center gap-0.5 min-[400px]:gap-1 sm:gap-1.5 min-w-0 shrink-0">
+        <div className="w-full max-w-full rounded-xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#0F172A] shadow-[var(--vp-card-shadow)] overflow-hidden">
+          <div className="flex flex-nowrap items-center justify-between gap-1 px-1.5 sm:px-2.5 py-1 min-w-0 overflow-x-auto no-scrollbar">
+            <div className="flex flex-nowrap items-center gap-1 min-w-0 shrink-0">
               <button
                 type="button"
                 onClick={() => setTradesStripTab((prev) => (prev === 'open' ? null : 'open'))}
-                className={`rounded-lg border px-1 min-[400px]:px-1.5 sm:px-2 py-0.5 sm:py-1 text-[8.5px] min-[400px]:text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`rounded-md border px-1.5 sm:px-2 py-0.5 text-[10px] sm:text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   tradesStripTab === 'open'
-                    ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
-                    : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
+                    ? 'border-transparent bg-slate-900 dark:bg-blue-600 text-white'
+                    : 'border-transparent dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-200/80 dark:hover:bg-[#334155] dark:hover:text-white'
                 }`}
               >
                 Open ({demoPositions.length})
@@ -6919,10 +7041,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               <button
                 type="button"
                 onClick={() => setTradesStripTab((prev) => (prev === 'limits' ? null : 'limits'))}
-                className={`rounded-lg border px-1 min-[400px]:px-1.5 sm:px-2 py-0.5 sm:py-1 text-[8.5px] min-[400px]:text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`rounded-md border px-1.5 sm:px-2 py-0.5 text-[10px] sm:text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   tradesStripTab === 'limits'
-                    ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
-                    : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
+                    ? 'border-transparent bg-slate-900 dark:bg-blue-600 text-white'
+                    : 'border-transparent dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-200/80 dark:hover:bg-[#334155] dark:hover:text-white'
                 }`}
               >
                 Limits ({demoPendingOrders.length})
@@ -6930,37 +7052,38 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               <button
                 type="button"
                 onClick={() => setTradesStripTab((prev) => (prev === 'history' ? null : 'history'))}
-                className={`rounded-lg border px-1 min-[400px]:px-1.5 sm:px-2 py-0.5 sm:py-1 text-[8.5px] min-[400px]:text-[9.5px] sm:text-[10.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`rounded-md border px-1.5 sm:px-2 py-0.5 text-[10px] sm:text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   tradesStripTab === 'history'
-                    ? 'border-[#F59E0B] bg-[#F59E0B] text-[#060911]'
-                    : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#F59E0B]'
+                    ? 'border-transparent bg-slate-900 dark:bg-blue-600 text-white'
+                    : 'border-transparent dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-200/80 dark:hover:bg-[#334155] dark:hover:text-white'
                 }`}
               >
-                <span className="min-[390px]:hidden">Hist</span>
-                <span className="hidden min-[390px]:inline">History</span> ({demoHistory.length})
+                <span className="sm:hidden">Hist</span>
+                <span className="hidden sm:inline">History</span> ({demoHistory.length})
               </button>
             </div>
 
-            <div className="flex items-center gap-0.5 min-[400px]:gap-1 sm:gap-2 text-[8.5px] min-[400px]:text-[9.5px] sm:text-[10.5px] shrink-0 ml-auto">
+            <div className="flex flex-nowrap items-center gap-1 text-[10px] sm:text-[11px] shrink-0 ml-auto">
               <span
                 ref={tradesPnlSpanRef}
-                className="font-mono-tabular font-bold whitespace-nowrap rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1 min-[400px]:px-1.5 sm:px-2 py-0.5 sm:py-1"
+                className="font-mono-tabular font-medium whitespace-nowrap rounded-md border border-transparent dark:border-[#334155] bg-slate-50 dark:bg-[#1E293B] px-1.5 py-0.5 shrink-0"
                 style={{
                   color:
                     (activePositions.length > 0 ? activeFloatingPnl : totalFloatingPnl) > 0.005
-                      ? '#10B981'
+                      ? '#059669'
                       : (activePositions.length > 0 ? activeFloatingPnl : totalFloatingPnl) < -0.005
-                        ? '#F43F5E'
+                        ? '#E11D48'
                         : 'var(--vp-text)',
                 }}
               >
-                PnL {formatUsd(activePositions.length > 0 ? activeFloatingPnl : totalFloatingPnl, true)}
+                <span className="font-normal text-slate-500 dark:text-slate-300">PnL </span>
+                {formatUsd(activePositions.length > 0 ? activeFloatingPnl : totalFloatingPnl, true)}
               </span>
               {onOpenDemoDrawer && (
                 <button
                   type="button"
                   onClick={onOpenDemoDrawer}
-                  className="rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1.5 sm:px-2.5 py-0.5 sm:py-1 text-[8.5px] min-[400px]:text-[9.5px] sm:text-[10.5px] font-bold text-[var(--vp-text)] whitespace-nowrap cursor-pointer hover:border-[#F59E0B]"
+                  className="rounded-md border border-transparent dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200/80 dark:hover:bg-[#334155] px-1.5 sm:px-2 py-0.5 text-[10px] sm:text-[11px] font-medium text-slate-700 dark:text-[#CBD5E1] dark:hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Account
                 </button>
@@ -6969,27 +7092,27 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           </div>
 
           {tradesStripTab === 'open' && (
-            <div className="max-h-36 overflow-y-auto no-scrollbar border-t border-[var(--vp-border)] px-2 py-1.5 space-y-1">
+            <div className="max-h-36 overflow-y-auto no-scrollbar border-t border-slate-100 dark:border-[#334155] px-3 py-1.5 divide-y divide-slate-100 dark:divide-[#334155]">
               {demoPositions.length > 0 && (
-                <div className="flex items-center justify-end gap-1 pb-0.5">
+                <div className="flex items-center justify-end gap-1.5 pb-1.5">
                   <button
                     type="button"
                     onClick={onCloseProfitablePositions}
-                    className="rounded border border-[#089981]/40 bg-[#089981]/10 px-1.5 py-0.5 text-[9px] font-bold text-[#089981] cursor-pointer"
+                    className="rounded-md bg-emerald-50 dark:bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-[#059669] dark:text-emerald-400 cursor-pointer"
                   >
                     Close +
                   </button>
                   <button
                     type="button"
                     onClick={onCloseLosingPositions}
-                    className="rounded border border-[#F23645]/40 bg-[#F23645]/10 px-1.5 py-0.5 text-[9px] font-bold text-[#F23645] cursor-pointer"
+                    className="rounded-md bg-rose-50 dark:bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-[#E11D48] dark:text-rose-400 cursor-pointer"
                   >
                     Close -
                   </button>
                   <button
                     type="button"
                     onClick={onCloseAllPositions}
-                    className="rounded border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1.5 py-0.5 text-[9px] font-bold text-[var(--vp-text)] cursor-pointer"
+                    className="rounded-md bg-slate-100 dark:bg-[#1E293B] px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                   >
                     Close All
                   </button>
@@ -6997,8 +7120,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               )}
 
               {demoPositions.length === 0 ? (
-                <p className="text-[10.5px] text-[var(--vp-muted)] text-center py-1">
-                  No open positions. Use SELL / BUY in the chart corner or double-tap chart for a Limit Order.
+                <p className="text-xs font-normal text-slate-500 dark:text-slate-400 text-center py-2">
+                  No open positions. Tap BUY / SELL or double-tap the chart to place a Limit Order.
                 </p>
               ) : (
                 demoPositions.map((pos) => {
@@ -7008,18 +7131,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   return (
                     <div
                       key={pos.id}
-                      className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-mono-tabular rounded-lg bg-[var(--vp-elevated)] px-2 py-1"
+                      className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-mono-tabular py-1.5"
                     >
                       <div className="flex items-center gap-1.5 min-w-0 truncate">
                         <span
-                          className="font-extrabold"
-                          style={{ color: pos.side === 'BUY' ? '#089981' : '#F23645' }}
+                          className="font-medium"
+                          style={{ color: pos.side === 'BUY' ? '#059669' : '#E11D48' }}
                         >
                           {pos.side}
                         </span>
-                        <span className="font-bold text-[var(--vp-text)]">{posSpec.shortLabel}</span>
-                        <span className="text-[var(--vp-muted)]">{pos.lots.toFixed(2)}</span>
-                        <span className="text-[var(--vp-muted)] hidden sm:inline">
+                        <span className="font-medium text-slate-900 dark:text-white">{posSpec.shortLabel}</span>
+                        <span className="font-normal text-slate-500 dark:text-slate-400">{pos.lots.toFixed(2)}</span>
+                        <span className="font-normal text-slate-500 dark:text-slate-400 hidden sm:inline">
                           @{pos.entryPrice.toFixed(posSpec.precision)}
                         </span>
                       </div>
@@ -7032,8 +7155,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                               openPosPnlRefs.current.delete(pos.id);
                             }
                           }}
-                          className="font-bold mr-1"
-                          style={{ color: pnl >= 0 ? '#089981' : '#F23645' }}
+                          className="font-medium mr-1"
+                          style={{ color: pnl >= 0 ? '#059669' : '#E11D48' }}
                         >
                           {formatUsd(pnl, true)}
                         </span>
@@ -7042,14 +7165,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                             <button
                               type="button"
                               onClick={() => onPartialCloseDemoPosition?.(pos.id, 0.25)}
-                              className="rounded border border-[var(--vp-border)] bg-[var(--vp-surface)] px-1 py-0.5 text-[8.5px] font-bold text-[var(--vp-text)] cursor-pointer"
+                              className="rounded-md bg-slate-100 dark:bg-[#1E293B] px-1.5 py-0.5 text-[9.5px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                             >
                               25%
                             </button>
                             <button
                               type="button"
                               onClick={() => onPartialCloseDemoPosition?.(pos.id, 0.5)}
-                              className="rounded border border-[var(--vp-border)] bg-[var(--vp-surface)] px-1 py-0.5 text-[8.5px] font-bold text-[var(--vp-text)] cursor-pointer"
+                              className="rounded-md bg-slate-100 dark:bg-[#1E293B] px-1.5 py-0.5 text-[9.5px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                             >
                               50%
                             </button>
@@ -7059,17 +7182,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           type="button"
                           onClick={() => onUpdateDemoPositionTpSl?.(pos.id, pos.tp, pos.entryPrice)}
                           title="Move SL to Breakeven"
-                          className="rounded border border-[#089981]/40 bg-[#089981]/10 px-1 py-0.5 text-[8.5px] font-bold text-[#089981] cursor-pointer"
+                          className="rounded-md bg-emerald-50 dark:bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-medium text-[#059669] dark:text-emerald-400 cursor-pointer"
                         >
                           BE
                         </button>
                         <button
                           type="button"
                           onClick={() => onToggleDemoTrailingStop?.(pos.id)}
-                          className={`rounded border px-1 py-0.5 text-[8.5px] font-bold cursor-pointer ${
+                          className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-medium cursor-pointer ${
                             pos.trailingDistance
-                              ? 'border-[#F59E0B] bg-[#F59E0B] text-[#0B0E14]'
-                              : 'border-[var(--vp-border)] bg-[var(--vp-surface)] text-[var(--vp-muted)]'
+                              ? 'bg-[#2563EB] text-white'
+                              : 'bg-slate-100 dark:bg-[#1E293B] text-slate-600 dark:text-slate-300'
                           }`}
                         >
                           TS
@@ -7078,7 +7201,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           type="button"
                           onClick={() => onReverseDemoPosition?.(pos.id)}
                           title="Reverse Position"
-                          className="rounded border border-[var(--vp-border)] bg-[var(--vp-surface)] px-1 py-0.5 text-[8.5px] font-bold text-[#0284C7] cursor-pointer"
+                          className="rounded-md bg-slate-100 dark:bg-[#1E293B] px-1.5 py-0.5 text-[9.5px] font-medium text-[#2563EB] dark:text-blue-400 cursor-pointer"
                         >
                           Rev
                         </button>
@@ -7086,14 +7209,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           type="button"
                           onClick={() => onHedgeDemoPosition?.(pos.id)}
                           title="Hedge / Lock Position"
-                          className="rounded border border-[var(--vp-border)] bg-[var(--vp-surface)] px-1 py-0.5 text-[8.5px] font-bold text-[#F59E0B] cursor-pointer"
+                          className="rounded-md bg-slate-100 dark:bg-[#1E293B] px-1.5 py-0.5 text-[9.5px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                         >
                           Hedge
                         </button>
                         <button
                           type="button"
                           onClick={() => onCloseDemoPosition?.(pos.id)}
-                          className="rounded border border-[#F23645]/40 bg-[#F23645]/10 px-1.5 py-0.5 text-[8.5px] font-sans font-bold text-[#F23645] cursor-pointer"
+                          className="rounded-md bg-rose-50 dark:bg-rose-500/15 px-2 py-0.5 text-[9.5px] font-medium text-[#E11D48] dark:text-rose-400 cursor-pointer"
                         >
                           Close
                         </button>
@@ -7108,7 +7231,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           {tradesStripTab === 'limits' && (
             <div className="max-h-32 overflow-y-auto no-scrollbar border-t border-[var(--vp-border)] px-2 py-1.5 space-y-1">
               {demoPendingOrders.length === 0 ? (
-                <p className="text-[10.5px] text-[var(--vp-muted)] text-center py-1">
+                <p className="text-[10.5px] font-normal text-[var(--vp-muted)] text-center py-1">
                   No pending limit orders. Double-tap chart or place from AI Analysis.
                 </p>
               ) : (
@@ -7120,18 +7243,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       className="flex items-center justify-between gap-2 text-[10px] font-mono-tabular rounded-lg bg-[var(--vp-elevated)] px-2 py-1"
                     >
                       <div className="flex items-center gap-1.5 truncate">
-                        <span style={{ color: ord.side === 'BUY' ? '#089981' : '#F23645' }} className="font-extrabold">
+                        <span style={{ color: ord.side === 'BUY' ? '#089981' : '#F23645' }} className="font-medium">
                           {ord.side} LIMIT
                         </span>
-                        <span className="font-bold text-[var(--vp-text)]">{ordSpec.shortLabel}</span>
-                        <span className="text-[var(--vp-muted)]">
+                        <span className="font-medium text-[var(--vp-text)]">{ordSpec.shortLabel}</span>
+                        <span className="font-normal text-[var(--vp-muted)]">
                           {ord.lots.toFixed(2)} @ {ord.limitPrice.toFixed(ordSpec.precision)}
                         </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => onCancelLimitOrder?.(ord.id)}
-                        className="rounded border border-[var(--vp-border)] bg-[var(--vp-surface)] px-1.5 py-0.5 text-[9px] font-bold text-[#F23645] cursor-pointer"
+                        className="rounded border border-[var(--vp-border)] bg-[var(--vp-surface)] px-1.5 py-0.5 text-[9px] font-medium text-[#F23645] cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -7145,7 +7268,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           {tradesStripTab === 'history' && (
             <div className="max-h-32 overflow-y-auto no-scrollbar border-t border-[var(--vp-border)] px-2 py-1.5 space-y-1">
               {demoHistory.length === 0 ? (
-                <p className="text-[10.5px] text-[var(--vp-muted)] text-center py-1">
+                <p className="text-[10.5px] font-normal text-[var(--vp-muted)] text-center py-1">
                   No closed trades yet. Past PnL and AI reviews appear here.
                 </p>
               ) : (
@@ -7159,24 +7282,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     >
                       <div className="flex items-center gap-1.5 min-w-0 truncate">
                         <span
-                          className="font-extrabold"
+                          className="font-medium"
                           style={{ color: tr.side === 'BUY' ? '#089981' : '#F23645' }}
                         >
                           {tr.side}
                         </span>
-                        <span className="font-bold text-[var(--vp-text)]">{trSpec.shortLabel}</span>
-                        <span className="text-[var(--vp-muted)]">{tr.lots.toFixed(2)}</span>
-                        <span className="text-[var(--vp-muted)] truncate">
+                        <span className="font-medium text-[var(--vp-text)]">{trSpec.shortLabel}</span>
+                        <span className="font-normal text-[var(--vp-muted)]">{tr.lots.toFixed(2)}</span>
+                        <span className="font-normal text-[var(--vp-muted)] truncate">
                           {tr.entryPrice.toFixed(trSpec.precision)}→{tr.closePrice.toFixed(trSpec.precision)}
                         </span>
                         {tr.emotionTag && (
-                          <span className="rounded bg-[var(--vp-surface)] px-1 py-0.2 text-[8.5px] text-[var(--vp-muted)]">
+                          <span className="rounded bg-[var(--vp-surface)] px-1 py-0.2 text-[8.5px] font-normal text-[var(--vp-muted)]">
                             {tr.emotionTag}
                           </span>
                         )}
                       </div>
                       <span
-                        className="font-bold shrink-0"
+                        className="font-medium shrink-0"
                         style={{ color: tr.pnl >= 0 ? '#089981' : '#F23645' }}
                       >
                         {formatUsd(tr.pnl, true)}
@@ -7188,12 +7311,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             </div>
           )}
         </div>
-        <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center text-[8px] min-[400px]:text-[9.5px] leading-tight text-[var(--vp-muted)] px-1 pb-0.5">
+        <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center text-[9px] min-[400px]:text-[9.5px] font-normal leading-none text-[var(--vp-muted)] px-1">
           <span>Simulated Demo Only — Educational Purpose, Not Financial Advice.</span>
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent('tredaura-open-privacy'))}
-            className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+            className="font-medium text-[#0284C7] hover:underline cursor-pointer"
           >
             Privacy Policy
           </button>
@@ -7201,7 +7324,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent('tredaura-open-terms'))}
-            className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+            className="font-medium text-[#0284C7] hover:underline cursor-pointer"
           >
             Terms &amp; Conditions
           </button>
@@ -7226,7 +7349,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Share2 className="h-4 w-4 text-[#089981]" />
-                <h3 className="text-sm font-bold">Share AI Trade Setup</h3>
+                <h3 className="text-sm font-medium">Share AI Trade Setup</h3>
               </div>
               <button
                 type="button"
@@ -7247,7 +7370,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 href={`https://wa.me/?text=${encodeURIComponent(shareSignalText)}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#089981] hover:brightness-110 px-3 py-2 text-xs font-bold text-[#FFFFFF] no-underline transition-all"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#089981] hover:brightness-110 px-3 py-1.5 text-xs font-medium text-[#FFFFFF] no-underline transition-all"
               >
                 <ArrowUpRight className="h-3.5 w-3.5" />
                 <span>WhatsApp</span>
@@ -7258,7 +7381,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 )}&text=${encodeURIComponent(shareSignalText)}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0284C7] hover:brightness-110 px-3 py-2 text-xs font-bold text-[#FFFFFF] no-underline transition-all"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0284C7] hover:brightness-110 px-3 py-1.5 text-xs font-medium text-[#FFFFFF] no-underline transition-all"
               >
                 <ArrowUpRight className="h-3.5 w-3.5" />
                 <span>Telegram</span>
@@ -7269,7 +7392,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               <button
                 type="button"
                 onClick={handleCopyShareSetup}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:opacity-90 px-3 py-2 text-xs font-bold text-[var(--vp-text)] cursor-pointer"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:opacity-90 px-3 py-1.5 text-xs font-medium text-[var(--vp-text)] cursor-pointer"
               >
                 {shareCopied ? (
                   <>
@@ -7287,7 +7410,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 <button
                   type="button"
                   onClick={handleNativeShareSetup}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--vp-primary)] hover:brightness-110 px-3 py-2 text-xs font-bold text-[var(--vp-primary-fg)] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--vp-primary)] hover:brightness-110 px-3 py-1.5 text-xs font-medium text-[var(--vp-primary-fg)] cursor-pointer"
                 >
                   <Share2 className="h-3.5 w-3.5" />
                   <span>More</span>
@@ -7431,16 +7554,16 @@ const HeaderCountdownChip: React.FC<HeaderCountdownChipProps> = memo(
       const next = formatCandleCountdown(propsRef.current.timeframe, lbt, Date.now(), sym);
       if (textEl.textContent !== next) textEl.textContent = next;
       const borderClr = !isOpen
-        ? 'rgba(245, 158, 11, 0.45)'
+        ? 'var(--vp-border)'
         : bull
-          ? 'rgba(8, 153, 129, 0.45)'
-          : 'rgba(242, 54, 69, 0.45)';
+          ? 'rgba(8, 153, 129, 0.35)'
+          : 'rgba(242, 54, 69, 0.35)';
       const bgClr = !isOpen
-        ? 'rgba(245, 158, 11, 0.12)'
+        ? 'var(--vp-elevated)'
         : bull
-          ? 'rgba(8, 153, 129, 0.12)'
-          : 'rgba(242, 54, 69, 0.12)';
-      const fgClr = !isOpen ? '#D97706' : bull ? 'var(--vp-bull)' : 'var(--vp-bear)';
+          ? 'rgba(8, 153, 129, 0.10)'
+          : 'rgba(242, 54, 69, 0.10)';
+      const fgClr = !isOpen ? 'var(--vp-muted)' : bull ? 'var(--vp-bull)' : 'var(--vp-bear)';
       if (chip.style.borderColor !== borderClr) chip.style.borderColor = borderClr;
       if (chip.style.backgroundColor !== bgClr) chip.style.backgroundColor = bgClr;
       if (chip.style.color !== fgClr) chip.style.color = fgClr;
@@ -7466,19 +7589,19 @@ const HeaderCountdownChip: React.FC<HeaderCountdownChipProps> = memo(
         ref={chipRef}
         aria-label="Candle closing countdown"
         title={initialOpen ? `Time remaining until current ${currentTfLabel} candle closes` : 'Market Closed — Countdown frozen'}
-        className="hidden min-[385px]:inline-flex items-center gap-1 rounded-md border px-1 sm:px-1.5 py-0.5 font-mono-tabular text-[9.5px] sm:text-[11px] font-bold tracking-tight whitespace-nowrap shrink-0"
+        className="inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 min-h-[26px] font-mono-tabular text-[10.5px] font-medium tracking-tight whitespace-nowrap shrink-0"
         style={{
           borderColor: !initialOpen
-            ? 'rgba(245, 158, 11, 0.45)'
+            ? 'var(--vp-border)'
             : isBullTick
-              ? 'rgba(8, 153, 129, 0.45)'
-              : 'rgba(242, 54, 69, 0.45)',
+              ? 'rgba(8, 153, 129, 0.35)'
+              : 'rgba(242, 54, 69, 0.35)',
           backgroundColor: !initialOpen
-            ? 'rgba(245, 158, 11, 0.12)'
+            ? 'var(--vp-elevated)'
             : isBullTick
-              ? 'rgba(8, 153, 129, 0.12)'
-              : 'rgba(242, 54, 69, 0.12)',
-          color: !initialOpen ? '#D97706' : isBullTick ? 'var(--vp-bull)' : 'var(--vp-bear)',
+              ? 'rgba(8, 153, 129, 0.10)'
+              : 'rgba(242, 54, 69, 0.10)',
+          color: !initialOpen ? 'var(--vp-muted)' : isBullTick ? 'var(--vp-bull)' : 'var(--vp-bear)',
         }}
       >
         <span ref={textSpanRef}>{formatCandleCountdown(timeframe, latestBarTime, Date.now(), symbol)}</span>
@@ -7644,8 +7767,8 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
           style={{ boxShadow: '0 0 0 2px var(--vp-canvas), 0 2px 6px rgba(0,0,0,0.22)' }}
           className="pointer-events-none absolute top-0 left-0 z-[30] hidden h-[30px] flex-col items-center justify-center rounded-[4px] border border-white/25 px-1 py-0.5 font-mono-tabular leading-none text-[#FFFFFF] will-change-transform"
         >
-          <span ref={priceSpanRef} className="text-[10px] font-extrabold tracking-tight leading-none" />
-          <span ref={timerSpanRef} className="mt-[2px] text-[8.5px] font-bold opacity-95 leading-none" />
+          <span ref={priceSpanRef} className="text-[10px] font-medium tracking-tight leading-none" />
+          <span ref={timerSpanRef} className="mt-[2px] text-[8.5px] font-medium opacity-95 leading-none" />
         </div>
       </>
     );
@@ -7664,9 +7787,10 @@ interface TradeLinesOverlayProps {
   precision: number;
   minMove: number;
   dragPreview: { positionId: string; kind: 'tp' | 'sl'; price: number } | null;
+  axisBadgeYsRef?: React.MutableRefObject<number[]>;
+  onAxisLayoutSync?: () => void;
   onDragPreviewChange: (val: { positionId: string; kind: 'tp' | 'sl'; price: number } | null) => void;
   onUpdateTpSl?: (positionId: string, tp: number | undefined, sl: number | undefined) => void;
-  onToggleTrailingStop?: (positionId: string) => void;
   onClosePosition?: (positionId: string) => void;
 }
 
@@ -7687,6 +7811,8 @@ interface PlotHandleItem {
   kind: 'entry' | 'tp' | 'sl';
   rawY: number;
   y: number;
+  lineY: number;
+  offsetX: number;
   price: number;
   pnl: number;
   side: 'BUY' | 'SELL';
@@ -7706,9 +7832,10 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
     precision,
     minMove,
     dragPreview,
+    axisBadgeYsRef,
+    onAxisLayoutSync,
     onDragPreviewChange,
     onUpdateTpSl,
-    onToggleTrailingStop,
     onClosePosition,
   }) => {
     const rootRef = useRef<HTMLDivElement | null>(null);
@@ -7737,6 +7864,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
       simMode,
       precision,
       dragPreview,
+      onAxisLayoutSync,
     });
     propsRef.current = {
       chart,
@@ -7746,6 +7874,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
       simMode,
       precision,
       dragPreview,
+      onAxisLayoutSync,
     };
 
     const syncPnlDomOnly = useCallback(() => {
@@ -7756,19 +7885,20 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
         const pnl = calcPositionPnl(pos, lp, sm);
         const axisEl = entryAxisBadgeRefs.current.get(pos.id);
         if (axisEl) {
-          const axisBg = pnl >= 0 ? '#089981' : '#F23645';
+          const axisBg = pos.side === 'BUY' ? '#10B981' : '#EF4444';
           if (axisEl.style.backgroundColor !== axisBg) axisEl.style.backgroundColor = axisBg;
         }
-        const accentClr = pnl >= 0 ? '#10B981' : '#F43F5E';
+        const sideClr = pos.side === 'BUY' ? '#10B981' : '#EF4444';
+        const pnlClr = pnl >= 0 ? '#10B981' : '#EF4444';
         const boxEl = entryPillBoxRefs.current.get(pos.id);
-        if (boxEl && boxEl.style.borderColor !== accentClr) {
-          boxEl.style.borderColor = accentClr;
+        if (boxEl && boxEl.style.borderColor !== sideClr) {
+          boxEl.style.borderColor = sideClr;
         }
         const pnlEl = entryPillPnlRefs.current.get(pos.id);
         if (pnlEl) {
           const pnlTxt = formatUsd(pnl, true);
           if (pnlEl.textContent !== pnlTxt) pnlEl.textContent = pnlTxt;
-          if (pnlEl.style.color !== accentClr) pnlEl.style.color = accentClr;
+          if (pnlEl.style.color !== pnlClr) pnlEl.style.color = pnlClr;
         }
       }
     }, [livePriceRef]);
@@ -7782,10 +7912,15 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
         simMode: sm,
         precision: prec,
         dragPreview: preview,
+        onAxisLayoutSync: syncAxisLayout,
       } = propsRef.current;
       const lp = livePriceRef?.current ?? propLp;
 
       if (!c || !s || posList.length === 0) {
+        if (axisBadgeYsRef && axisBadgeYsRef.current.length > 0) {
+          axisBadgeYsRef.current = [];
+          syncAxisLayout?.();
+        }
         setLayoutState((prev) =>
           prev.axisBadges.length === 0 && prev.plotHandles.length === 0
             ? prev
@@ -7806,7 +7941,6 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
       for (const pos of posList.slice(0, 6)) {
         const entryYRaw = s.priceToCoordinate(pos.entryPrice);
         const pnl = calcPositionPnl(pos, mark, sm);
-        const isProfit = pnl >= 0;
         if (entryYRaw !== null && Number.isFinite(Number(entryYRaw))) {
           const rawY = Number(entryYRaw);
           if (rawY >= -16 && rawY <= pane.height + 16) {
@@ -7817,16 +7951,18 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
               price: pos.entryPrice,
               rawY,
               y: rawY,
-              bg: isProfit ? '#089981' : '#F23645',
+              bg: pos.side === 'BUY' ? '#10B981' : '#EF4444',
               label: pos.entryPrice.toFixed(prec),
             });
-            const clampedEntryY = Math.max(13, Math.min(pane.height - 15, rawY));
+            const clampedEntryY = Math.max(8, Math.min(pane.height - 9, rawY));
             entryPlotHandles.push({
               key: `pill-entry-${pos.id}`,
               positionId: pos.id,
               kind: 'entry',
               rawY: clampedEntryY,
               y: clampedEntryY,
+              lineY: rawY,
+              offsetX: 4,
               price: pos.entryPrice,
               pnl,
               side: pos.side,
@@ -7841,28 +7977,32 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
           const tpYRaw = s.priceToCoordinate(activeTp);
           if (tpYRaw !== null && Number.isFinite(Number(tpYRaw))) {
             const rawY = Number(tpYRaw);
-            const clampedY = Math.max(13, Math.min(pane.height - 15, rawY));
-            rawAxisBadges.push({
-              key: `tp-${pos.id}`,
-              positionId: pos.id,
-              kind: 'tp',
-              price: activeTp,
-              rawY,
-              y: clampedY,
-              bg: '#089981',
-              label: activeTp.toFixed(prec),
-            });
-            targetPlotHandles.push({
-              key: `pill-tp-${pos.id}`,
-              positionId: pos.id,
-              kind: 'tp',
-              rawY: clampedY,
-              y: clampedY,
-              price: activeTp,
-              pnl: calcPositionPnl(pos, activeTp, sm),
-              side: pos.side,
-              lots: pos.lots,
-            });
+            const clampedY = Math.max(8, Math.min(pane.height - 9, rawY));
+            if (rawY >= -16 && rawY <= pane.height + 16) {
+              rawAxisBadges.push({
+                key: `tp-${pos.id}`,
+                positionId: pos.id,
+                kind: 'tp',
+                price: activeTp,
+                rawY,
+                y: clampedY,
+                bg: '#10B981',
+                label: activeTp.toFixed(prec),
+              });
+              targetPlotHandles.push({
+                key: `pill-tp-${pos.id}`,
+                positionId: pos.id,
+                kind: 'tp',
+                rawY: clampedY,
+                y: clampedY,
+                lineY: rawY,
+                offsetX: 0,
+                price: activeTp,
+                pnl: calcPositionPnl(pos, activeTp, sm),
+                side: pos.side,
+                lots: pos.lots,
+              });
+            }
           }
         }
 
@@ -7872,36 +8012,92 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
           const slYRaw = s.priceToCoordinate(activeSl);
           if (slYRaw !== null && Number.isFinite(Number(slYRaw))) {
             const rawY = Number(slYRaw);
-            const clampedY = Math.max(13, Math.min(pane.height - 15, rawY));
-            rawAxisBadges.push({
-              key: `sl-${pos.id}`,
-              positionId: pos.id,
-              kind: 'sl',
-              price: activeSl,
-              rawY,
-              y: clampedY,
-              bg: '#F23645',
-              label: activeSl.toFixed(prec),
-            });
-            targetPlotHandles.push({
-              key: `pill-sl-${pos.id}`,
-              positionId: pos.id,
-              kind: 'sl',
-              rawY: clampedY,
-              y: clampedY,
-              price: activeSl,
-              pnl: calcPositionPnl(pos, activeSl, sm),
-              side: pos.side,
-              lots: pos.lots,
-            });
+            const clampedY = Math.max(8, Math.min(pane.height - 9, rawY));
+            if (rawY >= -16 && rawY <= pane.height + 16) {
+              rawAxisBadges.push({
+                key: `sl-${pos.id}`,
+                positionId: pos.id,
+                kind: 'sl',
+                price: activeSl,
+                rawY,
+                y: clampedY,
+                bg: '#EF4444',
+                label: activeSl.toFixed(prec),
+              });
+              targetPlotHandles.push({
+                key: `pill-sl-${pos.id}`,
+                positionId: pos.id,
+                kind: 'sl',
+                rawY: clampedY,
+                y: clampedY,
+                lineY: rawY,
+                offsetX: 0,
+                price: activeSl,
+                pnl: calcPositionPnl(pos, activeSl, sm),
+                side: pos.side,
+                lots: pos.lots,
+              });
+            }
           }
         }
       }
 
-      // Separate close Entry bars vertically (~18px) so far-right compact pills never stack
+      // Offset nearby entry tags horizontally along the entry line instead of stacking vertically over candles
       entryPlotHandles.sort((a, b) => a.rawY - b.rawY);
-      for (let i = 1; i < entryPlotHandles.length; i++) {
-        entryPlotHandles[i].y = Math.max(entryPlotHandles[i].y, entryPlotHandles[i - 1].y + 18);
+      const placedEntryTags: Array<{ y: number; left: number; right: number }> = [];
+      for (const h of entryPlotHandles) {
+        const pnlTextLen = formatUsd(h.pnl, true).length;
+        const lotTextLen = h.lots.toFixed(2).length;
+        const estWidth = Math.max(92, 28 + (h.side.length + lotTextLen + pnlTextLen) * 5.2);
+        let left = 4;
+        const maxRight = Math.max(estWidth + 8, pane.width - 12);
+        let guard = 0;
+        while (guard < 12) {
+          guard += 1;
+          const conflict = placedEntryTags.find(
+            (p) => Math.abs(p.y - h.y) < 16 && left < p.right + 4 && left + estWidth > p.left - 4
+          );
+          if (!conflict) break;
+          const nextLeft = conflict.right + 4;
+          if (nextLeft + estWidth <= maxRight) {
+            left = nextLeft;
+          } else {
+            left = Math.max(4, maxRight - estWidth);
+            break;
+          }
+        }
+        h.offsetX = left;
+        placedEntryTags.push({ y: h.y, left, right: left + estWidth });
+      }
+
+      // Offset nearby TP/SL tags horizontally from the right edge so labels never overlap
+      targetPlotHandles.sort((a, b) => a.rawY - b.rawY);
+      const placedTargetTags: Array<{ y: number; rightOffset: number; width: number }> = [];
+      for (const h of targetPlotHandles) {
+        const pnlTextLen = formatUsd(h.pnl, true).length;
+        const estWidth = Math.max(68, 28 + (2 + pnlTextLen) * 5.2);
+        let rightOffset = 0;
+        const maxRightOffset = Math.max(0, pane.width - estWidth - 20);
+        let guard = 0;
+        while (guard < 12) {
+          guard += 1;
+          const conflict = placedTargetTags.find(
+            (p) =>
+              Math.abs(p.y - h.y) < 16 &&
+              rightOffset < p.rightOffset + p.width + 4 &&
+              rightOffset + estWidth > p.rightOffset - 4
+          );
+          if (!conflict) break;
+          const nextRightOffset = conflict.rightOffset + conflict.width + 4;
+          if (nextRightOffset <= maxRightOffset) {
+            rightOffset = nextRightOffset;
+          } else {
+            rightOffset = maxRightOffset;
+            break;
+          }
+        }
+        h.offsetX = rightOffset;
+        placedTargetTags.push({ y: h.y, rightOffset, width: estWidth });
       }
 
       // Deduplicate/prevent overlap on right price axis (keeping only 1 live price badge + clean trade badges)
@@ -7957,6 +8153,18 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
         y: Math.max(minTop, Math.min(maxTop, placedYs[idx] ?? b.y)),
       }));
 
+      if (axisBadgeYsRef) {
+        const nextBadgeYs = resolvedAxisBadges.map((b) => b.y);
+        const prevYs = axisBadgeYsRef.current;
+        const changed =
+          prevYs.length !== nextBadgeYs.length ||
+          nextBadgeYs.some((y, idx) => Math.abs(y - (prevYs[idx] ?? -9999)) >= 2);
+        axisBadgeYsRef.current = nextBadgeYs;
+        if (changed) {
+          syncAxisLayout?.();
+        }
+      }
+
       setLayoutState({
         paneWidth: Math.floor(pane.width),
         paneHeight: Math.floor(pane.height),
@@ -7964,7 +8172,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
         axisBadges: resolvedAxisBadges,
         plotHandles: [...entryPlotHandles, ...targetPlotHandles],
       });
-    }, [livePriceRef]);
+    }, [livePriceRef, axisBadgeYsRef]);
 
     useEffect(() => {
       syncRef.current = recomputeLayout;
@@ -8152,7 +8360,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
 
     if (positions.length === 0) return null;
 
-    const { paneWidth, scaleWidth, axisBadges, plotHandles } = layoutState;
+    const { paneWidth, paneHeight, scaleWidth, axisBadges, plotHandles } = layoutState;
     const badgeWidth = Math.max(40, Math.min(scaleWidth - 3, scaleWidth - 4));
 
     return (
@@ -8160,6 +8368,43 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
         ref={rootRef}
         className="pointer-events-none absolute inset-0 z-[29] overflow-hidden"
       >
+        {/* High-Visibility 1.5px Horizontal Dashed Entry, TP & SL Lines */}
+        {paneWidth > 0 && paneHeight > 0 && (
+          <svg
+            aria-hidden="true"
+            width={paneWidth}
+            height={paneHeight}
+            className="pointer-events-none absolute top-0 left-0 overflow-hidden"
+          >
+            {plotHandles
+              .filter((h) => h.lineY >= -2 && h.lineY <= paneHeight + 2)
+              .map((h) => {
+                const yPos = Math.round(h.lineY) + 0.5;
+                const lineColor =
+                  h.kind === 'tp'
+                    ? '#10B981'
+                    : h.kind === 'sl'
+                      ? '#EF4444'
+                      : h.side === 'BUY'
+                        ? '#10B981'
+                        : '#EF4444';
+                return (
+                  <line
+                    key={`trade-line-${h.key}`}
+                    x1={0}
+                    y1={yPos}
+                    x2={paneWidth}
+                    y2={yPos}
+                    stroke={lineColor}
+                    strokeWidth={1.5}
+                    strokeDasharray="6 4"
+                    strokeOpacity={0.95}
+                  />
+                );
+              })}
+          </svg>
+        )}
+
         {/* Ultra-Slim Right-Edge Price Axis Badges */}
         {paneWidth > 0 &&
           axisBadges.map((b) => (
@@ -8186,79 +8431,25 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
             </div>
           ))}
 
-        {/* Far-Right Edge Mini Entry Badges & Directly Draggable + Manually Editable TP/SL */}
+        {/* Compact Inline Tags Anchored Directly on Entry, TP & SL Lines */}
         {paneWidth > 0 &&
           plotHandles.map((h) => {
             const pos = positions.find((p) => p.id === h.positionId);
             if (!pos) return null;
 
             if (h.kind === 'entry') {
-              const isProfit = h.pnl > 0;
-              const accentColor = h.pnl >= 0 ? '#10B981' : '#F43F5E';
-              const hasTp = pos.tp !== undefined || (dragPreview?.positionId === pos.id && dragPreview.kind === 'tp');
-              const hasSl = pos.sl !== undefined || (dragPreview?.positionId === pos.id && dragPreview.kind === 'sl');
-              const isAtBreakeven =
-                pos.sl !== undefined &&
-                Math.abs(pos.sl - pos.entryPrice) <= minMove * 1.5;
-              const showBreakevenBtn = pos.sl !== undefined && isProfit;
-              const hasSlSet = pos.sl !== undefined;
-              const trailingActive = pos.trailingDistance !== undefined;
+              const sideColor = h.side === 'BUY' ? '#10B981' : '#EF4444';
+              const pnlColor = h.pnl >= 0 ? '#10B981' : '#EF4444';
 
               return (
                 <div
                   key={h.key}
                   style={{
-                    transform: `translate3d(8px, ${Math.round(h.y - 7.5)}px, 0)`,
+                    transform: `translate3d(${h.offsetX}px, ${Math.round(h.y - 7.5)}px, 0)`,
                     left: 0,
                   }}
-                  className="pointer-events-auto absolute top-0 flex items-center gap-0.5 select-none"
+                  className="pointer-events-auto absolute top-0 flex items-center select-none"
                 >
-                  {showBreakevenBtn && (
-                    <button
-                      type="button"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onTouchStart={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (!isAtBreakeven) {
-                          onUpdateTpSl?.(pos.id, pos.tp, Number(pos.entryPrice.toFixed(precision)));
-                        }
-                      }}
-                      title={
-                        isAtBreakeven
-                          ? 'Stop Loss locked at Breakeven'
-                          : 'Move Stop Loss to Breakeven'
-                      }
-                      className={`inline-flex h-[14px] items-center justify-center rounded-[2px] border px-1 font-mono-tabular text-[7.5px] font-extrabold leading-none cursor-pointer transition-colors ${
-                        isAtBreakeven
-                          ? 'border-[#089981] bg-[#089981] text-[#FFFFFF]'
-                          : 'border-[#089981]/60 bg-[#089981]/15 text-[#089981] hover:bg-[#089981] hover:text-[#FFFFFF]'
-                      }`}
-                    >
-                      {isAtBreakeven ? 'BE✓' : 'BE'}
-                    </button>
-                  )}
-
-                  {hasSlSet && (
-                    <button
-                      type="button"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onTouchStart={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleTrailingStop?.(pos.id);
-                      }}
-                      title={trailingActive ? 'Trailing Stop Active' : 'Enable Trailing Stop'}
-                      className={`inline-flex h-[14px] items-center justify-center rounded-[2px] border px-1 font-mono-tabular text-[7.5px] font-extrabold leading-none cursor-pointer transition-colors ${
-                        trailingActive
-                          ? 'border-[#B45309] bg-[#F59E0B] text-[#FFFFFF]'
-                          : 'border-[var(--vp-border)] bg-[var(--vp-surface)] text-[var(--vp-muted)]'
-                      }`}
-                    >
-                      {trailingActive ? 'TS✓' : 'TS'}
-                    </button>
-                  )}
-
                   <div
                     ref={(el) => {
                       if (el) {
@@ -8267,58 +8458,16 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
                         entryPillBoxRefs.current.delete(pos.id);
                       }
                     }}
-                    style={{ borderColor: accentColor }}
-                    className="inline-flex h-[15px] items-center rounded-[3px] border bg-[var(--vp-surface)]/95 shadow-xs overflow-hidden font-mono-tabular text-[8px] font-bold"
+                    style={{ borderColor: sideColor }}
+                    className="inline-flex h-[15px] items-center rounded-[3px] border bg-[var(--vp-surface)]/95 shadow-xs overflow-hidden font-mono-tabular text-[8px] font-bold leading-none"
                   >
-                    <button
-                      type="button"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        e.preventDefault();
-                        beginDragTpSl(e.clientY, pos, 'tp', e.pointerId, e.currentTarget);
-                      }}
-                      onTouchStart={(e) => {
-                        e.stopPropagation();
-                        if (e.touches.length > 0) {
-                          beginDragTpSl(e.touches[0].clientY, pos, 'tp');
-                        }
-                      }}
-                      onWheel={(e) => handleWheelNudgeTpSl(e, pos, 'tp')}
-                      title="Drag vertically to set/move Take Profit"
-                      className={`h-full px-1 flex items-center border-r border-[var(--vp-border)] cursor-ns-resize touch-none transition-colors ${
-                        hasTp
-                          ? 'bg-[#089981] text-[#FFFFFF]'
-                          : 'bg-[#089981]/15 text-[#089981]'
-                      }`}
+                    <span
+                      className="pl-1.5 pr-1 leading-none font-extrabold"
+                      style={{ color: sideColor }}
                     >
-                      TP
-                    </button>
-
-                    <button
-                      type="button"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        e.preventDefault();
-                        beginDragTpSl(e.clientY, pos, 'sl', e.pointerId, e.currentTarget);
-                      }}
-                      onTouchStart={(e) => {
-                        e.stopPropagation();
-                        if (e.touches.length > 0) {
-                          beginDragTpSl(e.touches[0].clientY, pos, 'sl');
-                        }
-                      }}
-                      onWheel={(e) => handleWheelNudgeTpSl(e, pos, 'sl')}
-                      title="Drag vertically to set/move Stop Loss"
-                      className={`h-full px-1 flex items-center border-r border-[var(--vp-border)] cursor-ns-resize touch-none transition-colors ${
-                        hasSl
-                          ? 'bg-[#F23645] text-[#FFFFFF]'
-                          : 'bg-[#F23645]/15 text-[#F23645]'
-                      }`}
-                    >
-                      SL
-                    </button>
-
-                    <span className="px-1 text-[var(--vp-text)] leading-none">
+                      {h.side}
+                    </span>
+                    <span className="pr-1 text-[var(--vp-text)] leading-none">
                       {h.lots.toFixed(2)}
                     </span>
                     <span
@@ -8330,7 +8479,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
                         }
                       }}
                       className="pr-1 leading-none"
-                      style={{ color: accentColor }}
+                      style={{ color: pnlColor }}
                     >
                       {formatUsd(h.pnl, true)}
                     </span>
@@ -8338,11 +8487,13 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
                       type="button"
                       aria-label="Close trade"
                       title="Close trade"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onTouchStart={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
                         onClosePosition?.(pos.id);
                       }}
-                      className="h-full px-1 flex items-center justify-center border-l border-[var(--vp-border)] text-[var(--vp-muted)] hover:text-[#F23645] cursor-pointer leading-none text-[9.5px]"
+                      className="h-full px-1 flex items-center justify-center border-l border-[var(--vp-border)] text-[var(--vp-muted)] hover:text-[#EF4444] cursor-pointer leading-none text-[9px]"
                     >
                       ×
                     </button>
@@ -8362,8 +8513,8 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
               <div
                 key={h.key}
                 style={{
-                  transform: `translate3d(0, ${Math.round(h.y - 8)}px, 0)`,
-                  right: `${scaleWidth + 4}px`,
+                  transform: `translate3d(0, ${Math.round(h.y - 7.5)}px, 0)`,
+                  right: `${scaleWidth + 4 + h.offsetX}px`,
                 }}
                 className="pointer-events-none absolute top-0 flex items-center select-none"
               >
@@ -8387,7 +8538,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
                   >
                     <span
                       className="font-mono-tabular text-[8px] font-bold"
-                      style={{ color: isTp ? '#089981' : '#F23645' }}
+                      style={{ color: isTp ? '#10B981' : '#EF4444' }}
                     >
                       {isTp ? 'TP' : 'SL'}
                     </span>
@@ -8409,7 +8560,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
                     />
                     <button
                       type="submit"
-                      className="rounded bg-[#089981] px-1 text-[8px] font-bold text-white cursor-pointer"
+                      className="rounded bg-[#10B981] px-1 text-[8px] font-bold text-white cursor-pointer"
                     >
                       ✓
                     </button>
@@ -8424,9 +8575,9 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
                 ) : (
                   <div
                     style={{
-                      backgroundColor: isTp ? '#089981' : '#F23645',
+                      backgroundColor: isTp ? '#10B981' : '#EF4444',
                     }}
-                    className={`pointer-events-auto inline-flex h-[16px] items-center rounded-[3px] font-mono-tabular text-[8.5px] font-bold text-[#FFFFFF] shadow-xs overflow-hidden select-none ${
+                    className={`pointer-events-auto inline-flex h-[15px] items-center rounded-[3px] font-mono-tabular text-[8px] font-bold text-[#FFFFFF] shadow-xs overflow-hidden select-none ${
                       isDraggingThis ? 'ring-2 ring-white/50' : ''
                     }`}
                   >
@@ -8444,16 +8595,17 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
                       }}
                       onWheel={(e) => handleWheelNudgeTpSl(e, pos, levelKind)}
                       title={`Drag vertically to move ${isTp ? 'TP' : 'SL'}, or tap to type exact price`}
-                      className="h-full px-1.5 flex items-center gap-1 cursor-ns-resize touch-none"
+                      className="h-full px-1.5 flex items-center gap-1 cursor-ns-resize touch-none leading-none"
                     >
                       <span>{isTp ? 'TP' : 'SL'}</span>
-                      <span>{h.price.toFixed(precision)}</span>
-                      <span className="opacity-90">({formatUsd(h.pnl, true)})</span>
+                      <span>{formatUsd(h.pnl, true)}</span>
                     </div>
                     <button
                       type="button"
                       aria-label={`Remove ${isTp ? 'TP' : 'SL'}`}
                       title={`Remove ${isTp ? 'TP' : 'SL'}`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onTouchStart={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (isTp) {
@@ -8462,7 +8614,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
                           onUpdateTpSl?.(pos.id, pos.tp, undefined);
                         }
                       }}
-                      className="h-full px-1 flex items-center justify-center border-l border-[#FFFFFF]/25 hover:bg-black/15 cursor-pointer text-[9.5px] leading-none"
+                      className="h-full px-1 flex items-center justify-center border-l border-[#FFFFFF]/25 hover:bg-black/15 cursor-pointer text-[9px] leading-none"
                     >
                       ×
                     </button>

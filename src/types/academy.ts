@@ -6,54 +6,29 @@ export interface AcademyCandle {
   close: number;
 }
 
-export type AcademyPatternType = 'BOS' | 'OB' | 'FVG';
-export type AcademyDirection = 'BUY' | 'SELL';
-export type AcademyDifficulty = 'Beginner' | 'Intermediate' | 'Advanced';
-export type AcademyLearningMode = AcademyDifficulty;
-
-export interface AcademyLabLayers {
-  // Beginner: Trendline & Support/Resistance Builder
-  showSRZones: boolean;
-  showBeginnerMAs: boolean;
-  showGuidedTrendline: boolean;
-  showCandleCues: boolean;
-  // Intermediate: Indicator & Breakout Lab
-  showEmaCross: boolean;
-  showFibonacci: boolean;
-  showRsiPane: boolean;
-  showVolumeBreakout: boolean;
-  // Advanced: Institutional SMC / ICT Simulator
-  showOrderBlocks: boolean;
-  showFvgZones: boolean;
-  showLiquiditySweeps: boolean;
-  showBosChoch: boolean;
-}
-
-export interface AcademyUserTrendline {
-  startIdx: number;
-  endIdx: number;
-}
+export type AcademyDifficulty = 'Beginner' | 'Intermediate' | 'Pro / Institutional';
+export type AcademyTimeframe = '1m' | '5m' | '15m' | '1H' | '4H';
+export type AcademyAction = 'BUY' | 'SELL' | 'WAIT';
 
 export interface AcademyScenario {
   id: string;
   order: number;
   symbol: string;
   tvSymbol: string;
-  timeframe: string;
+  timeframe: AcademyTimeframe;
   difficulty: AcademyDifficulty;
+  conceptTag: string;
   title: string;
   decimals: number;
   candles: AcademyCandle[];
   futureCandles: AcademyCandle[];
   setup: {
-    correctPattern: AcademyPatternType;
-    correctDirection: AcademyDirection;
+    correctAction: AcademyAction;
     entry: number;
     tp: number;
     sl: number;
-    pointsGain: number;
-    pointsLoss: number;
-    explanation: string;
-    mentorAnnotation: string;
+    hint: string;
+    smartMoneyBreakdown: string;
+    trappedSide: string;
   };
 }

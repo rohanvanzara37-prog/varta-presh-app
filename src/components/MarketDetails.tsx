@@ -238,7 +238,7 @@ export const MarketDetails: React.FC<MarketDetailsProps> = ({
           autosize: true,
           symbol: asset.tvSymbol,
           interval,
-          timezone: 'Asia/Kolkata',
+          timezone: 'Etc/UTC',
           theme: isDark ? 'dark' : 'light',
           style: chartStyle,
           locale: 'en',

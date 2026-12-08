@@ -27,7 +27,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
   return (
     <nav
       aria-label="Primary bottom navigation"
-      className={`${alwaysVisible ? '' : 'md:hidden '}fixed bottom-0 left-0 right-0 z-50 border-t backdrop-blur-xl pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_16px_rgba(15,23,42,0.08)] transition-colors duration-200`}
+      className={`${alwaysVisible ? '' : 'md:hidden '}fixed bottom-0 left-0 right-0 z-50 border-t pb-[env(safe-area-inset-bottom)] shadow-[0_-2px_10px_rgba(15,23,42,0.04)] transition-colors duration-200`}
       style={{
         backgroundColor: 'var(--vp-surface)',
         borderColor: 'var(--vp-border)',
@@ -42,20 +42,18 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
               type="button"
               onClick={() => onSelectTab(id)}
               aria-current={isActive ? 'page' : undefined}
-              className="relative min-h-[48px] h-full flex flex-col items-center justify-center gap-1 cursor-pointer transition-transform duration-100 active:scale-95"
-              style={{
-                color: isActive ? '#F59E0B' : 'var(--vp-text)',
-              }}
+              className={`relative min-h-[48px] h-full flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors duration-100 active:scale-95 ${
+                isActive ? 'text-[var(--vp-accent)]' : 'text-[var(--vp-muted)]'
+              }`}
             >
               {isActive && (
                 <span
                   aria-hidden="true"
-                  className="absolute top-0 h-[2.5px] w-10 rounded-b-full shadow-[0_0_12px_rgba(245,158,11,0.75)]"
-                  style={{ backgroundColor: '#F59E0B' }}
+                  className="absolute top-0 h-[2.5px] w-8 rounded-b-full bg-[var(--vp-accent)]"
                 />
               )}
-              <Icon className="h-[22px] w-[22px]" />
-              <span className="text-[11px] font-bold tracking-tight whitespace-nowrap leading-none">
+              <Icon className={`h-[20px] w-[20px] ${isActive ? 'stroke-[2.2]' : 'stroke-[1.8]'}`} />
+              <span className={`text-[11px] tracking-tight whitespace-nowrap leading-none ${isActive ? 'font-medium' : 'font-normal'}`}>
                 {label}
               </span>
             </button>

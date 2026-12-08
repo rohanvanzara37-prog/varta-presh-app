@@ -357,7 +357,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
         {/* Panel Header */}
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--vp-border)] bg-[var(--vp-surface)]">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex items-center rounded border border-[#059669]/35 bg-[#059669]/15 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-[#089981]">
+            <span className="inline-flex items-center rounded border border-[#059669]/35 bg-[#059669]/15 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-[#089981]">
               PRO DEMO
             </span>
             <h2 className="text-sm font-bold tracking-tight text-[var(--vp-text)] truncate">
@@ -377,7 +377,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
             <button
               type="button"
               onClick={() => setConfirmingReset((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:opacity-90 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--vp-text)] cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:opacity-90 px-2.5 py-1.5 text-[11px] font-medium text-[var(--vp-text)] cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="h-3 w-3 text-[var(--vp-muted)]" />
               Reset to $1,000
@@ -399,7 +399,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
             <div
               role="alertdialog"
               aria-label="Confirm Reset Demo Account"
-              className="rounded-xl border border-[#F59E0B]/50 bg-[#F59E0B]/10 px-3 py-2.5 space-y-2"
+              className="rounded-xl border border-rose-500/35 bg-rose-500/8 px-3 py-2.5 space-y-2"
             >
               <p className="text-xs font-bold text-[var(--vp-text)]">
                 Reset Demo Account to $1,000.00?
@@ -454,8 +454,8 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
           )}
 
           {rolloverWarning && (
-            <div className="rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-2 text-[11px] font-semibold text-[#F59E0B] flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0" />
+            <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-3 py-2 text-[11px] font-semibold text-[var(--vp-text)] flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[#2563EB]" />
               <span>Rollover Window (22:00 UTC) — Real Broker spreads widened 1.85x.</span>
             </div>
           )}
@@ -482,9 +482,9 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
               className="rounded-xl border border-[var(--vp-border)] hover:border-[#10B981]/60 bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] px-3 py-2 cursor-pointer transition-colors"
             >
               <div className="flex items-center justify-between gap-1">
-                <span className="block text-[10px] font-bold uppercase text-[var(--vp-text)]">Balance</span>
+                <span className="block text-[10px] font-medium uppercase text-[var(--vp-muted)]">Balance</span>
                 {!editingBalanceCard && (
-                  <span className="inline-flex items-center gap-0.5 text-[9.5px] font-bold text-[#10B981]">
+                  <span className="inline-flex items-center gap-0.5 text-[9.5px] font-medium text-[#10B981]">
                     <Pencil className="h-2.5 w-2.5" />
                     <span>Edit</span>
                   </span>
@@ -552,7 +552,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
               )}
             </div>
             <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] px-3 py-2">
-              <span className="block text-[10px] font-bold uppercase text-[var(--vp-text)]">Equity (Live)</span>
+              <span className="block text-[10px] font-medium uppercase text-[var(--vp-muted)]">Equity (Live)</span>
               <span
                 className="block font-mono-tabular text-sm font-bold mt-0.5 truncate"
                 style={{
@@ -563,13 +563,13 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
               </span>
             </div>
             <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] px-3 py-2">
-              <span className="block text-[10px] font-bold uppercase text-[var(--vp-text)]">Used / Free Margin</span>
+              <span className="block text-[10px] font-medium uppercase text-[var(--vp-muted)]">Used / Free Margin</span>
               <span className="block font-mono-tabular text-xs font-bold text-[var(--vp-text)] mt-0.5 truncate">
                 {formatUsd(liveMetrics.usedMargin)} / {formatUsd(liveMetrics.freeMargin)}
               </span>
             </div>
             <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] shadow-[var(--vp-card-shadow)] px-3 py-2">
-              <span className="block text-[10px] font-bold uppercase text-[var(--vp-text)]">Daily P&amp;L / Max DD</span>
+              <span className="block text-[10px] font-medium uppercase text-[var(--vp-muted)]">Daily P&amp;L / Max DD</span>
               <span
                 className="block font-mono-tabular text-xs font-bold mt-0.5"
                 style={{ color: liveMetrics.dailyPnlPct >= 0 ? '#10B981' : '#F43F5E' }}
@@ -582,8 +582,8 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
           {/* Broker Simulation Mode & Unlocked Custom Leverage */}
           <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-[var(--vp-muted)]">Execution Mode</span>
-              <div className="inline-flex rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] p-0.5 text-[10px] font-bold">
+              <span className="text-[11px] font-medium text-[var(--vp-muted)]">Execution Mode</span>
+              <div className="inline-flex rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] p-0.5 text-[10px] font-medium">
                 <button
                   type="button"
                   onClick={() => onChangeSimMode('real')}
@@ -607,8 +607,8 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
 
             <div className="space-y-1.5 pt-1 border-t border-[var(--vp-border)]/70">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold text-[var(--vp-muted)]">Leverage (Default)</span>
-                <span className="rounded-md bg-emerald-500/12 border border-emerald-500/25 px-1.5 py-0.5 font-mono-tabular text-[10px] font-extrabold text-[#10B981]">
+                <span className="text-[11px] font-medium text-[var(--vp-muted)]">Leverage (Default)</span>
+                <span className="rounded-md bg-emerald-500/12 border border-emerald-500/25 px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-[#10B981]">
                   1:{account.leverage.toLocaleString('en-US')}
                 </span>
               </div>
@@ -624,7 +624,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                         setCustomLeverageInput(String(lev));
                         setOrderNotice(`Leverage updated to 1:${lev.toLocaleString('en-US')}`);
                       }}
-                      className={`h-7 rounded-lg border font-mono-tabular text-[10px] font-bold cursor-pointer transition-all ${
+                      className={`h-7 rounded-lg border font-mono-tabular text-[10px] font-medium cursor-pointer transition-all ${
                         active
                           ? 'border-[#10B981] bg-[#10B981] text-[#FFFFFF] shadow-[0_2px_8px_rgba(16,185,129,0.25)]'
                           : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-text)] hover:border-[#10B981]/60'
@@ -704,19 +704,19 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                 <button
                   type="button"
                   onClick={() => handleApplyDollarRisk(10)}
-                  className="rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2 py-0.5 text-[10px] font-bold text-[#F59E0B] cursor-pointer hover:brightness-110"
+                  className="rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-2.5 py-0.5 text-[10px] font-medium text-[#2563EB] cursor-pointer hover:bg-[var(--vp-control)]"
                 >
                   $10 Risk
                 </button>
                 <button
                   type="button"
                   onClick={() => handleApplyDollarRisk(25)}
-                  className="rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2 py-0.5 text-[10px] font-bold text-[#F59E0B] cursor-pointer hover:brightness-110"
+                  className="rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-2.5 py-0.5 text-[10px] font-medium text-[#2563EB] cursor-pointer hover:bg-[var(--vp-control)]"
                 >
                   $25 Risk
                 </button>
               </div>
-              <div className="flex items-center gap-0.5 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] p-0.5 text-[9.5px] font-bold">
+              <div className="flex items-center gap-0.5 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] p-0.5 text-[9.5px] font-medium">
                 {(['none', 'scalp', 'intraday', 'swing'] as const).map((bm) => (
                   <button
                     key={bm}
@@ -829,12 +829,12 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                 <span>Auto-BE at +1R</span>
               </label>
               {account.propShield.preTradeChecklistEnabled && (
-                <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#F59E0B] font-semibold">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#2563EB] font-semibold">
                   <input
                     type="checkbox"
                     checked={checklistVerified}
                     onChange={(e) => setChecklistVerified(e.target.checked)}
-                    className="accent-[#F59E0B]"
+                    className="accent-[#2563EB]"
                   />
                   <span>HTF+Sweep+RR OK</span>
                 </label>
@@ -843,7 +843,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
 
             {/* Market Execute + 3-Step Pyramid Scaling */}
             {!orderMarketStatus.isOpen && (
-              <div className="rounded-lg border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-2.5 py-1.5 text-center text-[10.5px] font-extrabold text-[#D97706]">
+              <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-2.5 py-1.5 text-center text-[11px] font-medium text-[var(--vp-muted)]">
                 {orderMarketStatus.reopenMessage}
               </div>
             )}
@@ -852,26 +852,26 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                 type="button"
                 disabled={!orderMarketStatus.isOpen || marginCallActive || liveMetrics.balance <= 0 || liveMetrics.equity <= 0}
                 onClick={() => handlePlaceOrder('SELL')}
-                className="flex flex-col items-center justify-center rounded-xl bg-[#F43F5E] hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed px-3 py-2 text-[#FFFFFF] shadow-[0_0_16px_rgba(244,63,94,0.55)] cursor-pointer active:scale-[0.98]"
+                className="flex flex-col items-center justify-center rounded-lg bg-[#E11D48] hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed px-3 py-1.5 text-[#FFFFFF] cursor-pointer active:scale-[0.98] transition-all"
               >
-                <span className="inline-flex items-center gap-1 text-xs font-bold">
-                  <TrendingDown className="h-3.5 w-3.5" />
+                <span className="inline-flex items-center gap-1 text-xs font-medium">
+                  <TrendingDown className="h-3 w-3" />
                   SELL {orderLots >= 1000 ? orderLots.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : orderLots.toFixed(2)}
                 </span>
-                <span className="font-mono-tabular font-bold text-[10px]">Bid ${bid.toFixed(spec.precision)}</span>
+                <span className="tabular-nums font-normal text-[10px] opacity-90">Bid ${bid.toFixed(spec.precision)}</span>
               </button>
 
               <button
                 type="button"
                 disabled={!orderMarketStatus.isOpen || marginCallActive || liveMetrics.balance <= 0 || liveMetrics.equity <= 0}
                 onClick={() => handlePlaceOrder('BUY')}
-                className="flex flex-col items-center justify-center rounded-xl bg-[#10B981] hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed px-3 py-2 text-[#FFFFFF] shadow-[0_0_16px_rgba(16,185,129,0.55)] cursor-pointer active:scale-[0.98]"
+                className="flex flex-col items-center justify-center rounded-lg bg-[#059669] hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed px-3 py-1.5 text-[#FFFFFF] cursor-pointer active:scale-[0.98] transition-all"
               >
-                <span className="inline-flex items-center gap-1 text-xs font-bold">
-                  <TrendingUp className="h-3.5 w-3.5" />
+                <span className="inline-flex items-center gap-1 text-xs font-medium">
+                  <TrendingUp className="h-3 w-3" />
                   BUY {orderLots >= 1000 ? orderLots.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : orderLots.toFixed(2)}
                 </span>
-                <span className="font-mono-tabular font-bold text-[10px]">Ask ${ask.toFixed(spec.precision)}</span>
+                <span className="tabular-nums font-normal text-[10px] opacity-90">Ask ${ask.toFixed(spec.precision)}</span>
               </button>
             </div>
 
@@ -880,7 +880,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                 type="button"
                 disabled={!orderMarketStatus.isOpen}
                 onClick={() => handlePlace3StepPyramid('SELL')}
-                className="rounded-lg border border-[#F23645]/40 bg-[#F23645]/10 px-2 py-1 text-[10px] font-bold text-[#F23645] cursor-pointer hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed"
+                className="rounded-lg border border-[#F23645]/40 bg-[#F23645]/10 px-2 py-1 text-[10px] font-medium text-[#F23645] cursor-pointer hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 3-Step SELL Scale
               </button>
@@ -888,7 +888,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                 type="button"
                 disabled={!orderMarketStatus.isOpen}
                 onClick={() => handlePlace3StepPyramid('BUY')}
-                className="rounded-lg border border-[#089981]/40 bg-[#089981]/10 px-2 py-1 text-[10px] font-bold text-[#089981] cursor-pointer hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed"
+                className="rounded-lg border border-[#089981]/40 bg-[#089981]/10 px-2 py-1 text-[10px] font-medium text-[#089981] cursor-pointer hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 3-Step BUY Scale
               </button>
@@ -914,7 +914,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                   key={t.id}
                   type="button"
                   onClick={() => setActiveTradeTab(t.id)}
-                  className={`flex-1 rounded-md px-2 py-1 text-[10.5px] font-bold whitespace-nowrap cursor-pointer ${
+                  className={`flex-1 rounded-md px-2 py-1 text-[10.5px] font-medium whitespace-nowrap cursor-pointer ${
                     activeTradeTab === t.id
                       ? 'bg-[var(--vp-surface)] text-[var(--vp-text)] shadow-xs'
                       : 'text-[var(--vp-muted)] hover:text-[var(--vp-text)]'
@@ -928,7 +928,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
             {activeTradeTab === 'open' && (
               <div className="space-y-2">
                 {account.positions.length > 0 && (
-                  <div className="flex items-center justify-between gap-1 text-[10px] font-bold">
+                  <div className="flex items-center justify-between gap-1 text-[10px] font-medium">
                     <button
                       type="button"
                       onClick={onCloseProfitablePositions}
@@ -939,7 +939,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                     <button
                       type="button"
                       onClick={onCloseLosingPositions}
-                      className="flex-1 rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 py-1 text-[#F59E0B] cursor-pointer"
+                      className="flex-1 rounded border border-[var(--vp-border)] bg-[var(--vp-elevated)] py-1 text-[var(--vp-text)] cursor-pointer"
                     >
                       Close Losses
                     </button>
@@ -971,9 +971,9 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                     return (
                       <div key={pos.id} className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-2.5 space-y-2">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 text-xs font-bold">
+                          <div className="flex items-center gap-1.5 text-xs">
                             <span
-                              className="rounded px-1.5 py-0.5 text-[10px]"
+                              className="rounded px-1.5 py-0.5 text-[10px] font-medium"
                               style={{
                                 backgroundColor: pos.side === 'BUY' ? 'rgba(8,153,129,0.15)' : 'rgba(242,54,69,0.15)',
                                 color: pos.side === 'BUY' ? '#089981' : '#F23645',
@@ -981,10 +981,10 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                             >
                               {pos.side}
                             </span>
-                            <span>{posSpec.shortLabel}</span>
-                            <span className="font-mono-tabular text-[var(--vp-muted)]">{pos.lots.toFixed(2)}</span>
+                            <span className="font-bold">{posSpec.shortLabel}</span>
+                            <span className="font-mono-tabular font-normal text-[var(--vp-muted)]">{pos.lots.toFixed(2)}</span>
                             {pos.isHedge && (
-                              <span className="rounded bg-[#F59E0B]/15 px-1 text-[9px] text-[#F59E0B]">HEDGE</span>
+                              <span className="rounded bg-blue-500/12 px-1 text-[9px] font-medium text-[#2563EB]">HEDGE</span>
                             )}
                           </div>
                           <span className="font-mono-tabular text-xs font-bold" style={{ color: isPosProfit ? '#089981' : '#F23645' }}>
@@ -993,7 +993,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                         </div>
 
                         {/* One-Tap Pro Trade Actions */}
-                        <div className="flex flex-wrap items-center gap-1 text-[9.5px] font-bold">
+                        <div className="flex flex-wrap items-center gap-1 text-[9.5px] font-medium">
                           <button
                             type="button"
                             onClick={() => onPartialClosePosition(pos.id, 0.25)}
@@ -1022,7 +1022,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                               type="button"
                               onClick={() => onToggleTrailingStop(pos.id, pos.trailingMode === 'atr' ? 'ema20' : 'atr')}
                               className={`rounded border px-1.5 py-0.5 cursor-pointer ${
-                                pos.trailingDistance ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]' : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-muted)]'
+                                pos.trailingDistance ? 'border-[#2563EB] bg-blue-500/12 text-[#2563EB]' : 'border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-muted)]'
                               }`}
                             >
                               TS ({pos.trailingMode ?? 'ATR'})
@@ -1038,7 +1038,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                           <button
                             type="button"
                             onClick={() => onHedgePosition(pos.id)}
-                            className="rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-1.5 py-0.5 text-[#F59E0B] cursor-pointer inline-flex items-center gap-0.5"
+                            className="rounded border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-1.5 py-0.5 text-[var(--vp-text)] cursor-pointer inline-flex items-center gap-0.5"
                           >
                             <Lock className="h-2.5 w-2.5" />
                             Hedge
@@ -1255,7 +1255,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                   </div>
 
                   <div className="rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] p-2 text-[11px] space-y-1">
-                    <div className="font-bold text-[#F59E0B]">AI Drawdown Recovery Roadmap</div>
+                    <div className="font-bold text-[#2563EB]">AI Drawdown Recovery Roadmap</div>
                     <p className="text-[10.5px] text-[var(--vp-muted)]">{recoveryRoadmap.planLabel}</p>
                   </div>
 
@@ -1285,11 +1285,11 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                       key={item.label}
                       type="button"
                       onClick={item.toggle}
-                      className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-2.5 py-2 text-[11px] font-semibold cursor-pointer text-left"
+                      className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-2.5 py-2 text-[11px] font-medium cursor-pointer text-left"
                     >
                       <span>{item.label}</span>
                       <span
-                        className="rounded px-1.5 py-0.5 text-[9.5px] font-bold"
+                        className="rounded px-1.5 py-0.5 text-[9.5px] font-medium"
                         style={{
                           backgroundColor: item.checked ? '#089981' : 'var(--vp-control)',
                           color: item.checked ? '#FFFFFF' : 'var(--vp-muted)',
@@ -1304,8 +1304,8 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                 {/* Custom Demo Balance */}
                 <div className="rounded-xl border border-[var(--vp-border)] bg-[var(--vp-surface)] p-3 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold">Custom Demo Balance</span>
-                    <span className="text-[9.5px] font-medium text-[var(--vp-muted)]">$1 – Unlimited</span>
+                    <span className="text-xs font-medium">Custom Demo Balance</span>
+                    <span className="text-[9.5px] font-normal text-[var(--vp-muted)]">$1 – Unlimited</span>
                   </div>
                   <div className="grid grid-cols-5 gap-1">
                     {[100, 500, 1000, 5000, 10000].map((preset) => (
@@ -1317,7 +1317,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                           setCustomBalanceInput(String(preset));
                           setOrderNotice(`Demo balance set to $${preset.toLocaleString()}`);
                         }}
-                        className="rounded border border-[var(--vp-border)] bg-[var(--vp-elevated)] py-1 text-[10px] font-mono-tabular font-bold cursor-pointer"
+                        className="rounded border border-[var(--vp-border)] bg-[var(--vp-elevated)] py-1 text-[10px] font-mono-tabular font-medium cursor-pointer"
                       >
                         ${preset >= 1000 ? `${preset / 1000}k` : preset}
                       </button>
@@ -1358,14 +1358,14 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
 
         {/* Pro Version & Compliance Footer */}
         <footer className="shrink-0 border-t border-[var(--vp-border)] bg-[var(--vp-surface)] px-3.5 py-2 text-center space-y-0.5">
-          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[10px] font-semibold tracking-tight text-[var(--vp-muted)]">
+          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[10px] font-normal tracking-tight text-[var(--vp-muted)]">
             <span>TREDAURA Pro v1.0 • AI Market Analytics &amp; Paper Trading Simulator</span>
             <PWAInstallButton compact />
             {onOpenPrivacyPolicy && (
               <button
                 type="button"
                 onClick={onOpenPrivacyPolicy}
-                className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+                className="font-medium text-[#0284C7] hover:underline cursor-pointer"
               >
                 Privacy Policy
               </button>
@@ -1376,7 +1376,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
                 <button
                   type="button"
                   onClick={onOpenTerms}
-                  className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+                  className="font-medium text-[#0284C7] hover:underline cursor-pointer"
                 >
                   Terms &amp; Conditions
                 </button>
@@ -1386,7 +1386,7 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('tredaura-open-compliance'))}
-              className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+              className="font-medium text-[#0284C7] hover:underline cursor-pointer"
             >
               Educational Notice
             </button>

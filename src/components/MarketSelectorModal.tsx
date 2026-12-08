@@ -410,23 +410,23 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                     : 'bg-[#F43F5E]'
                 }`}
               />
-              <h3 className="text-sm font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+              <h3 className="text-sm font-medium tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
                 Select Market
               </h3>
-              <span className="rounded-md bg-slate-100 dark:bg-white/10 px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-slate-500 dark:text-slate-300">
+              <span className="rounded-md bg-slate-100 dark:bg-white/10 px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-slate-500 dark:text-slate-300">
                 {filteredAssets.length}
               </span>
               <span
                 title={selectedMarketOpen ? 'Market Open' : 'Market Closed (Weekend)'}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-bold whitespace-nowrap ${
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap ${
                   selectedMarketOpen
                     ? 'border-emerald-500/25 bg-emerald-500/10 text-[#059669] dark:text-[#10B981]'
-                    : 'border-amber-500/35 bg-amber-500/10 text-[#D97706] dark:text-[#F59E0B]'
+                    : 'border-slate-200 bg-slate-100 text-slate-600 dark:border-white/15 dark:bg-white/10 dark:text-slate-300'
                 }`}
               >
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    selectedMarketOpen ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
+                    selectedMarketOpen ? 'bg-[#10B981]' : 'bg-slate-400'
                   }`}
                 />
                 <span>{selectedMarketOpen ? 'Live' : 'Closed'}</span>
@@ -452,7 +452,7 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search XAU, EUR/USD, Nifty, BTC..."
               aria-label="Search markets"
-              className="w-full h-9 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/5 pl-8 pr-8 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 outline-none focus:border-[#10B981] focus:bg-[#FFFFFF] dark:focus:bg-[#141D33] focus:ring-2 focus:ring-[#10B981]/20 transition-all"
+              className="w-full h-9 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/5 pl-8 pr-8 text-xs font-normal text-slate-900 dark:text-white placeholder:text-slate-400 outline-none focus:border-[#10B981] focus:bg-[#FFFFFF] dark:focus:bg-[#141D33] focus:ring-2 focus:ring-[#10B981]/20 transition-all"
             />
             {query && (
               <button
@@ -482,7 +482,7 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setActiveTab(tab)}
-                  className={`inline-flex items-center justify-center rounded-full border px-1.5 sm:px-2.5 py-1 text-xs font-bold whitespace-nowrap cursor-pointer transition-all ${
+                  className={`inline-flex items-center justify-center rounded-full border px-1.5 sm:px-2.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer transition-all ${
                     active
                       ? 'border-[#10B981] bg-[#10B981] text-[#FFFFFF] shadow-[0_3px_10px_rgba(16,185,129,0.28)]'
                       : 'border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/6 text-slate-600 dark:text-slate-300 hover:border-slate-300 hover:bg-slate-100 dark:hover:bg-white/12'
@@ -499,10 +499,10 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
         <div className="flex-1 overflow-y-auto p-2 space-y-1 bg-[#FFFFFF] dark:bg-[#0F1626] max-h-[54vh]">
           {filteredAssets.length === 0 ? (
             <div className="py-10 text-center space-y-1">
-              <p className="text-xs font-bold text-slate-600 dark:text-slate-300">
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
                 {activeTab === 'Fav' ? 'No favorite markets yet' : 'No markets found'}
               </p>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] font-normal text-slate-400">
                 {activeTab === 'Fav'
                   ? 'Tap the star icon on any market row to pin it here.'
                   : 'Try searching another symbol or switching category.'}
@@ -544,13 +544,13 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                 >
                   <div className="flex items-center gap-2 min-w-0 flex-1">
                     <span
-                      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border font-mono-tabular text-[10px] font-extrabold ${badge.bg} ${badge.text} ${badge.border}`}
+                      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border font-mono-tabular text-[10px] font-medium ${badge.bg} ${badge.text} ${badge.border}`}
                     >
                       {badge.code}
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-xs font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
+                        <span className="text-xs font-medium tracking-tight text-slate-900 dark:text-white truncate">
                           {asset.shortLabel}
                         </span>
                         <span
@@ -559,11 +559,11 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                             rowOpen ? 'bg-[#10B981]' : 'bg-slate-300 dark:bg-slate-600'
                           }`}
                         />
-                        <span className="hidden min-[380px]:inline-block rounded-md bg-slate-100 dark:bg-white/10 px-1.5 py-0.2 text-[9px] font-semibold text-slate-500 dark:text-slate-300 whitespace-nowrap">
+                        <span className="hidden min-[380px]:inline-block rounded-md bg-slate-100 dark:bg-white/10 px-1.5 py-0.2 text-[9.5px] font-normal text-slate-500 dark:text-slate-300 whitespace-nowrap">
                           {asset.category}
                         </span>
                       </div>
-                      <p className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                      <p className="text-[10.5px] font-normal text-slate-500 dark:text-slate-400 truncate">
                         {subtitle}
                       </p>
                     </div>
@@ -572,14 +572,14 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                   {/* Right Side: Live Ticking Price + 24h % Pill + Star + Selected Badge */}
                   <div className="flex items-center gap-1.5 shrink-0">
                     <div className="text-right font-mono-tabular">
-                      <span className="block text-[11.5px] font-extrabold text-slate-900 dark:text-white leading-tight">
+                      <span className="block text-xs font-medium text-slate-900 dark:text-white leading-tight">
                         {quote?.price !== undefined
                           ? formatMarketPrice(quote.price, asset.value)
                           : '—'}
                       </span>
                       {hasPct ? (
                         <span
-                          className={`mt-0.5 inline-flex items-center rounded-md border px-1.5 py-0.2 text-[9.5px] font-extrabold leading-tight ${
+                          className={`mt-0.5 inline-flex items-center rounded-md border px-1.5 py-0.2 text-[9.5px] font-medium leading-tight ${
                             isPositive
                               ? 'border-emerald-500/25 bg-emerald-500/12 text-[#059669] dark:text-[#10B981]'
                               : 'border-rose-500/25 bg-rose-500/12 text-[#E11D48] dark:text-[#F43F5E]'
@@ -589,7 +589,7 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                           {pct.toFixed(2)}%
                         </span>
                       ) : (
-                        <span className="mt-0.5 inline-block text-[9px] font-semibold text-slate-400">
+                        <span className="mt-0.5 inline-block text-[9px] font-normal text-slate-400">
                           {rowOpen ? 'LIVE' : 'CLOSED'}
                         </span>
                       )}

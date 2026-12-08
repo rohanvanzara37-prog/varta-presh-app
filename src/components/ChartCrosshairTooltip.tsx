@@ -69,9 +69,9 @@ export const ChartCrosshairTooltip: React.FC<ChartCrosshairTooltipProps> = ({
     <div
       data-chart-crosshair-tooltip="true"
       aria-live="polite"
-      className="pointer-events-none absolute top-2 left-2 z-[50] inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/90 px-2.5 py-1 font-mono-tabular text-[11px] font-extrabold text-slate-900 shadow-sm backdrop-blur-md whitespace-nowrap dark:border-white/20 dark:bg-[#0F1626]/90 dark:text-white"
+      className="pointer-events-none absolute top-2 left-2 z-[50] inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white/95 px-2.5 py-1 font-mono-tabular text-[11px] font-medium text-slate-900 shadow-xs backdrop-blur-sm whitespace-nowrap dark:border-white/15 dark:bg-[#0F1626]/95 dark:text-white"
     >
-      <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B] shrink-0" />
+      <span className="h-1.5 w-1.5 rounded-full bg-[#2563EB] shrink-0" />
       <span>{displayPoints} pts</span>
       {onClear && (
         <button
@@ -82,7 +82,7 @@ export const ChartCrosshairTooltip: React.FC<ChartCrosshairTooltipProps> = ({
           }}
           title="Unlock crosshair mark"
           aria-label="Unlock crosshair mark"
-          className="pointer-events-auto ml-1 -mr-1 flex h-4 w-4 items-center justify-center rounded-full bg-slate-200/70 text-[10px] font-bold text-slate-600 hover:bg-slate-300 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:bg-slate-700 cursor-pointer"
+          className="pointer-events-auto ml-1 -mr-1 flex h-4 w-4 items-center justify-center rounded-full bg-slate-200/70 text-[10px] font-medium text-slate-600 hover:bg-slate-300 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:bg-slate-700 cursor-pointer"
         >
           ×
         </button>
