@@ -235,6 +235,9 @@ interface ProSmcTerminalProps {
   onLivePriceTick?: (symbol: SmcSymbol, price: number, isBullHint?: boolean) => void;
   marketAssets?: MarketAsset[];
   liveSymbolPrices?: Partial<Record<SmcSymbol, number>>;
+  compactMode?: boolean;
+  externalSymbol?: SmcSymbol;
+  externalTimeframe?: SmcTimeframe;
 }
 
 function getMarketSessionBadge(nowMs = Date.now()): {
@@ -257,8 +260,8 @@ function getChartThemeOptions(themeMode: ThemeMode, showGrid = true) {
   const isDark = themeMode === 'dark';
   const gridCol = showGrid
     ? isDark
-      ? 'rgba(255, 255, 255, 0.08)'
-      : 'rgba(148, 163, 184, 0.14)'
+      ? '#1E293B'
+      : '#E2E8F0'
     : 'rgba(0, 0, 0, 0)';
   return {
     layout: {
@@ -744,9 +747,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   onLivePriceTick,
   marketAssets,
   liveSymbolPrices,
+  compactMode = false,
+  externalSymbol,
+  externalTimeframe,
 }) => {
-  const [symbol, setSymbol] = useState<SmcSymbol>(() => mapTvSymbolToSmc(externalTvSymbol) ?? 'XAUUSD');
-  const [timeframe, setTimeframe] = useState<SmcTimeframe>(() => loadSavedTimeframe());
+  const [symbol, setSymbol] = useState<SmcSymbol>(() => externalSymbol ?? mapTvSymbolToSmc(externalTvSymbol) ?? 'XAUUSD');
+  const [timeframe, setTimeframe] = useState<SmcTimeframe>(() => externalTimeframe ?? loadSavedTimeframe());
+
+  useEffect(() => {
+    if (externalSymbol && externalSymbol !== symbol) {
+      setSymbol(externalSymbol);
+    }
+  }, [externalSymbol]);
+
+  useEffect(() => {
+    if (externalTimeframe && externalTimeframe !== timeframe) {
+      setTimeframe(externalTimeframe);
+    }
+  }, [externalTimeframe]);
   const [chartVisualMode] = useState<ChartVisualMode>('candles');
   const [focusMode, setFocusMode] = useState(false);
   const [showGrid, setShowGrid] = useState(true);
@@ -1892,8 +1910,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const scaleMinW = w < 400 ? 64 : 74;
       const plotW = Math.max(120, w - scaleMinW);
       const rightPad = 2;
-      const visibleBars = Math.min(candles.length, 54);
-      const idealSpacing = Math.max(5.5, Math.min(13, plotW / (visibleBars + rightPad)));
+      const visibleBars = Math.min(candles.length, 40);
+      const idealSpacing = Math.max(9, Math.min(14, plotW / (visibleBars + rightPad)));
       const fitCount = Math.max(14, Math.min(candles.length, Math.floor(plotW / idealSpacing) - rightPad));
       chart.timeScale().applyOptions({
         barSpacing: idealSpacing,
@@ -2395,8 +2413,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const scaleMinW = containerW < 400 ? 64 : 74;
     const plotW = Math.max(120, containerW - scaleMinW);
     const rightPad = 2;
-    const visibleBars = Math.min(candles.length, 54);
-    const idealSpacing = Math.max(5.5, Math.min(13, plotW / (visibleBars + rightPad)));
+    const visibleBars = Math.min(candles.length, 40);
+    const idealSpacing = Math.max(9, Math.min(14, plotW / (visibleBars + rightPad)));
     const fitCount = Math.max(14, Math.min(candles.length, Math.floor(plotW / idealSpacing) - rightPad));
 
     isScrolledHistoryRef.current = false;
@@ -3048,8 +3066,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         const w = chartWrapRef.current?.clientWidth || chart.paneSize(0).width || 360;
         const plotW = Math.max(120, w - (w < 400 ? 64 : 74));
         const rightPad = 2;
-        const visibleBars = Math.min(candles.length, 54);
-        const idealSpacing = Math.max(5.5, Math.min(13, plotW / (visibleBars + rightPad)));
+        const visibleBars = Math.min(candles.length, 40);
+        const idealSpacing = Math.max(9, Math.min(14, plotW / (visibleBars + rightPad)));
         const fitCount = Math.max(14, Math.min(candles.length, Math.floor(plotW / idealSpacing) - rightPad));
         chart.timeScale().applyOptions({
           barSpacing: idealSpacing,
@@ -5158,7 +5176,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       className={
         isFullScreen
           ? 'vp-fullscreen-root flex flex-col bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-clip'
-          : 'h-full min-h-0 flex-1 flex flex-col gap-0.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full max-w-full overflow-clip'
+          : compactMode
+            ? 'h-full min-h-0 flex-1 flex flex-col bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full max-w-full overflow-clip'
+            : 'h-full min-h-0 flex-1 flex flex-col gap-0.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full max-w-full overflow-clip'
       }
     >
       {/* Initial Single-Screen Workspace (Expanded Chart + Single-Row SELL/Lot/BUY + Trades Bar + Disclaimer) */}
@@ -5166,7 +5186,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         className={
           isFullScreen
             ? 'flex-1 min-h-0 flex flex-col w-full h-full bg-[var(--vp-canvas)]'
-            : 'flex-1 min-h-0 flex flex-col justify-between gap-0.5 w-full max-w-full h-full overflow-y-auto overflow-x-clip md:overflow-clip no-scrollbar'
+            : compactMode
+              ? 'flex-1 min-h-0 flex flex-col w-full max-w-full h-full overflow-hidden'
+              : 'flex-1 min-h-0 flex flex-col justify-between gap-0.5 w-full max-w-full h-full overflow-y-auto overflow-x-clip md:overflow-clip no-scrollbar'
         }
       >
       {/* 1. Primary Chart Area (fills remaining viewport cleanly on mobile & desktop) */}
@@ -5174,14 +5196,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         className={
           isFullScreen
             ? 'flex-1 min-h-0 flex flex-col w-full h-full bg-[var(--vp-canvas)]'
-            : 'flex-1 min-h-[340px] flex flex-col w-full max-w-full overflow-clip'
+            : compactMode
+              ? 'flex-1 min-h-0 flex flex-col w-full max-w-full h-full overflow-clip'
+              : 'flex-1 min-h-[340px] flex flex-col w-full max-w-full overflow-clip'
         }
       >
         <div
           className={
             isFullScreen
               ? 'relative flex-1 flex flex-col min-w-0 min-h-0 h-full w-full overflow-clip bg-[var(--vp-canvas)]'
-              : 'flex-1 min-h-0 flex flex-col rounded-xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] shadow-[var(--vp-card-shadow)] overflow-clip w-full max-w-full min-w-0'
+              : compactMode
+                ? 'relative flex-1 min-h-0 h-full flex flex-col bg-[var(--vp-canvas)] overflow-clip w-full max-w-full min-w-0'
+                : 'flex-1 min-h-0 flex flex-col rounded-xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] shadow-[var(--vp-card-shadow)] overflow-clip w-full max-w-full min-w-0'
           }
         >
           {/* Dedicated Responsive Full-Screen Header Bar */}
@@ -5413,10 +5439,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           )}
 
           {/* Clean Everyday App Top Header: Market + Live Price + Actions + Timeframes Row */}
-          {!isFullScreen && (
+          {!isFullScreen && !compactMode && (
             <div className="shrink-0 w-full max-w-full overflow-hidden border-b border-[var(--vp-border)] bg-[var(--vp-surface)] px-2 sm:px-3 py-1 space-y-1">
-              <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
-                <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center justify-between gap-2.5 sm:gap-4 w-full min-w-0">
+                <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                   <button
                     type="button"
                     aria-label="Market selector"
@@ -5462,10 +5488,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                   <span
                     ref={hdrPriceRef}
-                    className="font-mono-tabular text-[13px] sm:text-sm font-medium whitespace-nowrap shrink-0 mr-0.5"
+                    className="font-mono-tabular text-[13px] sm:text-sm font-medium whitespace-nowrap shrink-0 mr-1"
                     style={{ color: isBullTick ? '#059669' : '#E11D48' }}
                   >
                     ${formatTerminalPrice(livePrice, symbolMeta.precision)}
@@ -5544,6 +5570,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     isBullTick={isBullTick}
                     isBullTickRef={isBullTickRef}
                   />
+                  <span className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] px-1.5 py-0.5 min-h-[26px] font-mono-tabular text-[10px] font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap shrink-0">
+                    Candle: {activeSpec.pipSize > 0 ? `${((latestCandlesRef.current[latestCandlesRef.current.length - 1] ? Math.abs(latestCandlesRef.current[latestCandlesRef.current.length - 1].high - latestCandlesRef.current[latestCandlesRef.current.length - 1].low) : 0) / activeSpec.pipSize).toFixed(1)} pips` : `$${(latestCandlesRef.current[latestCandlesRef.current.length - 1] ? Math.abs(latestCandlesRef.current[latestCandlesRef.current.length - 1].high - latestCandlesRef.current[latestCandlesRef.current.length - 1].low) : 0).toFixed(symbolMeta.precision)}`}
+                  </span>
                   <button
                     ref={!isFullScreen ? fxBtnRef : undefined}
                     type="button"
@@ -5622,7 +5651,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             className={
               isFullScreen
                 ? 'relative flex-1 min-w-0 w-full max-w-full min-h-[340px] overflow-clip touch-none select-none bg-[var(--vp-canvas)]'
-                : 'relative flex-1 min-h-[340px] w-full max-w-full min-w-0 overflow-clip touch-none select-none bg-[var(--vp-canvas)]'
+                : compactMode
+                  ? 'relative flex-1 min-h-0 h-full w-full max-w-full min-w-0 overflow-clip touch-none select-none bg-[var(--vp-canvas)]'
+                  : 'relative flex-1 min-h-[340px] w-full max-w-full min-w-0 overflow-clip touch-none select-none bg-[var(--vp-canvas)]'
             }
           >
             <div
@@ -5645,9 +5676,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               className="smc-chart-host touch-none select-none absolute inset-0 w-full h-full z-[1] bg-[var(--vp-canvas)] overflow-clip"
             />
 
-            {/* Crisp Top-Left Chart Header Label (High-Contrast Slate #334155 in Light Mode) */}
-            <div className="pointer-events-none absolute top-2 left-2.5 z-[18] rounded-md bg-white/85 dark:bg-[#060911]/85 border border-slate-200/70 dark:border-slate-700/70 px-2 py-0.5 text-[11px] font-bold tracking-wide text-[#334155] dark:text-slate-200 shadow-2xs">
-              {symbolMeta.shortLabel} • {timeframe.toUpperCase()}
+            {/* Crisp Top-Left Chart Header Label with Live Candle Pip/Point Pill */}
+            <div className="pointer-events-none absolute top-2 left-2.5 z-[18] inline-flex items-center gap-2 rounded-md bg-white/90 dark:bg-[#060911]/90 border border-slate-200/80 dark:border-slate-700/80 px-2 py-0.5 text-[11px] font-bold tracking-wide text-[#334155] dark:text-slate-200 shadow-2xs">
+              <span>{symbolMeta.shortLabel} • {timeframe.toUpperCase()}</span>
+              <span className="font-mono-tabular text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                {(() => {
+                  const last = latestCandlesRef.current[latestCandlesRef.current.length - 1];
+                  if (!last) return '0.0 pips';
+                  const diff = last.close - last.open;
+                  const sign = diff >= 0 ? '+' : '';
+                  return activeSpec.pipSize > 0
+                    ? `${sign}${(diff / activeSpec.pipSize).toFixed(1)} pips`
+                    : `${sign}${diff.toFixed(symbolMeta.precision)} pts`;
+                })()}
+              </span>
             </div>
 
             {/* Interactive Drawing Suite Tap Layer */}
@@ -7058,7 +7100,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       </div>
 
       {/* Clean Single-Row [SELL | Lot 0.10 | BUY] Execution Bar + Trades Bar + Disclaimer */}
-      {!isFullScreen && (
+      {!isFullScreen && !compactMode && (
         <div className="shrink-0 w-full max-w-full overflow-hidden space-y-0.5">
           {isDepleted && (
             <div
@@ -7083,7 +7125,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             </div>
           )}
 
-          {(() => {
+          {!compactMode && (() => {
             const syncedPriceStr = formatTerminalPrice(livePriceRef.current ?? livePrice, symbolMeta.precision);
             return (
               <div
@@ -8238,7 +8280,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
       }
 
       // Deduplicate/prevent overlap on right price axis (keeping only 1 live price badge + clean trade badges)
-      const MIN_GAP = 19;
+      const MIN_GAP = 22;
       const minTop = 10;
       const maxTop = Math.max(minTop + MIN_GAP, pane.height - 12);
 

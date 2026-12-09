@@ -14,7 +14,7 @@ import {
 } from 'lightweight-charts';
 import { Check, ChevronDown, Crown, Lock, RefreshCw, Settings, Sparkles, Volume2, X, Zap } from 'lucide-react';
 import type { AppTab, ThemeMode } from '../types/news';
-import type { ExecuteOrderOptions, SmcSymbol, SmcTimeframe } from './ProSmcTerminal';
+import { ProSmcTerminal, type ExecuteOrderOptions, type SmcSymbol, type SmcTimeframe } from './ProSmcTerminal';
 import {
   DEMO_SYMBOL_SPECS,
   LOCKED_DEMO_LEVERAGE,
@@ -42,8 +42,7 @@ import {
 import { speakBriefingText } from '../utils/institutionalEngine';
 import { apiUrl, wsUrl } from '../utils/apiConfig';
 import type { AutoDrawingItem } from '../utils/autoDrawingsEngine';
-import { ChartCanvasOverlay } from './ChartCanvasOverlay';
-import { ChartCrosshairTooltip } from './ChartCrosshairTooltip';
+
 import { MarketSelectorModal, type MarketSelectorAsset } from './MarketSelectorModal';
 import { GoldBotSignalPanel } from './GoldBotSignalPanel';
 import {
@@ -103,6 +102,7 @@ interface AiSuiteViewProps {
   demoBalance: number;
   demoDefaultLot?: number;
   simMode?: BrokerSimMode;
+  onChangeDemoDefaultLot?: (lots: number) => void;
   onExecuteDemoOrder: (
     symbol: SmcSymbol,
     side: 'BUY' | 'SELL',
@@ -133,42 +133,43 @@ const AI_SUITE_ASSETS: Array<{
   label: string;
   category: AiAssetCategory;
   precision: number;
+  pipSize: number;
 }> = [
   // Metals & Oil
-  { symbol: 'XAUUSD', tvSymbol: 'OANDA:XAUUSD', label: 'XAU/USD · Gold', category: 'Metals & Oil', precision: 2 },
-  { symbol: 'XAGUSD', tvSymbol: 'OANDA:XAGUSD', label: 'XAG/USD · Silver', category: 'Metals & Oil', precision: 2 },
-  { symbol: 'USOIL', tvSymbol: 'TVC:USOIL', label: 'USOIL · Crude Oil', category: 'Metals & Oil', precision: 2 },
+  { symbol: 'XAUUSD', tvSymbol: 'OANDA:XAUUSD', label: 'XAU/USD · Gold', category: 'Metals & Oil', precision: 2, pipSize: 0.1 },
+  { symbol: 'XAGUSD', tvSymbol: 'OANDA:XAGUSD', label: 'XAG/USD · Silver', category: 'Metals & Oil', precision: 2, pipSize: 0.01 },
+  { symbol: 'USOIL', tvSymbol: 'TVC:USOIL', label: 'USOIL · Crude Oil', category: 'Metals & Oil', precision: 2, pipSize: 0.01 },
   // Forex
-  { symbol: 'EURUSD', tvSymbol: 'FX:EURUSD', label: 'EUR/USD', category: 'Forex', precision: 4 },
-  { symbol: 'GBPUSD', tvSymbol: 'FX:GBPUSD', label: 'GBP/USD', category: 'Forex', precision: 4 },
-  { symbol: 'USDJPY', tvSymbol: 'FX:USDJPY', label: 'USD/JPY', category: 'Forex', precision: 2 },
-  { symbol: 'AUDUSD', tvSymbol: 'FX:AUDUSD', label: 'AUD/USD', category: 'Forex', precision: 4 },
-  { symbol: 'USDCAD', tvSymbol: 'FX:USDCAD', label: 'USD/CAD', category: 'Forex', precision: 4 },
+  { symbol: 'EURUSD', tvSymbol: 'FX:EURUSD', label: 'EUR/USD', category: 'Forex', precision: 4, pipSize: 0.0001 },
+  { symbol: 'GBPUSD', tvSymbol: 'FX:GBPUSD', label: 'GBP/USD', category: 'Forex', precision: 4, pipSize: 0.0001 },
+  { symbol: 'USDJPY', tvSymbol: 'FX:USDJPY', label: 'USD/JPY', category: 'Forex', precision: 2, pipSize: 0.01 },
+  { symbol: 'AUDUSD', tvSymbol: 'FX:AUDUSD', label: 'AUD/USD', category: 'Forex', precision: 4, pipSize: 0.0001 },
+  { symbol: 'USDCAD', tvSymbol: 'FX:USDCAD', label: 'USD/CAD', category: 'Forex', precision: 4, pipSize: 0.0001 },
   // Indices
-  { symbol: 'US500', tvSymbol: 'FOREXCOM:SPXUSD', label: 'US500 · S&P 500', category: 'Indices', precision: 2 },
-  { symbol: 'US30', tvSymbol: 'TVC:DJI', label: 'US30 · Dow', category: 'Indices', precision: 2 },
-  { symbol: 'NAS100', tvSymbol: 'PEPPERSTONE:NAS100', label: 'NAS100 · Nasdaq', category: 'Indices', precision: 2 },
-  { symbol: 'NIFTY50', tvSymbol: 'NSE:NIFTY', label: 'NIFTY 50 · India', category: 'Indices', precision: 2 },
-  { symbol: 'BANKNIFTY', tvSymbol: 'NSE:BANKNIFTY', label: 'BANK NIFTY · India', category: 'Indices', precision: 2 },
+  { symbol: 'US500', tvSymbol: 'FOREXCOM:SPXUSD', label: 'US500 · S&P 500', category: 'Indices', precision: 2, pipSize: 0.1 },
+  { symbol: 'US30', tvSymbol: 'TVC:DJI', label: 'US30 · Dow', category: 'Indices', precision: 2, pipSize: 1 },
+  { symbol: 'NAS100', tvSymbol: 'PEPPERSTONE:NAS100', label: 'NAS100 · Nasdaq', category: 'Indices', precision: 2, pipSize: 0.5 },
+  { symbol: 'NIFTY50', tvSymbol: 'NSE:NIFTY', label: 'NIFTY 50 · India', category: 'Indices', precision: 2, pipSize: 1 },
+  { symbol: 'BANKNIFTY', tvSymbol: 'NSE:BANKNIFTY', label: 'BANK NIFTY · India', category: 'Indices', precision: 2, pipSize: 1 },
   // US Stocks
-  { symbol: 'AAPL', tvSymbol: 'NASDAQ:AAPL', label: 'AAPL · Apple', category: 'US Stocks', precision: 2 },
-  { symbol: 'TSLA', tvSymbol: 'NASDAQ:TSLA', label: 'TSLA · Tesla', category: 'US Stocks', precision: 2 },
-  { symbol: 'NVDA', tvSymbol: 'NASDAQ:NVDA', label: 'NVDA · Nvidia', category: 'US Stocks', precision: 2 },
-  { symbol: 'MSFT', tvSymbol: 'NASDAQ:MSFT', label: 'MSFT · Microsoft', category: 'US Stocks', precision: 2 },
-  { symbol: 'AMZN', tvSymbol: 'NASDAQ:AMZN', label: 'AMZN · Amazon', category: 'US Stocks', precision: 2 },
-  { symbol: 'META', tvSymbol: 'NASDAQ:META', label: 'META · Meta', category: 'US Stocks', precision: 2 },
+  { symbol: 'AAPL', tvSymbol: 'NASDAQ:AAPL', label: 'AAPL · Apple', category: 'US Stocks', precision: 2, pipSize: 0.01 },
+  { symbol: 'TSLA', tvSymbol: 'NASDAQ:TSLA', label: 'TSLA · Tesla', category: 'US Stocks', precision: 2, pipSize: 0.01 },
+  { symbol: 'NVDA', tvSymbol: 'NASDAQ:NVDA', label: 'NVDA · Nvidia', category: 'US Stocks', precision: 2, pipSize: 0.01 },
+  { symbol: 'MSFT', tvSymbol: 'NASDAQ:MSFT', label: 'MSFT · Microsoft', category: 'US Stocks', precision: 2, pipSize: 0.01 },
+  { symbol: 'AMZN', tvSymbol: 'NASDAQ:AMZN', label: 'AMZN · Amazon', category: 'US Stocks', precision: 2, pipSize: 0.01 },
+  { symbol: 'META', tvSymbol: 'NASDAQ:META', label: 'META · Meta', category: 'US Stocks', precision: 2, pipSize: 0.01 },
   // Indian Stocks
-  { symbol: 'RELIANCE', tvSymbol: 'NSE:RELIANCE', label: 'RELIANCE · NSE', category: 'Indian Stocks', precision: 2 },
-  { symbol: 'TCS', tvSymbol: 'NSE:TCS', label: 'TCS · NSE', category: 'Indian Stocks', precision: 2 },
-  { symbol: 'HDFCBANK', tvSymbol: 'NSE:HDFCBANK', label: 'HDFCBANK · NSE', category: 'Indian Stocks', precision: 2 },
-  { symbol: 'INFY', tvSymbol: 'NSE:INFY', label: 'INFY · NSE', category: 'Indian Stocks', precision: 2 },
-  { symbol: 'TATAMOTORS', tvSymbol: 'NSE:TATAMOTORS', label: 'TATAMOTORS · NSE', category: 'Indian Stocks', precision: 2 },
+  { symbol: 'RELIANCE', tvSymbol: 'NSE:RELIANCE', label: 'RELIANCE · NSE', category: 'Indian Stocks', precision: 2, pipSize: 0.1 },
+  { symbol: 'TCS', tvSymbol: 'NSE:TCS', label: 'TCS · NSE', category: 'Indian Stocks', precision: 2, pipSize: 0.1 },
+  { symbol: 'HDFCBANK', tvSymbol: 'NSE:HDFCBANK', label: 'HDFCBANK · NSE', category: 'Indian Stocks', precision: 2, pipSize: 0.1 },
+  { symbol: 'INFY', tvSymbol: 'NSE:INFY', label: 'INFY · NSE', category: 'Indian Stocks', precision: 2, pipSize: 0.1 },
+  { symbol: 'TATAMOTORS', tvSymbol: 'NSE:TATAMOTORS', label: 'TATAMOTORS · NSE', category: 'Indian Stocks', precision: 2, pipSize: 0.1 },
   // Crypto
-  { symbol: 'BTCUSDT', tvSymbol: 'BINANCE:BTCUSDT', label: 'BTC/USD · Bitcoin', category: 'Crypto', precision: 2 },
-  { symbol: 'ETHUSDT', tvSymbol: 'BINANCE:ETHUSDT', label: 'ETH/USD · Ethereum', category: 'Crypto', precision: 2 },
-  { symbol: 'SOLUSDT', tvSymbol: 'BINANCE:SOLUSDT', label: 'SOL/USD · Solana', category: 'Crypto', precision: 2 },
-  { symbol: 'BNBUSDT', tvSymbol: 'BINANCE:BNBUSDT', label: 'BNB/USD · BNB', category: 'Crypto', precision: 2 },
-  { symbol: 'XRPUSDT', tvSymbol: 'BINANCE:XRPUSDT', label: 'XRP/USD · Ripple', category: 'Crypto', precision: 4 },
+  { symbol: 'BTCUSDT', tvSymbol: 'BINANCE:BTCUSDT', label: 'BTC/USD · Bitcoin', category: 'Crypto', precision: 2, pipSize: 1 },
+  { symbol: 'ETHUSDT', tvSymbol: 'BINANCE:ETHUSDT', label: 'ETH/USD · Ethereum', category: 'Crypto', precision: 2, pipSize: 0.1 },
+  { symbol: 'SOLUSDT', tvSymbol: 'BINANCE:SOLUSDT', label: 'SOL/USD · Solana', category: 'Crypto', precision: 2, pipSize: 0.01 },
+  { symbol: 'BNBUSDT', tvSymbol: 'BINANCE:BNBUSDT', label: 'BNB/USD · BNB', category: 'Crypto', precision: 2, pipSize: 0.1 },
+  { symbol: 'XRPUSDT', tvSymbol: 'BINANCE:XRPUSDT', label: 'XRP/USD · Ripple', category: 'Crypto', precision: 4, pipSize: 0.0001 },
 ];
 
 const AI_ASSET_CATEGORY_ORDER: AiAssetCategory[] = [
@@ -512,8 +513,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   demoPositions = [],
   demoBalance,
   demoMetrics,
+  demoDefaultLot = 0.1,
   simMode = 'real',
+  onChangeDemoDefaultLot,
   onExecuteDemoOrder,
+  onPlaceLimitOrder,
+  onPartialCloseDemoPosition,
+  onUpdateDemoPositionTpSl,
+  onCloseDemoPosition,
   onApplyAiSetupToTerminal,
   liveSymbolPrices,
 }) => {
@@ -688,8 +695,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       const scaleMinW = width < 400 ? 74 : 86;
       const plotWidth = Math.max(120, width - scaleMinW);
       const rightPad = 1;
-      const visibleBars = Math.min(total, 54);
-      const idealSpacing = Math.max(5.5, Math.min(13, plotWidth / (visibleBars + rightPad)));
+      const visibleBars = Math.min(total, 40);
+      const idealSpacing = Math.max(9, Math.min(14, plotWidth / (visibleBars + rightPad)));
       const fitCount = Math.max(12, Math.min(total, Math.floor(plotWidth / idealSpacing) - rightPad));
 
       chart.timeScale().applyOptions({
@@ -701,7 +708,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       chart.priceScale('right').applyOptions({
         autoScale: true,
         minimumWidth: scaleMinW,
-        scaleMargins: { top: 0.20, bottom: 0.20 },
+        scaleMargins: { top: 0.15, bottom: 0.15 },
       });
 
       isProgrammaticRangeRef.current = true;
@@ -725,6 +732,50 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       axisSyncRef.current?.();
     });
   }, []);
+
+  const updateVisiblePriceScale = useCallback(() => {
+    const chart = chartApiRef.current;
+    const series = candleSeriesRef.current;
+    const allCandles = candlesRef.current;
+    if (!chart || !series || allCandles.length === 0 || manualPriceScaleRef.current || isDraggingPriceAxisRef.current) return;
+
+    const logicalRange = chart.timeScale().getVisibleLogicalRange();
+    if (!logicalRange) return;
+
+    const fromIdx = Math.max(0, Math.floor(logicalRange.from));
+    const toIdx = Math.min(allCandles.length - 1, Math.ceil(logicalRange.to));
+
+    let minP = Infinity;
+    let maxP = -Infinity;
+
+    for (let i = fromIdx; i <= toIdx; i++) {
+      const c = allCandles[i];
+      if (c) {
+        if (c.low < minP) minP = c.low;
+        if (c.high > maxP) maxP = c.high;
+      }
+    }
+
+    if (minP !== Infinity && maxP !== -Infinity && maxP > minP) {
+      const span = maxP - minP;
+      const padding = Math.max(span * 0.10, 0.0001);
+      try {
+        chart.priceScale('right').applyOptions({ autoScale: false });
+        chart.priceScale('right').setVisibleRange({
+          from: minP - padding,
+          to: maxP + padding,
+        });
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (candles.length > 0) {
+      updateVisiblePriceScale();
+    }
+  }, [candles, timeframe, symbol, updateVisiblePriceScale]);
 
   useEffect(() => {
     const syncCountdown = () => {
@@ -761,8 +812,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         attributionLogo: false,
       },
       grid: {
-        vertLines: { color: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(148, 163, 184, 0.14)' },
-        horzLines: { color: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(148, 163, 184, 0.14)' },
+        vertLines: { color: isDark ? '#1E293B' : '#E2E8F0' },
+        horzLines: { color: isDark ? '#1E293B' : '#E2E8F0' },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
@@ -1224,6 +1275,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     chart.timeScale().subscribeVisibleLogicalRangeChange((logicalRange) => {
       if (chartDisposed || chartApiRef.current !== chart) return;
       scheduleOverlay();
+      updateVisiblePriceScale();
       const totalBars = candlesRef.current.length;
       if (logicalRange && totalBars > 0 && historicalLoadedRef.current) {
         const canTrackUserScroll = !isProgrammaticRangeRef.current && hasUserInteractedRef.current;
@@ -1277,8 +1329,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       const scaleMinW = w < 400 ? 64 : 78;
       const plotWidth = Math.max(120, w - scaleMinW);
       const rightPad = 2;
-      const visibleBars = Math.min(totalBars, 54);
-      const idealSpacing = Math.max(5.5, Math.min(12, plotWidth / (visibleBars + rightPad)));
+      const visibleBars = Math.min(totalBars, 40);
+      const idealSpacing = Math.max(9, Math.min(14, plotWidth / (visibleBars + rightPad)));
       const fitCount = Math.max(12, Math.min(totalBars, Math.floor(plotWidth / idealSpacing) - rightPad));
       chart.timeScale().applyOptions({
         barSpacing: idealSpacing,
@@ -3317,16 +3369,11 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         lastAutoscaleBoundsSigRef.current = boundsSig;
         try {
           const cw = Math.floor(chartContainerRef.current?.clientWidth || 360);
-          chart.priceScale('right').applyOptions({ autoScale: false });
           chart.priceScale('right').applyOptions({
-            autoScale: true,
+            autoScale: false,
             minimumWidth: cw < 400 ? 74 : 86,
-            scaleMargins: { top: 0.20, bottom: 0.20 },
           });
-          series.priceScale().applyOptions({
-            autoScale: true,
-            scaleMargins: { top: 0.20, bottom: 0.20 },
-          });
+          updateVisiblePriceScale();
         } catch {
           // ignore
         }
@@ -3592,8 +3639,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     <div className="h-full w-full max-w-full flex-1 min-h-0 flex flex-col justify-between gap-0.5 sm:gap-1 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-y-auto overflow-x-clip md:overflow-clip no-scrollbar">
       {/* 1. Compact Responsive Toolbar: Pair + Price + Status + Settings + Voice + Scan */}
       <div className="w-full max-w-full overflow-hidden rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B] px-2 sm:px-3 py-1 sm:py-1.5 shrink-0 shadow-[var(--vp-card-shadow)] space-y-0.5 sm:space-y-1">
-        <div className="flex items-center justify-between gap-1.5 min-w-0 w-full">
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        <div className="flex items-center justify-between gap-3 sm:gap-5 min-w-0 w-full">
+          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
             <button
               type="button"
               aria-label="AI Analysis trading pair"
@@ -3630,6 +3677,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               className="hidden lg:inline-block px-1 text-[10.5px] font-mono-tabular font-normal text-slate-500 dark:text-slate-400 whitespace-nowrap"
             >
               Range: {lastCandle ? Math.max(0, lastCandle.high - lastCandle.low).toFixed(activeAssetSpec.precision) : '0.00'} pts
+            </span>
+
+            <span className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-[#334155] bg-slate-100 dark:bg-[#0F172A] px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap shrink-0">
+              Candle: {activeAssetSpec.pipSize > 0 ? `${((lastCandle ? Math.abs(lastCandle.high - lastCandle.low) : 0) / activeAssetSpec.pipSize).toFixed(1)} pips` : `$${(lastCandle ? Math.abs(lastCandle.high - lastCandle.low) : 0).toFixed(activeAssetSpec.precision)}`}
             </span>
           </div>
 
@@ -3725,86 +3776,23 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         </div>
       </div>
 
-      {/* 2. Taller & Responsive AI Candlestick Chart Stage */}
-      <div
-        style={{ touchAction: 'none' }}
-        className="relative w-full max-w-full flex-1 min-h-[132px] sm:min-h-[200px] rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#060911] overflow-clip touch-none select-none shadow-[var(--vp-card-shadow)]"
-      >
-        <div
-          ref={chartContainerRef}
-          style={{ touchAction: 'none' }}
-          onMouseDown={(e) => {
-            if (e.button === 0) {
-              isMouseDraggingRef.current = true;
-              isInteractingRef.current = true;
-            }
-          }}
-          onMouseMove={() => {
-            if (isMouseDraggingRef.current) {
-              overlayRedrawRef.current?.();
-            }
-          }}
-          onMouseUp={() => {
-            isMouseDraggingRef.current = false;
-            isInteractingRef.current = false;
-            overlayRedrawRef.current?.();
-          }}
-          className="smc-chart-host touch-none select-none absolute inset-0 w-full h-full overflow-clip"
-        />
-
-        {/* Crisp Top-Left Chart Header Label (#334155 Dark Slate in Light Mode) */}
-        <div className="pointer-events-none absolute top-2 left-2.5 z-[18] rounded-md bg-white/85 dark:bg-[#060911]/85 border border-slate-200/70 dark:border-slate-700/70 px-2 py-0.5 text-[11px] font-bold tracking-wide text-[#334155] dark:text-slate-200 shadow-2xs">
-          {activeAssetSpec.label.split('·')[0].trim()} • {timeframe.toUpperCase()}
-        </div>
-
-        <ChartCanvasOverlay
-          redrawRef={overlayRedrawRef}
-          chart={chartApiRef.current}
-          candleSeries={candleSeriesRef.current}
-          candles={candles}
-          candlesRef={candlesRef}
-          onTapAiEntry={handleExecuteAiTrade}
-          symbol={symbol}
-          timeframe={timeframe}
-          structure={null}
-          autoDrawings={EMPTY_AUTO_DRAWINGS}
-          selectedAutoDrawingId={null}
-          bbUpper={EMPTY_NUM_ARRAY}
-          bbLower={EMPTY_NUM_ARRAY}
-          showBollinger={false}
-          showVolumeProfile={false}
-          showSupportResistance={false}
-          showPatterns={false}
-          showSwingLabels={false}
-          showBosChoch={false}
-          showKeyLevels={false}
-          showLiquidityPools={false}
-          showLiquidityHeatmap={true}
-          showFibWaves={false}
-          showGhostCandles={false}
-          aiTradeSetup={
-            hasActivePosition
-              ? null
-              : {
-                  actionable: vipSignal.actionable,
-                  direction: vipSignal.direction,
-                  entry: vipSignal.entry,
-                  sl: vipSignal.sl,
-                  tp1: vipSignal.tp1,
-                  tp2: vipSignal.tp2,
-                  isLocked: isSignalLocked,
-                }
-          }
-          precision={activeAssetSpec.precision}
+      {/* 2. Unified Pro SMC Candlestick Chart Stage */}
+      <div className="relative w-full max-w-full flex-1 min-h-[160px] sm:min-h-[240px] rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#060911] overflow-clip shadow-[var(--vp-card-shadow)]">
+        <ProSmcTerminal
+          compactMode={true}
+          externalSymbol={symbol}
+          externalTvSymbol={activeAssetSpec.tvSymbol}
+          externalTimeframe={timeframe}
           themeMode={themeMode}
-          livePrice={latestClose}
-          livePriceRef={livePriceRef}
-          isBullTick={isBullBar}
-          isBullTickRef={isBullTickRef}
+          demoPositions={demoPositions}
           simMode={simMode}
-          hideBidAskLines={true}
-          hideWatermark={true}
-          keySupportResistance={keySrZones}
+          liveSymbolPrices={liveSymbolPrices}
+          onExecuteDemoOrder={onExecuteDemoOrder}
+          onPlaceLimitOrder={onPlaceLimitOrder}
+          onCloseDemoPosition={onCloseDemoPosition}
+          onPartialCloseDemoPosition={onPartialCloseDemoPosition}
+          onUpdateDemoPositionTpSl={onUpdateDemoPositionTpSl}
+          onChangeDemoDefaultLot={onChangeDemoDefaultLot}
         />
 
         {/* Crisp Green Confirmation Toast when ENTRY or EXECUTE AI TRADE is tapped */}
@@ -3817,70 +3805,6 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             <Check className="h-3.5 w-3.5 shrink-0 text-white" />
             <span className="truncate">{tradeToast}</span>
           </div>
-        )}
-
-        {/* Anti-Overlap Right Y-Axis Price Labels (Active Position Badge or Setup Preview) */}
-        <AiAxisBadgesOverlay
-          syncRef={axisSyncRef}
-          chart={chartApiRef.current}
-          candleSeries={candleSeriesRef.current}
-          symbol={symbol}
-          simMode={simMode}
-          livePrice={latestClose}
-          livePriceRef={livePriceRef}
-          isBullBar={isBullBar}
-          isBullTickRef={isBullTickRef}
-          actionable={!hasActivePosition && vipSignal.actionable}
-          activePositions={activeSymbolPositions}
-          entryPrice={vipSignal.entry}
-          slPrice={vipSignal.sl}
-          tp1Price={vipSignal.tp1}
-          tp2Price={vipSignal.tp2}
-          isLocked={isSignalLocked}
-          precision={activeAssetSpec.precision}
-          isDark={isDark}
-          onTapAiEntry={handleExecuteAiTrade}
-        />
-
-        {/* High-Contrast Floating Data Grid Tooltip for Hovered Candle OHLC & Range */}
-        <ChartCrosshairTooltip
-          chart={chartApiRef.current}
-          candleSeries={candleSeriesRef.current}
-          candles={candles}
-          precision={activeAssetSpec.precision}
-          containerRef={chartContainerRef}
-        />
-
-        {/* Bottom-Left Candle Close Countdown & Live Snap Pill Positioned Clearly Above Time Axis */}
-        <div className="absolute bottom-8 left-2 z-20 flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-[#334155] bg-white/95 dark:bg-[#1E293B]/95 px-2.5 py-1 text-[10.5px] font-mono-tabular font-medium text-slate-700 dark:text-slate-200 shadow-sm">
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              isMarketOpenForSymbol(symbol) ? 'bg-[#059669] animate-pulse' : 'bg-slate-400'
-            }`}
-          />
-          <span ref={countdownTextRef}>
-            {isMarketOpenForSymbol(symbol) ? `Close ${formatMmSs(getCandleRemainingSec(timeframe))}` : 'CLOSED'}
-          </span>
-          <button
-            type="button"
-            onClick={() => fitRecentCandles()}
-            aria-label="Snap to live candle"
-            className="ml-1 rounded-md bg-slate-100 dark:bg-[#0F172A] px-1.5 py-0.5 text-[10px] font-medium text-[#1D4ED8] dark:text-blue-400 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
-          >
-            Live
-          </button>
-        </div>
-
-        {/* Floating Bottom-Right 'Reset / Live →' Pill When Scrolled Into History */}
-        {isScrolledHistory && (
-          <button
-            type="button"
-            onClick={() => fitRecentCandles()}
-            aria-label="Reset zoom and jump to live candle"
-            className="vp-pill-btn absolute bottom-8 right-[86px] z-20 inline-flex items-center gap-1 rounded-full border border-slate-200 dark:border-[#334155] bg-white/95 dark:bg-[#1E293B]/95 px-3 py-1 text-[11px] font-medium text-slate-800 dark:text-slate-100 shadow-md backdrop-blur-md hover:bg-slate-900 hover:text-white cursor-pointer whitespace-nowrap"
-          >
-            <span>Reset / Live →</span>
-          </button>
         )}
       </div>
 
@@ -4450,466 +4374,4 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   );
 };
 
-interface AiAxisBadgesOverlayProps {
-  syncRef: React.MutableRefObject<((overridePrice?: number, overrideBull?: boolean) => void) | null>;
-  chart: IChartApi | null;
-  candleSeries: ISeriesApi<'Candlestick', Time> | null;
-  symbol: SmcSymbol;
-  simMode?: BrokerSimMode;
-  livePrice: number | null;
-  livePriceRef?: React.MutableRefObject<number | null>;
-  isBullBar: boolean;
-  isBullTickRef?: React.MutableRefObject<boolean>;
-  actionable: boolean;
-  activePositions?: DemoPosition[];
-  entryPrice: number | null;
-  slPrice: number | null;
-  tp1Price: number | null;
-  tp2Price: number | null;
-  isLocked: boolean;
-  precision: number;
-  isDark?: boolean;
-  onTapAiEntry?: () => void;
-}
 
-const AiAxisBadgesOverlay: React.FC<AiAxisBadgesOverlayProps> = ({
-  syncRef,
-  chart,
-  candleSeries,
-  symbol,
-  simMode = 'real',
-  livePrice,
-  livePriceRef,
-  isBullBar,
-  isBullTickRef,
-  actionable,
-  activePositions = [],
-  entryPrice,
-  slPrice,
-  tp1Price,
-  tp2Price,
-  isLocked,
-  precision,
-  isDark = false,
-  onTapAiEntry,
-}) => {
-  const liveBadgeRef = useRef<HTMLDivElement | null>(null);
-  const [layout, setLayout] = useState<{
-    paneWidth: number;
-    scaleWidth: number;
-    badges: Array<{
-      key: string;
-      y: number;
-      bg: string;
-      textColor: string;
-      text: string;
-      zIndex: number;
-    }>;
-    posPills: Array<{
-      key: string;
-      y: number;
-      side: 'BUY' | 'SELL';
-      lots: number;
-    }>;
-  }>({ paneWidth: 0, scaleWidth: 74, badges: [], posPills: [] });
-
-  const staticBadgesRef = useRef<
-    Array<{
-      key: string;
-      y: number;
-      bg: string;
-      textColor: string;
-      text: string;
-      zIndex: number;
-    }>
-  >([]);
-
-  const propsRef = useRef({
-    chart,
-    candleSeries,
-    symbol,
-    simMode,
-    livePrice,
-    isBullBar,
-    actionable,
-    activePositions,
-    entryPrice,
-    slPrice,
-    tp1Price,
-    tp2Price,
-    isLocked,
-    precision,
-    onTapAiEntry,
-  });
-  propsRef.current = {
-    chart,
-    candleSeries,
-    symbol,
-    simMode,
-    livePrice,
-    isBullBar,
-    actionable,
-    activePositions,
-    entryPrice,
-    slPrice,
-    tp1Price,
-    tp2Price,
-    isLocked,
-    precision,
-    onTapAiEntry,
-  };
-
-  const syncLiveBadgeDom = useCallback(
-    (
-      paneWidth: number,
-      paneHeight: number,
-      scaleWidth: number,
-      overridePrice?: number,
-      overrideBull?: boolean
-    ) => {
-      const el = liveBadgeRef.current;
-      if (!el) return;
-      const p = propsRef.current;
-      const s = p.candleSeries;
-      const lp = overridePrice ?? livePriceRef?.current ?? p.livePrice;
-      const bull = overrideBull ?? isBullTickRef?.current ?? p.isBullBar;
-
-      const hideAll = () => {
-        if (el.style.display !== 'none') el.style.display = 'none';
-      };
-
-      if (!s || lp === null || !Number.isFinite(lp) || paneWidth <= 0 || paneHeight <= 0 || scaleWidth < 24) {
-        hideAll();
-        return;
-      }
-
-      const rawY = s.priceToCoordinate(lp);
-      if (rawY === null || !Number.isFinite(Number(rawY))) {
-        hideAll();
-        return;
-      }
-
-      const minTop = 10;
-      const maxTop = Math.max(26, paneHeight - 10);
-      const occupiedYs: number[] = staticBadgesRef.current.map((b) => b.y);
-      const gap = Math.min(22, Math.max(17, Math.floor((maxTop - minTop) / Math.max(1, occupiedYs.length + 1))));
-      const baseY = Math.max(minTop, Math.min(maxTop, Number(rawY)));
-      let y = baseY;
-      const collidesAt = (cand: number, ys: number[]) =>
-        ys.some((used) => Math.abs(used - cand) < gap);
-
-      if (collidesAt(y, occupiedYs)) {
-        let found = false;
-        for (let step = 1; step <= 10; step += 1) {
-          const up = baseY - step * gap;
-          if (up >= minTop && !collidesAt(up, occupiedYs)) {
-            y = up;
-            found = true;
-            break;
-          }
-          const down = baseY + step * gap;
-          if (down <= maxTop && !collidesAt(down, occupiedYs)) {
-            y = down;
-            found = true;
-            break;
-          }
-        }
-        if (!found) {
-          let bestDist = Infinity;
-          for (let cand = minTop; cand <= maxTop; cand += 4) {
-            if (!collidesAt(cand, occupiedYs)) {
-              const dist = Math.abs(cand - baseY);
-              if (dist < bestDist) {
-                bestDist = dist;
-                y = cand;
-              }
-            }
-          }
-        }
-      }
-
-      const left = Math.floor(paneWidth) + 3;
-      const badgeW = Math.max(46, Math.min(scaleWidth - 4, scaleWidth - 5));
-      const wStr = `${badgeW}px`;
-      const nextTransform = `translate3d(${left}px, ${Math.round(y - 7.5)}px, 0)`;
-      const nextBg = bull ? '#10B981' : '#F43F5E';
-      const nextTxt = lp.toFixed(p.precision);
-
-      if (el.style.display !== 'flex') el.style.display = 'flex';
-      if (el.style.transform !== nextTransform) el.style.transform = nextTransform;
-      if (el.style.width !== wStr) el.style.width = wStr;
-      if (el.style.backgroundColor !== nextBg) el.style.backgroundColor = nextBg;
-      if (el.textContent !== nextTxt) el.textContent = nextTxt;
-    },
-    [livePriceRef, isBullTickRef]
-  );
-
-  const lastLayoutSigRef = useRef<string>('');
-  const recompute = useCallback(
-    (overridePrice?: number, overrideBull?: boolean) => {
-      const p = propsRef.current;
-      const c = p.chart;
-      const s = p.candleSeries;
-      if (!c || !s) return;
-      const pane = c.paneSize(0);
-      const scaleWidth = c.priceScale('right').width();
-      if (!pane || pane.width <= 0 || pane.height <= 0 || scaleWidth < 24) return;
-
-      const minTop = 10;
-      const maxTop = Math.max(26, pane.height - 10);
-      const placed: Array<{
-        key: string;
-        y: number;
-        bg: string;
-        textColor: string;
-        text: string;
-        zIndex: number;
-      }> = [];
-      const posPills: Array<{
-        key: string;
-        y: number;
-        side: 'BUY' | 'SELL';
-        lots: number;
-      }> = [];
-
-      const candidates: Array<{
-        key: string;
-        price: number;
-        bg: string;
-        textColor: string;
-        text: string;
-        zIndex: number;
-      }> = [];
-
-      if (p.activePositions.length > 0) {
-        for (const pos of p.activePositions.slice(0, 6)) {
-          const entryCoord = s.priceToCoordinate(pos.entryPrice);
-          if (entryCoord !== null && Number.isFinite(Number(entryCoord))) {
-            const rawEY = Number(entryCoord);
-            if (rawEY >= -14 && rawEY <= pane.height + 14) {
-              posPills.push({
-                key: `pos-pill-${pos.id}`,
-                y: Math.max(minTop, Math.min(maxTop, rawEY)),
-                side: pos.side,
-                lots: pos.lots,
-              });
-            }
-          }
-          candidates.push({
-            key: `pos-entry-${pos.id}`,
-            price: pos.entryPrice,
-            bg: pos.side === 'BUY' ? '#10B981' : '#EF4444',
-            textColor: '#FFFFFF',
-            text: pos.entryPrice.toFixed(p.precision),
-            zIndex: 27,
-          });
-          if (typeof pos.sl === 'number' && Number.isFinite(pos.sl)) {
-            candidates.push({
-              key: `pos-sl-${pos.id}`,
-              price: pos.sl,
-              bg: '#F43F5E',
-              textColor: '#FFFFFF',
-              text: pos.sl.toFixed(p.precision),
-              zIndex: 26,
-            });
-          }
-          if (typeof pos.tp === 'number' && Number.isFinite(pos.tp)) {
-            candidates.push({
-              key: `pos-tp-${pos.id}`,
-              price: pos.tp,
-              bg: '#10B981',
-              textColor: '#FFFFFF',
-              text: pos.tp.toFixed(p.precision),
-              zIndex: 26,
-            });
-          }
-        }
-      } else if (p.actionable && p.entryPrice !== null) {
-        candidates.push({
-          key: 'ai-entry',
-          price: p.entryPrice,
-          bg: '#2563EB',
-          textColor: '#FFFFFF',
-          text: `${p.entryPrice.toFixed(p.precision)}`,
-          zIndex: 27,
-        });
-
-        if (!p.isLocked && p.slPrice !== null && p.tp1Price !== null && p.tp2Price !== null) {
-          candidates.push(
-            {
-              key: 'ai-sl',
-              price: p.slPrice,
-              bg: '#F43F5E',
-              textColor: '#FFFFFF',
-              text: p.slPrice.toFixed(p.precision),
-              zIndex: 26,
-            },
-            {
-              key: 'ai-tp1',
-              price: p.tp1Price,
-              bg: '#10B981',
-              textColor: '#FFFFFF',
-              text: p.tp1Price.toFixed(p.precision),
-              zIndex: 26,
-            },
-            {
-              key: 'ai-tp2',
-              price: p.tp2Price,
-              bg: '#047857',
-              textColor: '#FFFFFF',
-              text: p.tp2Price.toFixed(p.precision),
-              zIndex: 26,
-            }
-          );
-        }
-      }
-
-      const rawItems = candidates
-        .map((item) => {
-          if (!Number.isFinite(item.price)) return null;
-          const coord = s.priceToCoordinate(item.price);
-          if (coord === null || !Number.isFinite(Number(coord))) return null;
-          const rawY = Number(coord);
-          if (rawY < -14 || rawY > pane.height + 14) return null;
-          return {
-            ...item,
-            y: Math.max(minTop, Math.min(maxTop, rawY)),
-          };
-        })
-        .filter((item): item is NonNullable<typeof item> => item !== null)
-        .sort((a, b) => a.y - b.y);
-
-      const minGap = Math.min(22, Math.max(17, Math.floor((maxTop - minTop) / Math.max(1, rawItems.length + 1))));
-
-      for (let i = 1; i < rawItems.length; i += 1) {
-        if (rawItems[i].y - rawItems[i - 1].y < minGap) {
-          rawItems[i].y = rawItems[i - 1].y + minGap;
-        }
-      }
-      if (rawItems.length > 0 && rawItems[rawItems.length - 1].y > maxTop) {
-        rawItems[rawItems.length - 1].y = maxTop;
-        for (let i = rawItems.length - 2; i >= 0; i -= 1) {
-          if (rawItems[i + 1].y - rawItems[i].y < minGap) {
-            rawItems[i].y = Math.max(minTop, rawItems[i + 1].y - minGap);
-          }
-        }
-      }
-
-      for (const item of rawItems) {
-        placed.push({
-          key: item.key,
-          y: item.y,
-          bg: item.bg,
-          textColor: item.textColor,
-          text: item.text,
-          zIndex: item.zIndex,
-        });
-      }
-
-      staticBadgesRef.current = placed;
-      const pw = Math.floor(pane.width);
-      const sw = Math.floor(scaleWidth);
-      syncLiveBadgeDom(pw, pane.height, sw, overridePrice, overrideBull);
-
-      const nextSig = `${pw}:${sw}:${placed.map((b) => `${b.key}:${Math.round(b.y)}:${b.bg}:${b.text}`).join('|')}:${posPills.map((pp) => `${pp.key}:${Math.round(pp.y)}:${pp.side}:${pp.lots}`).join('|')}`;
-      if (lastLayoutSigRef.current === nextSig) return;
-      lastLayoutSigRef.current = nextSig;
-
-      setLayout({
-        paneWidth: pw,
-        scaleWidth: sw,
-        badges: placed,
-        posPills,
-      });
-    },
-    [syncLiveBadgeDom]
-  );
-
-  useEffect(() => {
-    syncRef.current = recompute;
-    recompute();
-    return () => {
-      if (syncRef.current === recompute) syncRef.current = null;
-    };
-  }, [syncRef, recompute, chart, candleSeries, symbol, simMode, actionable, activePositions, entryPrice, slPrice, tp1Price, tp2Price, isLocked, precision]);
-
-  const badgeW = Math.max(46, Math.min(layout.scaleWidth - 4, layout.scaleWidth - 5));
-  const haloColor = isDark ? '#060911' : '#FFFFFF';
-
-  return (
-    <div className="pointer-events-none absolute inset-0 z-[28] overflow-hidden">
-      {layout.paneWidth > 0 &&
-        layout.posPills.map((pp) => {
-          const clr = pp.side === 'BUY' ? '#10B981' : '#EF4444';
-          return (
-            <div
-              key={pp.key}
-              style={{
-                transform: `translate3d(6px, ${Math.round(pp.y - 7.5)}px, 0)`,
-                borderColor: clr,
-              }}
-              className="pointer-events-none absolute top-0 left-0 inline-flex h-[15px] items-center rounded-[3px] border bg-white/95 dark:bg-[#0F172A]/95 px-1.5 font-mono-tabular text-[8px] font-bold leading-none shadow-xs"
-            >
-              <span className="pr-1 font-extrabold" style={{ color: clr }}>
-                {pp.side}
-              </span>
-              <span className="text-slate-800 dark:text-slate-100">{pp.lots.toFixed(2)}</span>
-            </div>
-          );
-        })}
-      {layout.paneWidth > 0 &&
-        layout.badges.map((b) =>
-          b.key === 'ai-entry' && onTapAiEntry ? (
-            <button
-              key={b.key}
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onTouchStart={(e) => e.stopPropagation()}
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onTapAiEntry();
-              }}
-              aria-label="Execute AI Setup at Locked Entry"
-              style={{
-                transform: `translate3d(${layout.paneWidth + 3}px, ${Math.round(b.y - 7.5)}px, 0)`,
-                width: `${badgeW}px`,
-                backgroundColor: b.bg,
-                color: b.textColor,
-                zIndex: b.zIndex,
-                boxShadow: `0 0 0 2.5px ${haloColor}`,
-              }}
-              className="pointer-events-auto cursor-pointer absolute top-0 left-0 flex h-[15px] items-center justify-center rounded-[3px] px-1 font-mono-tabular text-[8px] font-semibold leading-none whitespace-nowrap hover:brightness-105 active:scale-95"
-            >
-              {b.text}
-            </button>
-          ) : (
-            <div
-              key={b.key}
-              style={{
-                transform: `translate3d(${layout.paneWidth + 3}px, ${Math.round(b.y - 7.5)}px, 0)`,
-                width: `${badgeW}px`,
-                backgroundColor: b.bg,
-                color: b.textColor,
-                zIndex: b.zIndex,
-                boxShadow: `0 0 0 2.5px ${haloColor}`,
-              }}
-              className="pointer-events-none absolute top-0 left-0 flex h-[15px] items-center justify-center rounded-[3px] px-1 font-mono-tabular text-[8px] font-semibold leading-none whitespace-nowrap"
-            >
-              {b.text}
-            </div>
-          )
-        )}
-      <div
-        ref={liveBadgeRef}
-        style={{
-          color: '#FFFFFF',
-          zIndex: 28,
-          boxShadow: `0 0 0 2.5px ${haloColor}`,
-          display: 'none',
-        }}
-        className="pointer-events-none absolute top-0 left-0 flex h-[15px] items-center justify-center rounded-[3px] px-1 font-mono-tabular text-[8px] font-semibold leading-none whitespace-nowrap will-change-transform"
-      />
-    </div>
-  );
-};

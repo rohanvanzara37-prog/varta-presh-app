@@ -1830,6 +1830,7 @@ export default function App() {
             onPartialCloseDemoPosition={handlePartialCloseDemoPosition}
             onUpdateDemoPositionTpSl={handleUpdateDemoPositionTpSl}
             onCloseDemoPosition={handleCloseDemoPosition}
+            onChangeDemoDefaultLot={handleChangeDemoDefaultLot}
             onApplyAiSetupToTerminal={(_setup, sym) => {
               const tvMap: Record<string, string> = {
                 XAUUSD: 'OANDA:XAUUSD',
