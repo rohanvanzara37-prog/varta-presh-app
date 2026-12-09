@@ -71,7 +71,6 @@ import {
   calcPredictiveBiasSummary,
   calcRsiSeries,
   calcStochRsiSeries,
-  computeAiScalpAnalysis,
   computeMultiTimeframeTrend,
   computeOmyeSnapshot,
   sanitizeCandles,
@@ -110,7 +109,15 @@ import {
   type FallbackCalendarEvent,
 } from '../utils/newsCalendarFallback';
 import { apiUrl, wsUrl } from '../utils/apiConfig';
-import { AUTO_DRAW_CATEGORIES_META } from '../utils/autoDrawingsEngine';
+import { AUTO_DRAW_CATEGORIES_META, type AutoDrawingItem } from '../utils/autoDrawingsEngine';
+import {
+  computeAndPublishUnifiedSignal,
+  computeSwingSupportResistance,
+  getUnifiedSignal,
+  subscribeUnifiedSignal,
+  toUnifiedAiScalpState,
+  type GoldBotSignalOutput,
+} from '../utils/goldBotEngine';
 import { useAutoChartDrawingEditor } from '../hooks/useAutoChartDrawingEditor';
 import { AutoDrawingEditBar } from './AutoDrawingEditBar';
 import { ChartCanvasOverlay } from './ChartCanvasOverlay';
@@ -125,6 +132,8 @@ import {
   getMarketStatusInfo,
   isMarketOpenForSymbol,
 } from '../utils/marketHours';
+
+const EMPTY_CHART_AUTO_DRAWINGS: AutoDrawingItem[] = [];
 
 export type { OmyeEngineState, SmcAnalysisState, ZoneRange } from '../utils/chartAnalysis';
 
@@ -162,6 +171,7 @@ export type SmcSymbol =
 export type SmcTimeframe = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1d' | '1w';
 
 export interface ExecuteOrderOptions {
+  executionPrice?: number;
   tp?: number;
   tp2?: number;
   sl?: number;
@@ -680,7 +690,7 @@ function formatTerminalPrice(val: number | null, precision = 2): string {
 }
 
 const DRAWINGS_STORAGE_KEY = 'tredaura_drawings_v1';
-const TERMINAL_TF_STORAGE_KEY = 'tredaura_terminal_tf_v1';
+const TERMINAL_TF_STORAGE_KEY = 'tredaura_terminal_tf_v2';
 
 function loadSavedTimeframe(): SmcTimeframe {
   try {
@@ -689,7 +699,7 @@ function loadSavedTimeframe(): SmcTimeframe {
   } catch {
     // ignore storage errors
   }
-  return '15m';
+  return '1m';
 }
 
 function loadSavedDrawings(): ChartDrawingItem[] {
@@ -876,7 +886,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const [smc, setSmc] = useState<SmcAnalysisState | null>(null);
   const [structureOverlay, setStructureOverlay] = useState<ChartStructureOverlayData | null>(null);
   const [aiAnalysis, setAiAnalysis] = useState<AiScalpAnalysisState | null>(null);
-  const [showAiSignals, setShowAiSignals] = useState<boolean>(false);
+  const [chartKeySrZones, setChartKeySrZones] = useState<{ support: number; resistance: number } | null>(null);
+  const [showAiSignals, setShowAiSignals] = useState<boolean>(true);
   const [layersOpen, setLayersOpen] = useState<boolean>(false);
   const [marketPickerOpen, setMarketPickerOpen] = useState<boolean>(false);
   const [lotPopupOpen, setLotPopupOpen] = useState<boolean>(false);
@@ -982,8 +993,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     tp2: null,
   });
 
+  const hasActiveSymbolPos = demoPositions.some((p) => p.symbol === symbol);
   aiAutoscaleLevelsRef.current = {
-    active: Boolean(showAiSignals && aiAnalysis?.actionable && aiAnalysis.entry !== null),
+    active: Boolean(showAiSignals && !hasActiveSymbolPos && aiAnalysis?.actionable && aiAnalysis.entry !== null),
     entry: aiAnalysis?.entry ?? null,
     sl: aiAnalysis?.sl ?? null,
     tp1: aiAnalysis?.tp1 ?? null,
@@ -1100,7 +1112,62 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
   }, [fxMenuOpen]);
 
-  // Multi-Timeframe (15m & 1H) Higher Timeframe Trend Filter for AI Sniper Engine
+  const syncUnifiedFromBars = useCallback(
+    (
+      bars: TerminalCandle[],
+      struct: ChartStructureOverlayData | null,
+      htfSummary: HtfTrendSummary | null,
+      targetSym: SmcSymbol,
+      tf: SmcTimeframe,
+      prec: number
+    ) => {
+      const sr = computeSwingSupportResistance(bars, null, prec);
+      setChartKeySrZones(sr);
+      const unified = computeAndPublishUnifiedSignal({
+        symbol: targetSym,
+        timeframe: tf,
+        bars,
+        precision: prec,
+        struct,
+        htfSummary,
+        keySr: sr,
+        livePriceOverride: livePriceRef.current,
+      });
+      setAiAnalysis(toUnifiedAiScalpState(unified, tf, htfSummary, prec));
+      setOmye((prev) => {
+        if (!prev) return prev;
+        const mappedSig: OmyeEngineState['signal'] =
+          unified.trendSide === 'BUY' ? 'STRONG BUY' : unified.trendSide === 'SELL' ? 'STRONG SELL' : 'NEUTRAL';
+        return prev.signal === mappedSig ? prev : { ...prev, signal: mappedSig };
+      });
+      return unified;
+    },
+    []
+  );
+
+  // Keep Chart tab synced 1:1 with the shared GoldBot signal store across tabs
+  useEffect(() => {
+    const activeKey = `${symbol}:${timeframe}`;
+    const applyStoreSignal = (sig: GoldBotSignalOutput) => {
+      if (sig.keySupport !== null && sig.keyResistance !== null) {
+        setChartKeySrZones({ support: sig.keySupport, resistance: sig.keyResistance });
+      }
+      setAiAnalysis(toUnifiedAiScalpState(sig, timeframe, htfTrendRef.current, symbolMeta.precision));
+      setOmye((prev) => {
+        if (!prev) return prev;
+        const mappedSig: OmyeEngineState['signal'] =
+          sig.trendSide === 'BUY' ? 'STRONG BUY' : sig.trendSide === 'SELL' ? 'STRONG SELL' : 'NEUTRAL';
+        return prev.signal === mappedSig ? prev : { ...prev, signal: mappedSig };
+      });
+    };
+    const existing = getUnifiedSignal(activeKey);
+    if (existing) applyStoreSignal(existing);
+    return subscribeUnifiedSignal((key, sig) => {
+      if (key === activeKey) applyStoreSignal(sig);
+    });
+  }, [symbol, timeframe, symbolMeta.precision]);
+
+  // Multi-Timeframe (15m & 1H) Higher Timeframe Trend Filter for Unified Signal Engine
   useEffect(() => {
     const controller = new AbortController();
     let disposed = false;
@@ -1118,14 +1185,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         htfTrendRef.current = nextHtf;
         if (latestCandlesRef.current.length >= 25) {
           const struct = analyzeChartStructure(latestCandlesRef.current, timeframe);
-          setAiAnalysis(
-            computeAiScalpAnalysis(
-              latestCandlesRef.current,
-              struct,
-              timeframe,
-              symbolMeta.precision,
-              nextHtf
-            )
+          syncUnifiedFromBars(
+            latestCandlesRef.current,
+            struct,
+            nextHtf,
+            symbol,
+            timeframe,
+            symbolMeta.precision
           );
         }
       } catch {
@@ -1140,7 +1206,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [symbol, timeframe, symbolMeta.precision, reloadNonce]);
+  }, [symbol, timeframe, symbolMeta.precision, reloadNonce, syncUnifiedFromBars]);
 
   useEffect(() => {
     replayActiveRef.current = replayActive;
@@ -1215,8 +1281,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         ...initialChartTheme.timeScale,
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 10,
-        barSpacing: 11,
+        rightOffset: 2,
+        barSpacing: 8,
         minBarSpacing: 2.5,
         maxBarSpacing: 44,
         fixLeftEdge: false,
@@ -1823,24 +1889,30 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       if (!shiftOnNewBarRef.current) {
         shiftOnNewBarRef.current = true;
       }
+      const scaleMinW = w < 400 ? 64 : 74;
+      const plotW = Math.max(120, w - scaleMinW);
+      const rightPad = 2;
+      const visibleBars = Math.min(candles.length, 54);
+      const idealSpacing = Math.max(5.5, Math.min(13, plotW / (visibleBars + rightPad)));
+      const fitCount = Math.max(14, Math.min(candles.length, Math.floor(plotW / idealSpacing) - rightPad));
       chart.timeScale().applyOptions({
-        barSpacing: 11,
-        rightOffset: 10,
-        fixLeftEdge: false,
+        barSpacing: idealSpacing,
+        rightOffset: rightPad,
+        fixLeftEdge: candles.length >= fitCount,
         shiftVisibleRangeOnNewBar: true,
       });
       if (!manualPriceScaleRef.current) {
         chart.priceScale('right').applyOptions({
           autoScale: true,
-          minimumWidth: w < 400 ? 64 : 74,
-          scaleMargins: { top: 0.18, bottom: 0.18 },
+          minimumWidth: scaleMinW,
+          scaleMargins: { top: 0.16, bottom: 0.16 },
         });
       }
       isProgrammaticRangeRef.current = true;
       try {
         chart.timeScale().setVisibleLogicalRange({
-          from: candles.length - 48,
-          to: candles.length + 10,
+          from: Math.max(0, candles.length - fitCount),
+          to: candles.length - 1 + rightPad,
         });
       } finally {
         isProgrammaticRangeRef.current = false;
@@ -2086,8 +2158,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       timeScale: {
         ...themeOpts.timeScale,
         timeVisible: true,
-        rightOffset: 10,
-        barSpacing: 10,
+        rightOffset: 2,
+        barSpacing: 8,
         minBarSpacing: 2.5,
         fixLeftEdge: false,
         fixRightEdge: false,
@@ -2147,10 +2219,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         const res = await fetchCandles(symbol, splitTf, controller.signal, { limit: 120 });
         if (!splitDisposed && splitChartApiRef.current === sc && res.candles.length > 0 && splitSeriesRef.current) {
           splitSeriesRef.current.setData(res.candles.map(toPureCandle));
-          sc.timeScale().applyOptions({ barSpacing: 10, rightOffset: 10, fixLeftEdge: false });
+          const sw = Math.max(180, el.clientWidth - 68);
+          const sVisible = Math.min(res.candles.length, 48);
+          const sSpacing = Math.max(5.5, Math.min(12, sw / (sVisible + 2)));
+          const sFit = Math.max(14, Math.min(res.candles.length, Math.floor(sw / sSpacing) - 2));
+          sc.timeScale().applyOptions({ barSpacing: sSpacing, rightOffset: 2, fixLeftEdge: res.candles.length >= sFit });
           sc.timeScale().setVisibleLogicalRange({
-            from: res.candles.length - 48,
-            to: res.candles.length + 10,
+            from: Math.max(0, res.candles.length - sFit),
+            to: res.candles.length - 1 + 2,
           });
         }
       } catch {
@@ -2316,22 +2392,29 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
     }
 
+    const scaleMinW = containerW < 400 ? 64 : 74;
+    const plotW = Math.max(120, containerW - scaleMinW);
+    const rightPad = 2;
+    const visibleBars = Math.min(candles.length, 54);
+    const idealSpacing = Math.max(5.5, Math.min(13, plotW / (visibleBars + rightPad)));
+    const fitCount = Math.max(14, Math.min(candles.length, Math.floor(plotW / idealSpacing) - rightPad));
+
     isScrolledHistoryRef.current = false;
     lockedLogicalRangeRef.current = null;
     shiftOnNewBarRef.current = true;
     setIsScrolledHistory(false);
     chart.timeScale().applyOptions({
-      barSpacing: 11,
-      rightOffset: 10,
-      fixLeftEdge: false,
+      barSpacing: idealSpacing,
+      rightOffset: rightPad,
+      fixLeftEdge: candles.length >= fitCount,
       shiftVisibleRangeOnNewBar: true,
     });
 
     isProgrammaticRangeRef.current = true;
     try {
       chart.timeScale().setVisibleLogicalRange({
-        from: candles.length - 48,
-        to: candles.length + 10,
+        from: Math.max(0, candles.length - fitCount),
+        to: candles.length - 1 + rightPad,
       });
     } finally {
       isProgrammaticRangeRef.current = false;
@@ -2962,17 +3045,23 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
 
       if (!hasUserInteractedRef.current && candles.length > 0 && chartApiRef.current === chart) {
+        const w = chartWrapRef.current?.clientWidth || chart.paneSize(0).width || 360;
+        const plotW = Math.max(120, w - (w < 400 ? 64 : 74));
+        const rightPad = 2;
+        const visibleBars = Math.min(candles.length, 54);
+        const idealSpacing = Math.max(5.5, Math.min(13, plotW / (visibleBars + rightPad)));
+        const fitCount = Math.max(14, Math.min(candles.length, Math.floor(plotW / idealSpacing) - rightPad));
         chart.timeScale().applyOptions({
-          barSpacing: 11,
-          rightOffset: 10,
-          fixLeftEdge: false,
+          barSpacing: idealSpacing,
+          rightOffset: rightPad,
+          fixLeftEdge: candles.length >= fitCount,
           shiftVisibleRangeOnNewBar: true,
         });
         isProgrammaticRangeRef.current = true;
         try {
           chart.timeScale().setVisibleLogicalRange({
-            from: candles.length - 48,
-            to: candles.length + 10,
+            from: Math.max(0, candles.length - fitCount),
+            to: candles.length - 1 + rightPad,
           });
         } finally {
           isProgrammaticRangeRef.current = false;
@@ -3008,6 +3097,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       if (candles.length < 14) {
         setStructureOverlay(null);
         setAiAnalysis(null);
+        setChartKeySrZones(null);
         if (syncQuoteState && candles.length > 0) {
           const latest = candles[candles.length - 1];
           if (Number.isFinite(latest.close) && latest.close > 0) {
@@ -3023,14 +3113,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       if (!result) return;
       setStructureOverlay(result);
       setSmc(result.smc);
-      setAiAnalysis(
-        computeAiScalpAnalysis(
-          analysisCandles,
-          result,
-          timeframeRef.current,
-          precisionRef.current,
-          htfTrendRef.current
-        )
+      syncUnifiedFromBars(
+        analysisCandles,
+        result,
+        htfTrendRef.current,
+        targetSym ?? symbolRef.current,
+        timeframeRef.current,
+        precisionRef.current
       );
       if (syncQuoteState) {
         const latest = candles[candles.length - 1];
@@ -3042,7 +3131,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
       scheduleOverlayRafRef.current?.();
     },
-    []
+    [syncUnifiedFromBars]
   );
 
   const syncTechnicalIndicatorsRef = useRef(syncTechnicalIndicators);
@@ -3183,8 +3272,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     shiftOnNewBarRef.current = true;
     setIsScrolledHistory(false);
     chartApiRef.current?.timeScale().applyOptions({
-      barSpacing: 11,
-      rightOffset: 10,
+      barSpacing: 8,
+      rightOffset: 2,
       fixLeftEdge: false,
       shiftVisibleRangeOnNewBar: true,
     });
@@ -3532,7 +3621,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         runSmcAnalysisRef.current(arr, activeSym, false);
         if (timeframe === '1m') {
           const snap = computeOmyeSnapshot(arr, 'LIVE 1m WS');
-          if (snap) setOmye(snap);
+          if (snap) {
+            const curU = getUnifiedSignal(`${activeSym}:${timeframeRef.current}`);
+            const lockedSig: OmyeEngineState['signal'] | null = curU
+              ? curU.trendSide === 'BUY'
+                ? 'STRONG BUY'
+                : curU.trendSide === 'SELL'
+                  ? 'STRONG SELL'
+                  : 'NEUTRAL'
+              : null;
+            setOmye(lockedSig ? { ...snap, signal: lockedSig } : snap);
+          }
         }
       }
     };
@@ -4201,7 +4300,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
       if (latestCandlesRef.current.length >= 16) {
         const snap = computeOmyeSnapshot(latestCandlesRef.current, 'LIVE 1m WS');
-        if (snap) setOmye(snap);
+        if (snap) {
+          const curU = getUnifiedSignal(`${symbol}:${timeframe}`);
+          const lockedSig: OmyeEngineState['signal'] | null = curU
+            ? curU.trendSide === 'BUY'
+              ? 'STRONG BUY'
+              : curU.trendSide === 'SELL'
+                ? 'STRONG SELL'
+                : 'NEUTRAL'
+            : null;
+          setOmye(lockedSig ? { ...snap, signal: lockedSig } : snap);
+        }
       }
       return;
     }
@@ -4225,7 +4334,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         arr.push(bar);
       }
       const snap = computeOmyeSnapshot(arr, 'LIVE 1m WS');
-      if (snap) setOmye(snap);
+      if (snap) {
+        const curU = getUnifiedSignal(`${symbol}:${timeframe}`);
+        const lockedSig: OmyeEngineState['signal'] | null = curU
+          ? curU.trendSide === 'BUY'
+            ? 'STRONG BUY'
+            : curU.trendSide === 'SELL'
+              ? 'STRONG SELL'
+              : 'NEUTRAL'
+          : null;
+        setOmye(lockedSig ? { ...snap, signal: lockedSig } : snap);
+      }
     };
 
     const connectBackend1mWs = () => {
@@ -4323,7 +4442,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         if (bars.length > 0) {
           omyeCandlesRef.current = bars.slice(-90);
           const snap = computeOmyeSnapshot(omyeCandlesRef.current, 'SYNCING');
-          if (snap) setOmye(snap);
+          if (snap) {
+            const curU = getUnifiedSignal(`${symbol}:${timeframe}`);
+            const lockedSig: OmyeEngineState['signal'] | null = curU
+              ? curU.trendSide === 'BUY'
+                ? 'STRONG BUY'
+                : curU.trendSide === 'SELL'
+                  ? 'STRONG SELL'
+                  : 'NEUTRAL'
+              : null;
+            setOmye(lockedSig ? { ...snap, signal: lockedSig } : snap);
+          }
         }
         if (isMarketOpenForSymbol(symbol)) {
           connect1mStream();
@@ -4407,6 +4536,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     tradeOverlaySyncRef.current?.();
   }, [demoPositions, demoPendingOrders, symbol, dragPreview, simMode]);
 
+  const activePositions = useMemo(
+    () => demoPositions.filter((p) => p.symbol === symbol),
+    [demoPositions, symbol]
+  );
+
   // Render bright 2px AI Trade Lines (AI Entry #FBBF24, Tight SL #FF2A5F, TP1 & TP2 #00FFA3) when AI Signals active
   useEffect(() => {
     const series = candleSeriesRef.current;
@@ -4421,7 +4555,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     }
     aiSetupLinesRef.current = [];
 
-    if (!showAiSignals || !aiAnalysis?.actionable || aiAnalysis.entry === null) return;
+    if (!showAiSignals || activePositions.length > 0 || !aiAnalysis?.actionable || aiAnalysis.entry === null) return;
 
     const specs = [
       { price: aiAnalysis.entry, color: '#2563EB', style: LineStyle.Solid, title: 'ENTRY' },
@@ -4474,14 +4608,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         // ignore disposed chart
       }
     }
-  }, [showAiSignals, aiAnalysis, symbol, timeframe]);
+  }, [showAiSignals, activePositions.length, aiAnalysis, symbol, timeframe]);
 
   const activeSpec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
   const bidAsk = getBidAskPrices(symbol, livePrice ?? activeSpec.defaultPrice, { simMode });
-  const activePositions = useMemo(
-    () => demoPositions.filter((p) => p.symbol === symbol),
-    [demoPositions, symbol]
-  );
   const activeFloatingPnl = useMemo(() => {
     return activePositions.reduce((sum, p) => sum + calcPositionPnl(p, livePrice ?? p.entryPrice, simMode), 0);
   }, [activePositions, livePrice, simMode]);
@@ -5515,6 +5645,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               className="smc-chart-host touch-none select-none absolute inset-0 w-full h-full z-[1] bg-[var(--vp-canvas)] overflow-clip"
             />
 
+            {/* Crisp Top-Left Chart Header Label (High-Contrast Slate #334155 in Light Mode) */}
+            <div className="pointer-events-none absolute top-2 left-2.5 z-[18] rounded-md bg-white/85 dark:bg-[#060911]/85 border border-slate-200/70 dark:border-slate-700/70 px-2 py-0.5 text-[11px] font-bold tracking-wide text-[#334155] dark:text-slate-200 shadow-2xs">
+              {symbolMeta.shortLabel} • {timeframe.toUpperCase()}
+            </div>
+
             {/* Interactive Drawing Suite Tap Layer */}
             {activeDrawTool !== 'none' && (
               <div
@@ -6454,11 +6589,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     }}
                   >
                     <span>
-                      {aiAnalysis.actionable ? `AI ${aiAnalysis.direction}` : 'NO CLEAR SETUP — WAIT'}
+                      {aiAnalysis.verdictLabel}
                     </span>
                     <span className="text-[var(--vp-muted)]">·</span>
                     <span className="text-[var(--vp-text)]">
-                      {aiAnalysis.score}% ({aiAnalysis.confluenceCount}/{aiAnalysis.maxConfluence})
+                      {aiAnalysis.score} ({aiAnalysis.confluenceCount}/{aiAnalysis.maxConfluence})
                     </span>
                   </div>
                 )}
@@ -6654,8 +6789,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               candles={latestCandlesRef.current}
               symbol={symbol}
               timeframe={timeframe}
-              structure={structureOverlay}
-              autoDrawings={autoDrawings}
+              structure={autoDrawConfig.enabled ? structureOverlay : null}
+              autoDrawings={autoDrawConfig.enabled ? autoDrawings : EMPTY_CHART_AUTO_DRAWINGS}
               selectedAutoDrawingId={selectedAutoDrawingId}
               bbUpper={bbUpperPointsRef.current}
               bbLower={bbLowerPointsRef.current}
@@ -6689,7 +6824,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               zoneMitigations={institutional.zoneMitigations}
               ghostPath={institutional.ghostPath}
               aiTradeSetup={
-                showAiSignals && aiAnalysis?.actionable
+                showAiSignals && activePositions.length === 0 && aiAnalysis?.actionable
                   ? {
                       actionable: aiAnalysis.actionable,
                       direction: aiAnalysis.direction,
@@ -6713,6 +6848,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               isBullTick={isBullTick}
               isBullTickRef={isBullTickRef}
               simMode={simMode}
+              hideWatermark={true}
+              keySupportResistance={chartKeySrZones}
             />
 
             {/* Unified Solid Right-Axis Live Price + Candle Countdown Badge */}

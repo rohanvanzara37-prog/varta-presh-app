@@ -2002,376 +2002,804 @@ async function startServer() {
 
   // Deep AI Analysis handler for AI Analysis tab
   const handleDeepAiAnalysis = async (req: express.Request, res: express.Response) => {
-    const geminiKey = process.env.GEMINI_API_KEY?.trim();
-    const groqKey = process.env.GROQ_API_KEY?.trim();
-    if (!geminiKey && !groqKey) {
-      res.status(503).json({
-        error: 'Live AI keys are not configured. Set GEMINI_API_KEY or GROQ_API_KEY in Settings > Secrets.',
-        code: 'MISSING_API_KEY',
-        retryable: false,
-      });
-      return;
-    }
-
-    const body = (req.body ?? {}) as {
-      symbol?: unknown;
-      timeframe?: unknown;
-      price?: unknown;
-      precision?: unknown;
-      trend?: unknown;
-      score?: unknown;
-      direction?: unknown;
-      support?: unknown;
-      resistance?: unknown;
-      pattern?: unknown;
-      rsi14?: unknown;
-      ema20?: unknown;
-      ema50?: unknown;
-      htfBias?: unknown;
-      confluenceCount?: unknown;
-      whySignals?: unknown;
-      focus?: unknown;
-      preferredProvider?: unknown;
-      candles?: unknown;
-      question?: unknown;
-      lang?: unknown;
-    };
-
-    const symbolRaw = typeof body.symbol === 'string' ? body.symbol.trim().slice(0, 24) : 'XAU/USD';
-    const symbol = symbolRaw || 'XAU/USD';
-    const rawTf = typeof body.timeframe === 'string' ? body.timeframe.trim().toLowerCase() : '15m';
-    const timeframe = ALLOWED_KLINE_INTERVALS.has(rawTf) ? rawTf : '15m';
-    const precision =
-      typeof body.precision === 'number' && Number.isInteger(body.precision) && body.precision >= 0 && body.precision <= 6
-        ? body.precision
-        : symbol.includes('EUR')
-          ? 4
-          : 2;
-
-    const candleSlice = Array.isArray(body.candles)
-      ? body.candles
-          .slice(-24)
-          .filter(
-            (c): c is { open: number; high: number; low: number; close: number } =>
-              Boolean(c) &&
-              typeof c === 'object' &&
-              typeof (c as { open?: unknown }).open === 'number' &&
-              typeof (c as { high?: unknown }).high === 'number' &&
-              typeof (c as { low?: unknown }).low === 'number' &&
-              typeof (c as { close?: unknown }).close === 'number' &&
-              Number.isFinite((c as { close: number }).close) &&
-              (c as { close: number }).close > 0
-          )
-      : [];
-
-    const fallbackCandlePrice = candleSlice.length > 0 ? candleSlice[candleSlice.length - 1].close : NaN;
-    const rawPrice =
-      typeof body.price === 'number' && Number.isFinite(body.price) && body.price > 0
-        ? body.price
-        : fallbackCandlePrice;
-
-    if (!Number.isFinite(rawPrice) || rawPrice <= 0) {
-      res.status(400).json({
-        error: 'Valid positive market price is required for AI analysis.',
-        code: 'INVALID_INPUT',
-        retryable: false,
-      });
-      return;
-    }
-
-    const directionHint = body.direction === 'SELL' ? 'SELL' : 'BUY';
-    const scoreHint =
-      typeof body.score === 'number' && Number.isFinite(body.score)
-        ? Math.max(40, Math.min(98, Math.round(body.score)))
-        : 80;
-    const support =
-      typeof body.support === 'number' && Number.isFinite(body.support) && body.support > 0
-        ? body.support.toFixed(precision)
-        : 'N/A';
-    const resistance =
-      typeof body.resistance === 'number' && Number.isFinite(body.resistance) && body.resistance > 0
-        ? body.resistance.toFixed(precision)
-        : 'N/A';
-    const rsi14 =
-      typeof body.rsi14 === 'number' && Number.isFinite(body.rsi14) ? body.rsi14.toFixed(1) : 'N/A';
-    const ema20 =
-      typeof body.ema20 === 'number' && Number.isFinite(body.ema20) ? body.ema20.toFixed(precision) : 'N/A';
-    const ema50 =
-      typeof body.ema50 === 'number' && Number.isFinite(body.ema50) ? body.ema50.toFixed(precision) : 'N/A';
-    const pattern = typeof body.pattern === 'string' && body.pattern.trim() ? body.pattern.trim().slice(0, 64) : 'Consolidation / Liquidity Sweep';
-    const htfBias = typeof body.htfBias === 'string' && body.htfBias.trim() ? body.htfBias.trim().slice(0, 24) : 'MIXED';
-    const confluenceCount =
-      typeof body.confluenceCount === 'number' && Number.isFinite(body.confluenceCount)
-        ? Math.max(0, Math.min(7, Math.round(body.confluenceCount)))
-        : null;
-    const signalsSummary = Array.isArray(body.whySignals)
-      ? body.whySignals
-          .slice(0, 7)
-          .filter((s): s is { text: string; passed: boolean } => Boolean(s) && typeof s === 'object' && typeof (s as { text?: unknown }).text === 'string')
-          .map((s) => `${s.passed ? 'PASS' : 'MISS'}:${s.text.slice(0, 32)}`)
-          .join(', ')
-      : '';
-    const focusStyle =
-      body.focus === 'flow'
-        ? 'Emphasize liquidity sweeps, CVD order-flow imbalance, and market structure displacement.'
-        : 'Give a crisp, balanced 2-sentence institutional desk summary explaining why the setup is valid (or why waiting) and the key invalidation/target levels.';
-
-    const recentBarsSummary =
-      candleSlice.length > 0
-        ? candleSlice
-            .slice(-10)
-            .map(
-              (b, idx) =>
-                `B${idx + 1}: O=${b.open.toFixed(precision)} H=${b.high.toFixed(precision)} L=${b.low.toFixed(precision)} C=${b.close.toFixed(precision)}`
-            )
-            .join(' | ')
-        : 'Not provided';
-
-    const langLabel = body.lang === 'hi' ? 'Hindi (simple Roman or Devanagari)' : 'English';
-    const questionStr =
-      typeof body.question === 'string' && body.question.trim() ? body.question.trim().slice(0, 260) : '';
-
-    const prompt =
-      `Response Language: ${langLabel}\n` +
-      `Market Symbol: ${symbol}\n` +
-      `Timeframe: ${timeframe}\n` +
-      `Current Live Price: ${rawPrice.toFixed(precision)}\n` +
-      `SMC Telemetry -> Bias Hint: ${directionHint} (${scoreHint}%), Confluence: ${confluenceCount !== null ? `${confluenceCount}/7` : 'N/A'}, HTF Bias: ${htfBias}, Pattern: ${pattern}, S1: ${support}, R1: ${resistance}, RSI(14): ${rsi14}, EMA20: ${ema20}, EMA50: ${ema50}\n` +
-      (signalsSummary ? `Checklist Signals: ${signalsSummary}\n` : '') +
-      `Recent OHLC Bars: ${recentBarsSummary}\n` +
-      (questionStr
-        ? `User Question on Chart: ${questionStr}\nAnswer this chart question concisely inside institutionalThesis while providing calibrated Entry, Tight SL, TP1, TP2, and Risk Note.`
-        : `Write a plain-English, human-like institutional desk thesis in institutionalThesis (strictly 2 crisp sentences, max 220 characters total). ${focusStyle} Anchor Entry, Tight SL, TP1 (~1.5R), and TP2 (~2.8R) tightly around live price ${rawPrice.toFixed(precision)}.`);
-
-    const systemPromptText =
-      'You are TREDAURA Institutional AI Analyst specializing in Smart Money Concepts, liquidity sweeps, CVD order flow, and risk management. Output clean JSON with a fluent 2-sentence plain-English institutionalThesis (no bullet points or robotic tags) anchored tightly to the supplied Current Live Price and OHLC range.';
-
-    const pref = body.preferredProvider === 'groq' ? 'groq' : body.preferredProvider === 'gemini' ? 'gemini' : 'auto';
-    const useGroqFirst = (pref === 'groq' && Boolean(groqKey)) || (!geminiKey && Boolean(groqKey));
-
-    let parsed: {
-      verdict?: string;
-      direction?: string;
-      confidencePct?: number;
-      entry?: number;
-      sl?: number;
-      tp1?: number;
-      tp2?: number;
-      institutionalThesis?: string;
-      riskNote?: string;
-    } | null = null;
-    let usedProvider: 'gemini' | 'groq' = 'gemini';
-    let usedModel = 'gemini-4-hydrogen';
-
-    const callGroqProvider = async () => {
-      if (!groqKey) throw new Error('GROQ_MISSING');
-      const gRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${groqKey}`,
-        },
-        signal: AbortSignal.timeout(14000),
-        body: JSON.stringify({
-          model: 'llama-3.3-70b-versatile',
-          response_format: { type: 'json_object' },
-          temperature: 0.25,
-          max_tokens: 340,
-          messages: [
-            {
-              role: 'system',
-              content:
-                `${systemPromptText} Return strict JSON with keys: verdict, direction, confidencePct, entry, sl, tp1, tp2, institutionalThesis, riskNote.`,
-            },
-            { role: 'user', content: prompt },
-          ],
-        }),
-      });
-      if (!gRes.ok) {
-        const errTxt = await gRes.text().catch(() => '');
-        throw new Error(`Groq HTTP ${gRes.status}: ${errTxt.slice(0, 120)}`);
-      }
-      const gJson = (await gRes.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      const content = gJson.choices?.[0]?.message?.content?.trim() ?? '';
-      if (!content) throw new Error('Groq empty response');
-      usedProvider = 'groq';
-      usedModel = 'llama-3.3-70b-versatile';
-      return JSON.parse(content) as NonNullable<typeof parsed>;
-    };
-
-    const callGeminiProvider = async () => {
-      if (!geminiKey) throw new Error('GEMINI_MISSING');
-      const ai = new GoogleGenAI({
-        apiKey: geminiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      });
-
-      const result = await callGeminiWithRetry(
-        () =>
-          ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: prompt,
-            config: {
-              abortSignal: AbortSignal.timeout(16000),
-              systemInstruction: systemPromptText,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  verdict: { type: Type.STRING },
-                  direction: { type: Type.STRING },
-                  confidencePct: { type: Type.NUMBER },
-                  entry: { type: Type.NUMBER },
-                  sl: { type: Type.NUMBER },
-                  tp1: { type: Type.NUMBER },
-                  tp2: { type: Type.NUMBER },
-                  institutionalThesis: { type: Type.STRING },
-                  riskNote: { type: Type.STRING },
-                },
-                required: [
-                  'verdict',
-                  'direction',
-                  'confidencePct',
-                  'entry',
-                  'sl',
-                  'tp1',
-                  'tp2',
-                  'institutionalThesis',
-                  'riskNote',
-                ],
-              },
-            },
-          }),
-        2
-      );
-
-      const rawText = (result.text ?? '').trim();
-      if (!rawText) throw new Error('Gemini empty response');
-      usedProvider = 'gemini';
-      usedModel = 'gemini-4-hydrogen';
-      return JSON.parse(rawText) as NonNullable<typeof parsed>;
-    };
-
     try {
-      if (useGroqFirst) {
-        try {
-          parsed = await callGroqProvider();
-        } catch (groqErr) {
-          if (geminiKey && pref === 'auto') {
-            parsed = await callGeminiProvider();
-          } else {
-            throw groqErr;
-          }
+      const geminiKey = process.env.GEMINI_API_KEY?.trim();
+      const groqKey = process.env.GROQ_API_KEY?.trim();
+
+      const body = (req.body ?? {}) as {
+        symbol?: unknown;
+        timeframe?: unknown;
+        price?: unknown;
+        precision?: unknown;
+        tf1mBias?: unknown;
+        tf5mBias?: unknown;
+        tf15mBias?: unknown;
+        tf1hBias?: unknown;
+        tf4hBias?: unknown;
+        mtfOverview?: unknown;
+        keySupport?: unknown;
+        keyResistance?: unknown;
+        ema20?: unknown;
+        ema50?: unknown;
+        sessionVwap?: unknown;
+        volumeProfilePoc?: unknown;
+        rsi14?: unknown;
+        cvdDelta?: unknown;
+        cvdNet?: unknown;
+        cvdStatus?: unknown;
+        volumeRatio?: unknown;
+        bosMssSummary?: unknown;
+        sweepObFvgSummary?: unknown;
+        candlePatternSummary?: unknown;
+        preferredProvider?: unknown;
+        candles?: unknown;
+      };
+
+      const symbolRaw = typeof body.symbol === 'string' ? body.symbol.trim().slice(0, 24) : 'XAU/USD';
+      const symbol = symbolRaw || 'XAU/USD';
+      const rawTf = typeof body.timeframe === 'string' ? body.timeframe.trim().toLowerCase() : '1m';
+      const timeframe = ALLOWED_KLINE_INTERVALS.has(rawTf) ? rawTf : '1m';
+      const precision =
+        typeof body.precision === 'number' && Number.isInteger(body.precision) && body.precision >= 0 && body.precision <= 6
+          ? body.precision
+          : symbol.includes('EUR') || symbol.includes('GBP') || symbol.includes('AUD') || symbol.includes('CAD') || symbol.includes('XRP')
+            ? 4
+            : 2;
+
+      const candleSlice = Array.isArray(body.candles)
+        ? body.candles
+            .slice(-60)
+            .filter(
+              (c): c is { time?: number; open: number; high: number; low: number; close: number; volume?: number } =>
+                Boolean(c) &&
+                typeof c === 'object' &&
+                typeof (c as { open?: unknown }).open === 'number' &&
+                typeof (c as { high?: unknown }).high === 'number' &&
+                typeof (c as { low?: unknown }).low === 'number' &&
+                typeof (c as { close?: unknown }).close === 'number' &&
+                Number.isFinite((c as { close: number }).close) &&
+                (c as { close: number }).close > 0
+            )
+        : [];
+
+      const fallbackCandlePrice = candleSlice.length > 0 ? candleSlice[candleSlice.length - 1].close : NaN;
+      const rawPrice =
+        typeof body.price === 'number' && Number.isFinite(body.price) && body.price > 0
+          ? body.price
+          : fallbackCandlePrice;
+
+      if (!Number.isFinite(rawPrice) || rawPrice <= 0) {
+        res.status(400).json({
+          error: 'Valid positive market price is required for AI analysis.',
+          code: 'INVALID_INPUT',
+          retryable: false,
+        });
+        return;
+      }
+
+      const last40 = candleSlice.slice(-40);
+      const highs = candleSlice.map((b) => b.high);
+      const lows = candleSlice.map((b) => b.low);
+      const maxRangeHigh = highs.length > 0 ? Math.max(...highs) : rawPrice;
+      const minRangeLow = lows.length > 0 ? Math.min(...lows) : rawPrice;
+      const totalRange = Math.max(1e-6, maxRangeHigh - minRangeLow);
+      const last10 = candleSlice.slice(-10);
+      const last10High = last10.length > 0 ? Math.max(...last10.map((b) => b.high)) : rawPrice;
+      const last10Low = last10.length > 0 ? Math.min(...last10.map((b) => b.low)) : rawPrice;
+      const last10Range = Math.max(1e-6, last10High - last10Low);
+      const isRangeCompressed = last10Range / totalRange < 0.28;
+
+      // Compute ATR(14)
+      const atrSample = candleSlice.slice(-15);
+      let trSum = 0;
+      let trCount = 0;
+      for (let i = 1; i < atrSample.length; i += 1) {
+        const cur = atrSample[i];
+        const prevClose = atrSample[i - 1].close;
+        const tr = Math.max(cur.high - cur.low, Math.abs(cur.high - prevClose), Math.abs(cur.low - prevClose));
+        trSum += tr;
+        trCount += 1;
+      }
+      const computedAtr = trCount > 0 ? trSum / trCount : Math.max(rawPrice * 0.0009, totalRange * 0.12);
+
+      // Compute real swing highs / swing lows from candle history to locate nearest Key Support & Key Resistance
+      const swingLows: number[] = [];
+      const swingHighs: number[] = [];
+      for (let i = 2; i < candleSlice.length - 2; i += 1) {
+        const lo = candleSlice[i].low;
+        const hi = candleSlice[i].high;
+        if (
+          lo <= candleSlice[i - 1].low &&
+          lo <= candleSlice[i - 2].low &&
+          lo <= candleSlice[i + 1].low &&
+          lo <= candleSlice[i + 2].low
+        ) {
+          swingLows.push(lo);
         }
-      } else {
-        try {
-          parsed = await callGeminiProvider();
-        } catch (gemErr) {
-          if (groqKey && pref === 'auto') {
-            parsed = await callGroqProvider();
-          } else {
-            throw gemErr;
-          }
+        if (
+          hi >= candleSlice[i - 1].high &&
+          hi >= candleSlice[i - 2].high &&
+          hi >= candleSlice[i + 1].high &&
+          hi >= candleSlice[i + 2].high
+        ) {
+          swingHighs.push(hi);
         }
       }
 
-      const dirToken = `${parsed.direction ?? ''} ${parsed.verdict ?? ''}`.toUpperCase();
-      const resolvedDir: 'BUY' | 'SELL' = dirToken.includes('SELL') || dirToken.includes('BEAR')
-        ? 'SELL'
-        : dirToken.includes('BUY') || dirToken.includes('BULL')
-          ? 'BUY'
-          : directionHint;
-      const isBuy = resolvedDir === 'BUY';
+      const fallbackSupport =
+        swingLows.filter((l) => l <= rawPrice + computedAtr * 0.15).sort((a, b) => b - a)[0] ??
+        (candleSlice.length > 0 ? Math.min(...candleSlice.slice(-30).map((b) => b.low)) : rawPrice - computedAtr * 1.5);
+      const fallbackResistance =
+        swingHighs.filter((h) => h >= rawPrice - computedAtr * 0.15).sort((a, b) => a - b)[0] ??
+        (candleSlice.length > 0 ? Math.max(...candleSlice.slice(-30).map((b) => b.high)) : rawPrice + computedAtr * 1.5);
 
-      // Anchor entry/levels tightly within 3% of live price so chart scale never distorts
-      const entryRaw =
-        typeof parsed.entry === 'number' &&
-        Number.isFinite(parsed.entry) &&
-        Math.abs(parsed.entry - rawPrice) <= rawPrice * 0.03
-          ? parsed.entry
+      let resolvedSupport =
+        typeof body.keySupport === 'number' && Number.isFinite(body.keySupport) && body.keySupport > 0
+          ? body.keySupport
+          : fallbackSupport;
+      let resolvedResistance =
+        typeof body.keyResistance === 'number' && Number.isFinite(body.keyResistance) && body.keyResistance > 0
+          ? body.keyResistance
+          : fallbackResistance;
+      if (resolvedSupport >= resolvedResistance) {
+        resolvedSupport = Math.min(rawPrice - computedAtr, fallbackSupport);
+        resolvedResistance = Math.max(rawPrice + computedAtr, fallbackResistance);
+      }
+      resolvedSupport = Number(resolvedSupport.toFixed(precision));
+      resolvedResistance = Number(resolvedResistance.toFixed(precision));
+      const supportStr = resolvedSupport.toFixed(precision);
+      const resistanceStr = resolvedResistance.toFixed(precision);
+
+      // Compute backup RSI(14), Session VWAP, POC, EMA20, EMA50, Volume Ratio, CVD
+      const calcSimpleEma = (period: number): number => {
+        if (candleSlice.length === 0) return rawPrice;
+        const k = 2 / (period + 1);
+        let ema = candleSlice[0].close;
+        for (let i = 1; i < candleSlice.length; i += 1) {
+          ema = candleSlice[i].close * k + ema * (1 - k);
+        }
+        return ema;
+      };
+      const ema20 =
+        typeof body.ema20 === 'number' && Number.isFinite(body.ema20) && body.ema20 > 0
+          ? body.ema20
+          : calcSimpleEma(20);
+      const ema50 =
+        typeof body.ema50 === 'number' && Number.isFinite(body.ema50) && body.ema50 > 0
+          ? body.ema50
+          : calcSimpleEma(50);
+
+      let computedRsi = 50;
+      if (candleSlice.length >= 15) {
+        const rsiSlice = candleSlice.slice(-15);
+        let gains = 0;
+        let losses = 0;
+        for (let i = 1; i < rsiSlice.length; i += 1) {
+          const diff = rsiSlice[i].close - rsiSlice[i - 1].close;
+          if (diff >= 0) gains += diff;
+          else losses += Math.abs(diff);
+        }
+        const avgG = gains / 14;
+        const avgL = losses / 14;
+        computedRsi = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+      }
+
+      let cumPv = 0;
+      let cumV = 0;
+      let computedCvd = 0;
+      for (const b of last40) {
+        const tp = (b.high + b.low + b.close) / 3;
+        const vol = Math.max(1, typeof b.volume === 'number' && b.volume > 0 ? b.volume : (b.high - b.low) * 100 + 1);
+        cumPv += tp * vol;
+        cumV += vol;
+        const bodyRatio = (b.close - b.open) / Math.max(1e-6, b.high - b.low);
+        computedCvd += bodyRatio * vol;
+      }
+      const computedVwap = cumV > 0 ? cumPv / cumV : rawPrice;
+      const computedPoc =
+        candleSlice.length > 0
+          ? (() => {
+              const bucketCounts = new Array<number>(16).fill(0);
+              const step = totalRange / 16;
+              for (const b of last40) {
+                const idx = Math.min(15, Math.max(0, Math.floor((b.close - minRangeLow) / Math.max(1e-6, step))));
+                const vol = Math.max(1, typeof b.volume === 'number' && b.volume > 0 ? b.volume : 100);
+                bucketCounts[idx] += vol;
+              }
+              let bestIdx = 0;
+              for (let i = 1; i < bucketCounts.length; i += 1) {
+                if (bucketCounts[i] > bucketCounts[bestIdx]) bestIdx = i;
+              }
+              return minRangeLow + (bestIdx + 0.5) * step;
+            })()
           : rawPrice;
-      const entry = Number(entryRaw.toFixed(precision));
 
-      const recentRange =
-        candleSlice.length >= 4
-          ? candleSlice.reduce((sum, b) => sum + Math.max(b.high - b.low, rawPrice * 0.0005), 0) /
-            candleSlice.length
-          : rawPrice * 0.002;
-      const defaultRisk = Math.max(rawPrice * 0.0009, Math.min(rawPrice * 0.012, recentRange * 1.35));
+      const normalizeBias = (val: unknown, fallback: 'BULLISH' | 'BEARISH' | 'NEUTRAL'): 'BULLISH' | 'BEARISH' | 'NEUTRAL' => {
+        if (typeof val !== 'string') return fallback;
+        const up = val.trim().toUpperCase();
+        if (up === 'BULLISH' || up === 'BEARISH' || up === 'NEUTRAL') return up;
+        return fallback;
+      };
 
-      const slValid =
-        typeof parsed.sl === 'number' &&
-        Number.isFinite(parsed.sl) &&
-        parsed.sl > 0 &&
-        Math.abs(parsed.sl - entry) <= rawPrice * 0.035 &&
-        (isBuy ? parsed.sl < entry : parsed.sl > entry);
-      const sl = Number(
-        (slValid ? (parsed.sl as number) : isBuy ? Math.max(1e-4, entry - defaultRisk) : entry + defaultRisk).toFixed(
-          precision
-        )
+      const derivedHint: 'BULLISH' | 'BEARISH' | 'NEUTRAL' =
+        candleSlice.length >= 20
+          ? candleSlice[candleSlice.length - 1].close > candleSlice[candleSlice.length - 20].close
+            ? 'BULLISH'
+            : candleSlice[candleSlice.length - 1].close < candleSlice[candleSlice.length - 20].close
+              ? 'BEARISH'
+              : 'NEUTRAL'
+          : 'NEUTRAL';
+
+      const tf1mBias = normalizeBias(body.tf1mBias, derivedHint);
+      const tf5mBias = normalizeBias(body.tf5mBias, tf1mBias);
+      const tf15mBias = normalizeBias(body.tf15mBias, derivedHint);
+      const tf1hBias = normalizeBias(body.tf1hBias, tf15mBias);
+      const tf4hBias = normalizeBias(body.tf4hBias, tf1hBias);
+      const sessionVwap =
+        typeof body.sessionVwap === 'number' && Number.isFinite(body.sessionVwap) && body.sessionVwap > 0
+          ? body.sessionVwap
+          : computedVwap;
+      const volumeProfilePoc =
+        typeof body.volumeProfilePoc === 'number' && Number.isFinite(body.volumeProfilePoc) && body.volumeProfilePoc > 0
+          ? body.volumeProfilePoc
+          : computedPoc;
+      const rsi14 =
+        typeof body.rsi14 === 'number' && Number.isFinite(body.rsi14) && body.rsi14 >= 0 && body.rsi14 <= 100
+          ? body.rsi14
+          : computedRsi;
+      const cvdDelta =
+        typeof body.cvdDelta === 'number' && Number.isFinite(body.cvdDelta)
+          ? body.cvdDelta
+          : computedCvd;
+      const cvdNet =
+        typeof body.cvdNet === 'number' && Number.isFinite(body.cvdNet)
+          ? body.cvdNet
+          : cvdDelta;
+      const cvdStatus =
+        typeof body.cvdStatus === 'string' && body.cvdStatus.trim()
+          ? body.cvdStatus.trim().slice(0, 48)
+          : cvdDelta > 0
+            ? 'Buy Delta Positive'
+            : cvdDelta < 0
+              ? 'Sell Delta Negative'
+              : 'Balanced Flow';
+      const volumeRatio =
+        typeof body.volumeRatio === 'number' && Number.isFinite(body.volumeRatio) && body.volumeRatio > 0
+          ? body.volumeRatio
+          : 1.0;
+
+      const bosMssSummary =
+        typeof body.bosMssSummary === 'string' && body.bosMssSummary.trim()
+          ? body.bosMssSummary.trim().slice(0, 120)
+          : 'No verified BOS/MSS break yet';
+      const sweepObFvgSummary =
+        typeof body.sweepObFvgSummary === 'string' && body.sweepObFvgSummary.trim()
+          ? body.sweepObFvgSummary.trim().slice(0, 120)
+          : 'No verified sweep/OB/FVG tap';
+
+      // Candle momentum & engulfing / rejection wick analysis on latest 3 bars
+      const latestBar = candleSlice[candleSlice.length - 1];
+      const prevBar = candleSlice.length >= 2 ? candleSlice[candleSlice.length - 2] : undefined;
+      const lastRange = latestBar ? Math.max(1e-6, latestBar.high - latestBar.low) : computedAtr;
+      const lastBody = latestBar ? Math.abs(latestBar.close - latestBar.open) : 0;
+      const lowerWick = latestBar ? Math.min(latestBar.open, latestBar.close) - latestBar.low : 0;
+      const upperWick = latestBar ? latestBar.high - Math.max(latestBar.open, latestBar.close) : 0;
+      const isBullPin = Boolean(latestBar && lowerWick >= lastRange * 0.48 && lowerWick > lastBody * 1.35);
+      const isBearPin = Boolean(latestBar && upperWick >= lastRange * 0.48 && upperWick > lastBody * 1.35);
+      const isBullEngulf = Boolean(
+        latestBar &&
+          prevBar &&
+          latestBar.close > latestBar.open &&
+          prevBar.close < prevBar.open &&
+          latestBar.close >= prevBar.open &&
+          latestBar.open <= prevBar.close
       );
+      const isBearEngulf = Boolean(
+        latestBar &&
+          prevBar &&
+          latestBar.close < latestBar.open &&
+          prevBar.close > prevBar.open &&
+          latestBar.close <= prevBar.open &&
+          latestBar.open >= prevBar.close
+      );
+      const isStrongBullBody = Boolean(latestBar && latestBar.close > latestBar.open && lastBody / lastRange >= 0.52);
+      const isStrongBearBody = Boolean(latestBar && latestBar.close < latestBar.open && lastBody / lastRange >= 0.52);
+      const candlePatternSummary =
+        typeof body.candlePatternSummary === 'string' && body.candlePatternSummary.trim()
+          ? body.candlePatternSummary.trim().slice(0, 100)
+          : isBullEngulf
+            ? 'Bullish Engulfing'
+            : isBearEngulf
+              ? 'Bearish Engulfing'
+              : isBullPin
+                ? 'Bullish Rejection Wick'
+                : isBearPin
+                  ? 'Bearish Rejection Wick'
+                  : isStrongBullBody
+                    ? 'Strong Bullish Momentum Bar'
+                    : isStrongBearBody
+                      ? 'Strong Bearish Momentum Bar'
+                      : 'Indecisive / Narrow Body';
 
-      const riskDist = Math.max(1e-5, Math.abs(entry - sl));
+      // Zone proximity check (bounce at S/R OR breakout confirmation past S/R)
+      const zoneBand = Math.max(computedAtr * 0.9, rawPrice * 0.0012);
+      const nearSupportBounce =
+        Math.abs(rawPrice - resolvedSupport) <= zoneBand &&
+        (rawPrice >= resolvedSupport - computedAtr * 0.35) &&
+        (isBullEngulf || isBullPin || isStrongBullBody);
+      const nearResistanceBreakout =
+        rawPrice > resolvedResistance &&
+        rawPrice - resolvedResistance <= zoneBand * 1.6 &&
+        (isStrongBullBody || isBullEngulf);
+      const nearResistanceRejection =
+        Math.abs(resolvedResistance - rawPrice) <= zoneBand &&
+        (rawPrice <= resolvedResistance + computedAtr * 0.35) &&
+        (isBearEngulf || isBearPin || isStrongBearBody);
+      const nearSupportBreakdown =
+        rawPrice < resolvedSupport &&
+        resolvedSupport - rawPrice <= zoneBand * 1.6 &&
+        (isStrongBearBody || isBearEngulf);
 
-      const tp1Valid =
-        typeof parsed.tp1 === 'number' &&
-        Number.isFinite(parsed.tp1) &&
-        parsed.tp1 > 0 &&
-        Math.abs(parsed.tp1 - entry) <= rawPrice * 0.06 &&
-        (isBuy ? parsed.tp1 > entry : parsed.tp1 < entry);
+      const mtfSummaryText = Array.isArray(body.mtfOverview)
+        ? body.mtfOverview
+            .slice(0, 6)
+            .map((row: unknown) => {
+              if (!row || typeof row !== 'object') return '';
+              const r = row as { tf?: string; bias?: string; changePct?: number; volRatio?: number };
+              const chg = typeof r.changePct === 'number' ? `${r.changePct >= 0 ? '+' : ''}${r.changePct.toFixed(2)}%` : '';
+              const vr = typeof r.volRatio === 'number' ? ` Vol=${r.volRatio.toFixed(2)}x` : '';
+              return `${String(r.tf ?? '').toUpperCase()}: ${String(r.bias ?? 'NEUTRAL')} ${chg}${vr}`.trim();
+            })
+            .filter(Boolean)
+            .join(' | ')
+        : `1M: ${tf1mBias} | 5M: ${tf5mBias} | 15M: ${tf15mBias} | 1H: ${tf1hBias} | 4H: ${tf4hBias}`;
+
+      const formattedCandles = last40
+        .map((b, idx) => {
+          const isLatest = idx === last40.length - 1;
+          const vol = typeof b.volume === 'number' ? ` V=${Math.round(b.volume)}` : '';
+          return `[Bar ${idx + 1}/${last40.length}${isLatest ? ' LATEST' : ''}] O=${b.open.toFixed(precision)} H=${b.high.toFixed(precision)} L=${b.low.toFixed(precision)} C=${b.close.toFixed(precision)}${vol}`;
+        })
+        .join('\n');
+
+      const trendsConflict =
+        ((tf1mBias === 'BULLISH' || tf5mBias === 'BULLISH') && (tf15mBias === 'BEARISH' || tf1hBias === 'BEARISH')) ||
+        ((tf1mBias === 'BEARISH' || tf5mBias === 'BEARISH') && (tf15mBias === 'BULLISH' || tf1hBias === 'BULLISH'));
+
+      const systemPromptText =
+        'You are TREDAURA Institutional Technical & Price Action Scanner. You ONLY approve high-conviction setups when ALL 7 strict technical checks pass simultaneously at a real Support or Resistance level: (1) Key Support/Resistance Zone bounce or breakout confirmation, (2) Multi-Timeframe alignment (1M/5M with 15M/1H), (3) Market Structure BOS/MSS, (4) Liquidity Sweep / Order Block / FVG, (5) Candle Momentum & Engulfing/Rejection Wick, (6) Session VWAP + EMA20/EMA50 Trend Filter, (7) Verified Risk:Reward >= 1:2 with SL behind the Support/Resistance swing level. If ANY check fails or price is mid-range/choppy between Support and Resistance, return decision="NO TRADE", actionable=false, and state the exact Key Support & Resistance price levels to wait for.';
+
+      const prompt =
+        `Asset: ${symbol} | Active Chart Timeframe: ${timeframe.toUpperCase()} | Live Price: ${rawPrice.toFixed(precision)}\n` +
+        `Nearest Key Support (Swing Low): ${supportStr} | Nearest Key Resistance (Swing High): ${resistanceStr}\n` +
+        `Multi-Timeframe Snapshot: ${mtfSummaryText}\n` +
+        `EMA20: ${ema20.toFixed(precision)} | EMA50: ${ema50.toFixed(precision)} | Session VWAP: ${sessionVwap.toFixed(precision)} | POC: ${volumeProfilePoc.toFixed(precision)}\n` +
+        `RSI(14): ${rsi14.toFixed(1)} | ATR(14): ${computedAtr.toFixed(precision)} | Vol Ratio: ${volumeRatio.toFixed(2)}x | CVD: ${cvdStatus} (${cvdDelta >= 0 ? '+' : ''}${cvdDelta.toFixed(1)})\n` +
+        `Structure (BOS/MSS): ${bosMssSummary}\n` +
+        `Sweep/OB/FVG: ${sweepObFvgSummary}\n` +
+        `Latest Candle Price Action: ${candlePatternSummary}\n` +
+        `S/R Trigger Context: nearSupportBounce=${nearSupportBounce}, nearResistanceBreakout=${nearResistanceBreakout}, nearResistanceRejection=${nearResistanceRejection}, nearSupportBreakdown=${nearSupportBreakdown}, compressed=${isRangeCompressed}\n\n` +
+        `Last ${last40.length} live ${timeframe.toUpperCase()} OHLCV candles:\n` +
+        `${formattedCandles || 'No candle history provided'}\n\n` +
+        `STRICT 7-CHECK VERIFICATION PROTOCOL:\n` +
+        `1. Key S/R Level (id: "sr_level"): Confirm price is actively bouncing off Key Support ${supportStr}, rejecting Key Resistance ${resistanceStr}, or confirming breakout.\n` +
+        `2. MTF Alignment (id: "mtf_align"): Confirm 1M (${tf1mBias}) & 5M (${tf5mBias}) align with 15M (${tf15mBias}) & 1H (${tf1hBias}).\n` +
+        `3. BOS / MSS Structure (id: "bos_mss"): Confirm real break of structure / market structure shift.\n` +
+        `4. Sweep / OB / FVG (id: "sweep_ob_fvg"): Confirm liquidity sweep, order block, or FVG fill.\n` +
+        `5. Engulfing / Rejection (id: "candle_wick"): Confirm strong momentum candle, engulfing bar, or rejection wick.\n` +
+        `6. VWAP / EMA Filter (id: "vwap_ema"): Confirm price & EMA20 (${ema20.toFixed(precision)}) / EMA50 (${ema50.toFixed(precision)}) / VWAP (${sessionVwap.toFixed(precision)}) align.\n` +
+        `7. Risk:Reward >= 1:2 (id: "rr_valid"): Verify SL placed behind Key Support ${supportStr} (BUY) or Key Resistance ${resistanceStr} (SELL) yields >= 1:2 RR.\n\n` +
+        `OUTPUT RULES:\n` +
+        `- ONLY output decision="BUY" or "SELL" with actionable=true when ALL 7 checks have passed=true (confluenceCount=7).\n` +
+        `- Otherwise output decision="NO TRADE", actionable=false, entry=null, sl=null, tp1=null, tp2=null, and make institutionalThesis strictly 2 specific sentences telling the trader which checks failed and the EXACT price level to wait for (e.g., "Wait for bounce at Support ${supportStr} or breakout above Resistance ${resistanceStr}.").\n` +
+        `- Never invent vague excuses or random SL/TP levels.`;
+
+      const pref = body.preferredProvider === 'groq' ? 'groq' : body.preferredProvider === 'gemini' ? 'gemini' : 'auto';
+      const useGroqFirst = (pref === 'groq' && Boolean(groqKey)) || (!geminiKey && Boolean(groqKey));
+
+      let parsed: {
+        decision?: string;
+        verdict?: string;
+        actionable?: boolean;
+        direction?: string;
+        confidencePct?: number;
+        confluenceCount?: number;
+        entry?: number | null;
+        sl?: number | null;
+        tp1?: number | null;
+        tp2?: number | null;
+        institutionalThesis?: string;
+        riskNote?: string;
+        confluenceChecks?: Array<{
+          id: string;
+          label: string;
+          passed: boolean;
+          reason?: string;
+        }>;
+      } | null = null;
+      let usedProvider: 'gemini' | 'groq' = 'gemini';
+      let usedModel = 'gemini-4-hydrogen';
+
+      const callGroqProvider = async () => {
+        if (!groqKey) throw new Error('GROQ_MISSING');
+        const gRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${groqKey}`,
+          },
+          signal: AbortSignal.timeout(14000),
+          body: JSON.stringify({
+            model: 'llama-3.3-70b-versatile',
+            response_format: { type: 'json_object' },
+            temperature: 0.15,
+            max_tokens: 520,
+            messages: [
+              {
+                role: 'system',
+                content:
+                  `${systemPromptText} Return strict JSON with keys: decision ("BUY", "SELL", or "NO TRADE"), verdict, actionable (boolean), confidencePct (number), confluenceCount (number), entry (number or null), sl (number or null), tp1 (number or null), tp2 (number or null), institutionalThesis (2-sentence string referencing Support ${supportStr} and Resistance ${resistanceStr}), riskNote (string), confluenceChecks (array of 7 objects with ids: sr_level, mtf_align, bos_mss, sweep_ob_fvg, candle_wick, vwap_ema, rr_valid; each having id, label, passed, reason).`,
+              },
+              { role: 'user', content: prompt },
+            ],
+          }),
+        });
+        if (!gRes.ok) {
+          const errTxt = await gRes.text().catch(() => '');
+          throw new Error(`Groq HTTP ${gRes.status}: ${errTxt.slice(0, 120)}`);
+        }
+        const gJson = (await gRes.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const content = gJson.choices?.[0]?.message?.content?.trim() ?? '';
+        if (!content) throw new Error('Groq empty response');
+        usedProvider = 'groq';
+        usedModel = 'llama-3.3-70b-versatile';
+        return JSON.parse(content) as NonNullable<typeof parsed>;
+      };
+
+      const callGeminiProvider = async () => {
+        if (!geminiKey) throw new Error('GEMINI_MISSING');
+        const ai = new GoogleGenAI({
+          apiKey: geminiKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        });
+
+        const result = await callGeminiWithRetry(
+          () =>
+            ai.models.generateContent({
+              model: 'gemini-4-hydrogen',
+              contents: prompt,
+              config: {
+                abortSignal: AbortSignal.timeout(18000),
+                systemInstruction: systemPromptText,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    decision: { type: Type.STRING },
+                    verdict: { type: Type.STRING },
+                    actionable: { type: Type.BOOLEAN },
+                    confidencePct: { type: Type.NUMBER },
+                    confluenceCount: { type: Type.NUMBER },
+                    entry: { type: Type.NUMBER },
+                    sl: { type: Type.NUMBER },
+                    tp1: { type: Type.NUMBER },
+                    tp2: { type: Type.NUMBER },
+                    institutionalThesis: { type: Type.STRING },
+                    riskNote: { type: Type.STRING },
+                    confluenceChecks: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          id: { type: Type.STRING },
+                          label: { type: Type.STRING },
+                          passed: { type: Type.BOOLEAN },
+                          reason: { type: Type.STRING },
+                        },
+                        required: ['id', 'label', 'passed', 'reason'],
+                      },
+                    },
+                  },
+                  required: [
+                    'decision',
+                    'verdict',
+                    'actionable',
+                    'confidencePct',
+                    'confluenceCount',
+                    'institutionalThesis',
+                    'riskNote',
+                    'confluenceChecks',
+                  ],
+                },
+              },
+            }),
+          2
+        );
+
+        const rawText = (result.text ?? '').trim();
+        if (!rawText) throw new Error('Gemini empty response');
+        usedProvider = 'gemini';
+        usedModel = 'gemini-4-hydrogen';
+        return JSON.parse(rawText) as NonNullable<typeof parsed>;
+      };
+
+      try {
+        if (!geminiKey && !groqKey) {
+          throw new Error('KEYLESS_FALLBACK');
+        }
+        if (useGroqFirst) {
+          try {
+            parsed = await callGroqProvider();
+          } catch (groqErr) {
+            if (geminiKey && pref === 'auto') {
+              parsed = await callGeminiProvider();
+            } else {
+              throw groqErr;
+            }
+          }
+        } else {
+          try {
+            parsed = await callGeminiProvider();
+          } catch (gemErr) {
+            if (groqKey && pref === 'auto') {
+              parsed = await callGroqProvider();
+            } else {
+              throw gemErr;
+            }
+          }
+        }
+      } catch {
+        // Strict Deterministic Technical & Price Action Failover Engine (all 7 checks + real S/R)
+        const recentWindow = candleSlice.slice(-16);
+        const recentFirst = recentWindow[0]?.close ?? rawPrice;
+        const microNetMove = rawPrice - recentFirst;
+        let pathLen = 0;
+        for (let i = 1; i < recentWindow.length; i += 1) {
+          pathLen += Math.abs(recentWindow[i].close - recentWindow[i - 1].close);
+        }
+        const efficiencyRatio = pathLen > 0 ? Math.abs(microNetMove) / pathLen : 0;
+
+        const mtfBullAligned =
+          tf1hBias === 'BULLISH' &&
+          tf15mBias === 'BULLISH' &&
+          (tf5mBias === 'BULLISH' || tf1mBias === 'BULLISH') &&
+          !trendsConflict;
+        const mtfBearAligned =
+          tf1hBias === 'BEARISH' &&
+          tf15mBias === 'BEARISH' &&
+          (tf5mBias === 'BEARISH' || tf1mBias === 'BEARISH') &&
+          !trendsConflict;
+
+        const bullSrValid = nearSupportBounce || nearResistanceBreakout;
+        const bearSrValid = nearResistanceRejection || nearSupportBreakdown;
+        const bosMssBull = bosMssSummary.toLowerCase().includes('bull') && efficiencyRatio >= 0.25;
+        const bosMssBear = bosMssSummary.toLowerCase().includes('bear') && efficiencyRatio >= 0.25;
+        const sweepObFvgValid = !sweepObFvgSummary.toLowerCase().includes('no verified');
+        const candleBullConfirm = isBullEngulf || isBullPin || isStrongBullBody;
+        const candleBearConfirm = isBearEngulf || isBearPin || isStrongBearBody;
+        const vwapEmaBull = rawPrice >= sessionVwap && rawPrice >= ema20 && ema20 >= ema50 * 0.9995;
+        const vwapEmaBear = rawPrice <= sessionVwap && rawPrice <= ema20 && ema20 <= ema50 * 1.0005;
+
+        const wantBuy = mtfBullAligned || (!mtfBearAligned && bullSrValid && rawPrice >= ema20);
+        const srPassed = wantBuy ? bullSrValid : bearSrValid;
+        const mtfPassed = wantBuy ? mtfBullAligned : mtfBearAligned;
+        const bosPassed = wantBuy ? bosMssBull : bosMssBear;
+        const sweepPassed = sweepObFvgValid;
+        const candlePassed = wantBuy ? candleBullConfirm : candleBearConfirm;
+        const vwapPassed = wantBuy ? vwapEmaBull : vwapEmaBear;
+
+        const slBuf = Math.max(computedAtr * 0.25, Math.pow(10, -precision) * 2);
+        const candSl = wantBuy ? resolvedSupport - slBuf : resolvedResistance + slBuf;
+        const candRisk = Math.abs(rawPrice - candSl);
+        const rrPassed = candRisk > 0 && candRisk <= computedAtr * 4.5;
+
+        const checks = [
+          { id: 'sr_level', label: 'Key S/R Level', passed: srPassed, reason: `Sup ${supportStr} / Res ${resistanceStr}` },
+          { id: 'mtf_align', label: 'MTF Alignment (1M-1H)', passed: mtfPassed, reason: `1M:${tf1mBias} 5M:${tf5mBias} 15M:${tf15mBias} 1H:${tf1hBias}` },
+          { id: 'bos_mss', label: 'BOS / MSS Structure', passed: bosPassed, reason: bosMssSummary },
+          { id: 'sweep_ob_fvg', label: 'Sweep / OB / FVG', passed: sweepPassed, reason: sweepObFvgSummary },
+          { id: 'candle_wick', label: 'Engulfing / Rejection', passed: candlePassed, reason: candlePatternSummary },
+          { id: 'vwap_ema', label: 'VWAP / EMA Filter', passed: vwapPassed, reason: `VWAP ${sessionVwap.toFixed(precision)} | EMA20 ${ema20.toFixed(precision)}` },
+          { id: 'rr_valid', label: 'Risk:Reward >= 1:2', passed: rrPassed, reason: 'SL behind S/R for 1:3 target' },
+        ];
+        const passedCnt = checks.filter((c) => c.passed).length;
+
+        if (passedCnt === 7 && !isRangeCompressed && (mtfBullAligned || mtfBearAligned)) {
+          const fallbackDir: 'BUY' | 'SELL' = mtfBullAligned ? 'BUY' : 'SELL';
+          const entry = Number(rawPrice.toFixed(precision));
+          const sl = Number(Math.max(1e-4, candSl).toFixed(precision));
+          const risk = Math.max(Math.pow(10, -precision), Math.abs(entry - sl));
+          const tp1 = Number((fallbackDir === 'BUY' ? entry + risk * 1.5 : Math.max(1e-4, entry - risk * 1.5)).toFixed(precision));
+          const tp2 = Number((fallbackDir === 'BUY' ? entry + risk * 3.0 : Math.max(1e-4, entry - risk * 3.0)).toFixed(precision));
+
+          parsed = {
+            decision: fallbackDir,
+            verdict: `SNIPER ${fallbackDir} (7/7)`,
+            actionable: true,
+            direction: fallbackDir,
+            confidencePct: 90,
+            confluenceCount: 7,
+            entry,
+            sl,
+            tp1,
+            tp2,
+            institutionalThesis:
+              fallbackDir === 'BUY'
+                ? `All 7 checks confirmed: ${candlePatternSummary} off Key Support ${supportStr} aligns 1M/5M with 15M (${tf15mBias}) & 1H (${tf1hBias}) above VWAP ${sessionVwap.toFixed(precision)} and EMA20 ${ema20.toFixed(precision)}. SL locked behind Support ${supportStr} targeting TP1 ${tp1.toFixed(precision)} (1:1.5) and TP2 ${tp2.toFixed(precision)} (1:3).`
+                : `All 7 checks confirmed: ${candlePatternSummary} at Key Resistance ${resistanceStr} aligns 1M/5M with 15M (${tf15mBias}) & 1H (${tf1hBias}) below VWAP ${sessionVwap.toFixed(precision)} and EMA20 ${ema20.toFixed(precision)}. SL locked behind Resistance ${resistanceStr} targeting TP1 ${tp1.toFixed(precision)} (1:1.5) and TP2 ${tp2.toFixed(precision)} (1:3).`,
+            riskNote: `SL strictly behind ${fallbackDir === 'BUY' ? `Support ${supportStr}` : `Resistance ${resistanceStr}`} at ${sl.toFixed(precision)}. TP1 1:1.5 (${tp1.toFixed(precision)}), TP2 1:3.0 (${tp2.toFixed(precision)}).`,
+            confluenceChecks: checks,
+          };
+        } else {
+          const failedLabels = checks.filter((c) => !c.passed).map((c) => c.label).slice(0, 3).join(', ');
+          parsed = {
+            decision: 'NO TRADE',
+            verdict: `NO TRADE (${passedCnt}/7) — Wait Key S/R`,
+            actionable: false,
+            direction: 'WAIT',
+            confidencePct: Math.min(54, Math.max(20, 18 + passedCnt * 5)),
+            confluenceCount: passedCnt,
+            entry: null,
+            sl: null,
+            tp1: null,
+            tp2: null,
+            institutionalThesis: `${passedCnt}/7 checks met (missing: ${failedLabels || 'S/R zone confirmation'}); price at ${rawPrice.toFixed(precision)} is mid-range with ${candlePatternSummary}. Wait for bounce at Support ${supportStr} or confirmed breakout above Resistance ${resistanceStr}.`,
+            riskNote: `Wait zone active: Support ${supportStr} | Resistance ${resistanceStr} before risking capital.`,
+            confluenceChecks: checks,
+          };
+        }
+        usedProvider = 'gemini';
+        usedModel = 'strict-price-action-engine';
+      }
+
+      // Canonical 7-point Strict Price Action Checklist
+      const canonicalLayers = [
+        { id: 'sr_level', text: 'Key S/R Level', aliases: ['sr_level', 'support', 'resistance', 's/r', 'zone'] },
+        { id: 'mtf_align', text: 'MTF Alignment (1M-1H)', aliases: ['mtf_align', 'htf', 'multi-timeframe', 'mtf', '1m', '1h'] },
+        { id: 'bos_mss', text: 'BOS / MSS Structure', aliases: ['bos_mss', 'mss', 'bos', 'structure'] },
+        { id: 'sweep_ob_fvg', text: 'Sweep / OB / FVG', aliases: ['sweep_ob_fvg', 'sweep', 'fvg', 'order block', 'ote'] },
+        { id: 'candle_wick', text: 'Engulfing / Rejection', aliases: ['candle_wick', 'engulfing', 'rejection', 'wick', 'momentum', 'candle'] },
+        { id: 'vwap_ema', text: 'VWAP / EMA Filter', aliases: ['vwap_ema', 'vwap', 'ema', 'trend filter'] },
+        { id: 'rr_valid', text: 'Risk:Reward >= 1:2', aliases: ['rr_valid', 'risk:reward', 'risk-to-reward', '1:2', 'rr'] },
+      ];
+
+      const returnedChecks = Array.isArray(parsed?.confluenceChecks) ? parsed.confluenceChecks : [];
+      const standardizedWhySignals = canonicalLayers.map((layer, idx) => {
+        const found =
+          returnedChecks.find((c) => {
+            const cid = (c.id ?? '').toLowerCase();
+            const clabel = (c.label ?? '').toLowerCase();
+            return layer.aliases.some((al) => cid.includes(al) || clabel.includes(al));
+          }) ?? returnedChecks[idx];
+        return {
+          id: layer.id,
+          text: layer.text,
+          passed: Boolean(found?.passed),
+        };
+      });
+
+      const passedCount = standardizedWhySignals.filter((s) => s.passed).length;
+      const all7Passed = passedCount === 7;
+
+      const rawDecision = (parsed?.decision ?? '').toUpperCase().trim();
+      const rawVerdict = (parsed?.verdict ?? '').toUpperCase().trim();
+      const rawDir = (parsed?.direction ?? '').toUpperCase().trim();
+
+      const isNoTrade =
+        !all7Passed ||
+        trendsConflict ||
+        rawDecision.includes('NO') ||
+        rawDecision.includes('WAIT') ||
+        rawDecision.includes('CHOP') ||
+        rawVerdict.includes('NO TRADE') ||
+        rawVerdict.includes('WAIT') ||
+        parsed?.actionable === false ||
+        (!rawDecision.includes('BUY') && !rawDecision.includes('SELL') && !rawDir.includes('BUY') && !rawDir.includes('SELL'));
+
+      if (isNoTrade) {
+        const cappedConfluence = Math.min(6, passedCount);
+        const missingChecks = standardizedWhySignals
+          .filter((s) => !s.passed)
+          .map((s) => s.text)
+          .slice(0, 3)
+          .join(', ');
+        const rawThesis =
+          typeof parsed?.institutionalThesis === 'string' ? parsed.institutionalThesis.trim() : '';
+        const hasExactLevels =
+          rawThesis.includes(supportStr) || rawThesis.includes(resistanceStr);
+        const thesisOut = rawThesis
+          ? (hasExactLevels
+              ? rawThesis
+              : `${rawThesis} Wait for bounce at Support ${supportStr} or breakout above Resistance ${resistanceStr}.`)
+              .slice(0, 420)
+          : `${cappedConfluence}/7 checks passed (missing: ${missingChecks || 'S/R confirmation'}). Wait for bounce at Support ${supportStr} or breakout above Resistance ${resistanceStr}.`;
+
+        res.json({
+          decision: 'NO TRADE',
+          actionable: false,
+          direction: 'WAIT',
+          verdict: trendsConflict
+            ? `WAIT (${cappedConfluence}/7) — MTF Conflict`
+            : `NO TRADE (${cappedConfluence}/7) — Wait Key S/R`,
+          confidencePct: Math.min(58, Math.max(18, Math.round(parsed?.confidencePct ?? (18 + cappedConfluence * 6)))),
+          confluenceCount: cappedConfluence,
+          keySupport: resolvedSupport,
+          keyResistance: resolvedResistance,
+          entry: null,
+          sl: null,
+          tp1: null,
+          tp2: null,
+          institutionalThesis: thesisOut,
+          riskNote:
+            typeof parsed?.riskNote === 'string' && parsed.riskNote.trim()
+              ? parsed.riskNote.trim().slice(0, 260)
+              : `No entry mid-range. Wait for bounce at Support ${supportStr} or breakout above Resistance ${resistanceStr}.`,
+          whySignals: standardizedWhySignals,
+          model: usedModel,
+          source: usedProvider,
+          analyzedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      // Actionable BUY or SELL setup verified with 7/7 checks & anchored strictly to real Key S/R swing level
+      const isBuy = rawDecision.includes('BUY') || rawDir.includes('BUY') || rawVerdict.includes('BUY');
+      const resolvedDir: 'BUY' | 'SELL' = isBuy ? 'BUY' : 'SELL';
+      const entry = Number(rawPrice.toFixed(precision));
+
+      const swingLowWindow = candleSlice.length > 0 ? Math.min(...candleSlice.slice(-18).map((b) => b.low)) : entry - computedAtr;
+      const swingHighWindow = candleSlice.length > 0 ? Math.max(...candleSlice.slice(-18).map((b) => b.high)) : entry + computedAtr;
+      const tickStep = Math.pow(10, -precision);
+      const slBuffer = Math.max(computedAtr * 0.25, tickStep * 2);
+      const minAtrFloor = Math.max(rawPrice * 0.0006, computedAtr * 0.75);
+      const maxRiskFloor = Math.max(rawPrice * 0.035, computedAtr * 4.5);
+
+      let slVal: number;
+      if (isBuy) {
+        const structuralLow = Math.min(resolvedSupport, swingLowWindow);
+        const anchorSl = structuralLow < entry ? structuralLow - slBuffer : entry - minAtrFloor;
+        slVal = Math.min(entry - minAtrFloor, Math.max(entry - maxRiskFloor, anchorSl));
+      } else {
+        const structuralHigh = Math.max(resolvedResistance, swingHighWindow);
+        const anchorSl = structuralHigh > entry ? structuralHigh + slBuffer : entry + minAtrFloor;
+        slVal = Math.max(entry + minAtrFloor, Math.min(entry + maxRiskFloor, anchorSl));
+      }
+      const sl = Number(Math.max(1e-4, slVal).toFixed(precision));
+      const riskDist = Math.max(tickStep, Math.abs(entry - sl));
+
+      // Exact TP1 = 1:1.5 RR and TP2 = 1:3.0 RR
       const tp1 = Number(
-        (tp1Valid
-          ? (parsed.tp1 as number)
-          : isBuy
-            ? entry + riskDist * 1.8
-            : Math.max(1e-4, entry - riskDist * 1.8)
-        ).toFixed(precision)
+        (isBuy ? entry + riskDist * 1.5 : Math.max(1e-4, entry - riskDist * 1.5)).toFixed(precision)
       );
-
-      const tp2Valid =
-        typeof parsed.tp2 === 'number' &&
-        Number.isFinite(parsed.tp2) &&
-        parsed.tp2 > 0 &&
-        Math.abs(parsed.tp2 - entry) <= rawPrice * 0.1 &&
-        (isBuy ? parsed.tp2 > tp1 : parsed.tp2 < tp1);
       const tp2 = Number(
-        (tp2Valid
-          ? (parsed.tp2 as number)
-          : isBuy
-            ? entry + riskDist * 3.2
-            : Math.max(1e-4, entry - riskDist * 3.2)
-        ).toFixed(precision)
+        (isBuy ? entry + riskDist * 3.0 : Math.max(1e-4, entry - riskDist * 3.0)).toFixed(precision)
       );
 
-      const confidencePct =
-        typeof parsed.confidencePct === 'number' && Number.isFinite(parsed.confidencePct)
-          ? Math.max(58, Math.min(96, Math.round(parsed.confidencePct)))
-          : scoreHint;
+      const confidencePct = Math.max(82, Math.min(96, Math.round(parsed?.confidencePct ?? 88)));
+      const verdict = `SNIPER ${resolvedDir} (7/7)`;
 
       res.json({
-        verdict:
-          typeof parsed.verdict === 'string' && parsed.verdict.trim()
-            ? parsed.verdict.trim().slice(0, 48)
-            : isBuy
-              ? 'STRONG BUY'
-              : 'STRONG SELL',
+        decision: resolvedDir,
+        actionable: true,
         direction: resolvedDir,
+        verdict,
         confidencePct,
+        confluenceCount: 7,
+        keySupport: resolvedSupport,
+        keyResistance: resolvedResistance,
         entry,
         sl,
         tp1,
         tp2,
         institutionalThesis:
-          typeof parsed.institutionalThesis === 'string' && parsed.institutionalThesis.trim()
+          typeof parsed?.institutionalThesis === 'string' && parsed.institutionalThesis.trim()
             ? parsed.institutionalThesis.trim().slice(0, 420)
-            : `Order Block & liquidity structure analyzed for ${symbol} (${timeframe}).`,
-        riskNote:
-          typeof parsed.riskNote === 'string' && parsed.riskNote.trim()
-            ? parsed.riskNote.trim().slice(0, 260)
-            : 'Maintain disciplined risk control under 1% per setup.',
+            : `7/7 verified ${resolvedDir} off ${isBuy ? `Support ${supportStr}` : `Resistance ${resistanceStr}`} with 1M-1H alignment and VWAP/EMA confirmation on ${symbol} (${timeframe.toUpperCase()}).`,
+        riskNote: `SL strictly behind ${isBuy ? `Support ${supportStr}` : `Resistance ${resistanceStr}`} at ${sl.toFixed(precision)}. TP1 1:1.5 (${tp1.toFixed(precision)}), TP2 1:3 (${tp2.toFixed(precision)}).`,
+        whySignals: standardizedWhySignals,
         model: usedModel,
         source: usedProvider,
         analyzedAt: new Date().toISOString(),

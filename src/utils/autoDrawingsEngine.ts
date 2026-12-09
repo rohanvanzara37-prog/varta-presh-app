@@ -104,19 +104,19 @@ export const AUTO_DRAW_CATEGORIES_META: Array<{
 export const DEFAULT_AUTO_DRAW_CONFIG: AutoDrawingConfig = {
   enabled: false,
   categories: {
-    patterns: true,
-    trendlines: true,
-    channels: true,
-    sr: true,
-    fib: true,
-    order_blocks: true,
-    fvg: true,
-    structure: true,
-    liquidity: true,
+    patterns: false,
+    trendlines: false,
+    channels: false,
+    sr: false,
+    fib: false,
+    order_blocks: false,
+    fvg: false,
+    structure: false,
+    liquidity: false,
   },
 };
 
-const AUTO_DRAW_CFG_KEY = 'tredaura_auto_drawings_cfg_v1';
+const AUTO_DRAW_CFG_KEY = 'tredaura_auto_drawings_cfg_v2';
 const AUTO_DRAW_EDITS_KEY = 'tredaura_auto_drawings_edits_v1';
 
 export function loadAutoDrawConfig(): AutoDrawingConfig {

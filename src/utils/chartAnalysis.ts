@@ -1773,11 +1773,10 @@ export function computeAiScalpAnalysis(
 
   // =========================================================================
   // 2. Liquidity Sweep (BSL/SSL or Asia/London High-Low Stop Hunt)
+  // Strictly mutually exclusive sweep resolution (determines whether sell-side or buy-side swept most recently)
   // =========================================================================
   const sweepWindowStart = candles[Math.max(0, candles.length - 18)].time;
   const recentSweeps = (structure?.liquiditySweeps ?? []).filter((s) => s.time >= sweepWindowStart);
-  let bullSweep = recentSweeps.some((s) => s.direction === 'bull');
-  let bearSweep = recentSweeps.some((s) => s.direction === 'bear');
 
   // Check Asia (00:00–05:00 UTC) and London Open (07:00–10:00 UTC) High/Low wick sweeps
   const priorSessionBars = candles.slice(-140, -2);
@@ -1789,18 +1788,40 @@ export function computeAiScalpAnalysis(
     const hr = new Date(Number(b.time) * 1000).getUTCHours();
     return hr >= 7 && hr < 10;
   });
-  const recentSweepBars = candles.slice(-16);
-  for (const sessionSet of [asiaBars, londonBars]) {
-    if (sessionSet.length >= 3) {
-      const sHigh = Math.max(...sessionSet.map((b) => b.high));
-      const sLow = Math.min(...sessionSet.map((b) => b.low));
-      if (recentSweepBars.some((b) => b.low < sLow * 0.9999 && b.close > sLow)) {
-        bullSweep = true;
-      }
-      if (recentSweepBars.some((b) => b.high > sHigh * 1.0001 && b.close < sHigh)) {
-        bearSweep = true;
+
+  let lastBullSweepIdx = -1;
+  let lastBearSweepIdx = -1;
+  const sweepScanStart = Math.max(0, candles.length - 16);
+  for (let i = sweepScanStart; i < candles.length; i += 1) {
+    const b = candles[i];
+    for (const sessionSet of [asiaBars, londonBars]) {
+      if (sessionSet.length >= 3) {
+        const sHigh = Math.max(...sessionSet.map((x) => x.high));
+        const sLow = Math.min(...sessionSet.map((x) => x.low));
+        if (b.low < sLow * 0.9999 && b.close > sLow) lastBullSweepIdx = Math.max(lastBullSweepIdx, i);
+        if (b.high > sHigh * 1.0001 && b.close < sHigh) lastBearSweepIdx = Math.max(lastBearSweepIdx, i);
       }
     }
+  }
+  for (const s of recentSweeps) {
+    const idx = candles.findIndex((c) => c.time === s.time);
+    if (idx >= 0) {
+      if (s.direction === 'bull') lastBullSweepIdx = Math.max(lastBullSweepIdx, idx);
+      if (s.direction === 'bear') lastBearSweepIdx = Math.max(lastBearSweepIdx, idx);
+    }
+  }
+
+  let bullSweep = false;
+  let bearSweep = false;
+  if (lastBullSweepIdx >= 0 && lastBearSweepIdx >= 0) {
+    if (lastBullSweepIdx > lastBearSweepIdx) bullSweep = true;
+    else if (lastBearSweepIdx > lastBullSweepIdx) bearSweep = true;
+    else if (lastClose >= (candles[candles.length - 1]?.open ?? lastClose)) bullSweep = true;
+    else bearSweep = true;
+  } else if (lastBullSweepIdx >= 0) {
+    bullSweep = true;
+  } else if (lastBearSweepIdx >= 0) {
+    bearSweep = true;
   }
 
   // =========================================================================
@@ -1840,8 +1861,17 @@ export function computeAiScalpAnalysis(
       (structure!.smc.trend === -1 &&
         (structure!.smc.lastHighLabel === 'LH' || structure!.smc.lastLowLabel === 'LL')));
 
-  const bullMssDispPass = bullStructBase && hasBullDisplacement;
-  const bearMssDispPass = bearStructBase && hasBearDisplacement;
+  let bullMssDispPass = false;
+  let bearMssDispPass = false;
+  if (latestBreak?.direction === 'bull' && hasBullDisplacement && !hasBearDisplacement) {
+    bullMssDispPass = true;
+  } else if (latestBreak?.direction === 'bear' && hasBearDisplacement && !hasBullDisplacement) {
+    bearMssDispPass = true;
+  } else if (bullStructBase && hasBullDisplacement && !hasBearDisplacement) {
+    bullMssDispPass = true;
+  } else if (bearStructBase && hasBearDisplacement && !hasBullDisplacement) {
+    bearMssDispPass = true;
+  }
 
   // =========================================================================
   // 4. SMT Divergence (Cross-Pair Correlation + RSI Fallback)
@@ -1935,8 +1965,15 @@ export function computeAiScalpAnalysis(
     }
   }
 
-  const bullSmtPass = bullCrossSmt || bullishRsiDiv || (rsi14 <= 42 && rsi14 > rsiPrev + 1.2);
-  const bearSmtPass = bearCrossSmt || bearishRsiDiv || (rsi14 >= 58 && rsi14 < rsiPrev - 1.2);
+  let bullSmtPass = bullCrossSmt || bullishRsiDiv || (rsi14 <= 42 && rsi14 > rsiPrev + 1.2);
+  let bearSmtPass = bearCrossSmt || bearishRsiDiv || (rsi14 >= 58 && rsi14 < rsiPrev - 1.2);
+  if (bullSmtPass && bearSmtPass) {
+    if (rsi14 >= 50 || bullCrossSmt) {
+      bearSmtPass = false;
+    } else {
+      bullSmtPass = false;
+    }
+  }
 
   // =========================================================================
   // 5. OTE / FVG Zone (62%–79% Fib Optimal Trade Entry + OB/FVG Tap)
@@ -2015,18 +2052,32 @@ export function computeAiScalpAnalysis(
     Math.abs(lastClose - resistancePrice) <= zonePad * 1.1 &&
     lastClose <= resistancePrice + zonePad * 0.5;
 
-  const bullOteFvgPass =
+  let bullOteFvgPass =
     bullObTap ||
     bullFvgTap ||
     inBullOte ||
     nearSupport ||
     Boolean(structure?.pattern && structure.pattern.info.bias === 'Bullish');
-  const bearOteFvgPass =
+  let bearOteFvgPass =
     bearObTap ||
     bearFvgTap ||
     inBearOte ||
     nearResistance ||
     Boolean(structure?.pattern && structure.pattern.info.bias === 'Bearish');
+
+  if (bullOteFvgPass && bearOteFvgPass) {
+    const distSupp = supportPrice !== null ? Math.abs(lastClose - supportPrice) : Infinity;
+    const distRes = resistancePrice !== null ? Math.abs(lastClose - resistancePrice) : Infinity;
+    if (distSupp < distRes || (bullObTap && !bearObTap) || (bullFvgTap && !bearFvgTap)) {
+      bearOteFvgPass = false;
+    } else if (distRes < distSupp || (bearObTap && !bullObTap) || (bearFvgTap && !bullFvgTap)) {
+      bullOteFvgPass = false;
+    } else if (lastClose >= (candles[candles.length - 1]?.open ?? lastClose)) {
+      bearOteFvgPass = false;
+    } else {
+      bullOteFvgPass = false;
+    }
+  }
 
   const bullZoneReason = bullFvgTap
     ? 'Demand FVG Tap'
@@ -2093,7 +2144,10 @@ export function computeAiScalpAnalysis(
   const killzoneNewsPass = inSession && newsSafe;
 
   // =========================================================================
-  // 7-LAYER CONFLUENCE AGGREGATION (>= 4/7 REQUIRED TO UNLOCK SETUP)
+  // STRICT DIRECTIONAL SCORING:
+  // Count Bullish vs Bearish checks separately.
+  // Clean BUY: at least 4/7 Bullish AND bullCount - bearCount >= 2.
+  // Clean SELL: at least 4/7 Bearish AND bearCount - bullCount >= 2.
   // =========================================================================
   const buyFactors = [
     bullHtfBiasPass,  // 1. HTF Bias (1H/4H)
@@ -2114,18 +2168,24 @@ export function computeAiScalpAnalysis(
     killzoneNewsPass,
   ];
 
-  const buyCount = buyFactors.filter(Boolean).length;
-  const sellCount = sellFactors.filter(Boolean).length;
+  const bullCount = buyFactors.filter(Boolean).length;
+  const bearCount = sellFactors.filter(Boolean).length;
 
-  let dominantSide: 'BUY' | 'SELL' = buyCount >= sellCount ? 'BUY' : 'SELL';
-  if (buyCount === sellCount) {
-    dominantSide = htfBias === 'BEARISH' || bearStructBase ? 'SELL' : 'BUY';
-  }
-  const matchedCount = dominantSide === 'BUY' ? buyCount : sellCount;
-  const opposingCount = dominantSide === 'BUY' ? sellCount : buyCount;
+  const isBuyClean = bullCount >= 4 && bullCount - bearCount >= 2;
+  const isSellClean = bearCount >= 4 && bearCount - bullCount >= 2;
+  const actionable = isBuyClean || isSellClean;
 
-  // Unlock setup whenever at least 4 out of 7 institutional checks align
-  const actionable = matchedCount >= 4 && matchedCount > opposingCount;
+  const dominantSide: 'BUY' | 'SELL' = isBuyClean
+    ? 'BUY'
+    : isSellClean
+      ? 'SELL'
+      : bullCount >= bearCount
+        ? 'BUY'
+        : 'SELL';
+
+  const matchedCount = dominantSide === 'BUY' ? bullCount : bearCount;
+  const opposingCount = dominantSide === 'BUY' ? bearCount : bullCount;
+  const direction: 'BUY' | 'SELL' | 'WAIT' = actionable ? dominantSide : 'WAIT';
 
   const confidenceByCount: Record<number, number> = {
     7: 97,
@@ -2137,9 +2197,10 @@ export function computeAiScalpAnalysis(
     1: 18,
     0: 10,
   };
-  const totalScore = confidenceByCount[matchedCount] ?? 18;
+  const totalScore = actionable
+    ? confidenceByCount[matchedCount] ?? 75
+    : Math.min(52, confidenceByCount[matchedCount] ?? 18);
 
-  const direction: 'BUY' | 'SELL' | 'WAIT' = actionable ? dominantSide : 'WAIT';
   const grade: AiScalpAnalysisState['grade'] =
     matchedCount >= 6 && actionable
       ? 'A+ High Probability'
@@ -2147,19 +2208,28 @@ export function computeAiScalpAnalysis(
         ? 'B Moderate'
         : 'WAIT — Low Probability';
 
-  const verdictLabel = !actionable
-    ? 'WAITING FOR 4/7 CONFLUENCE'
-    : dominantSide === 'BUY'
-      ? matchedCount >= 7
-        ? 'ULTRA-MAX BUY (7/7)'
-        : matchedCount >= 6
-          ? 'SNIPER BUY (6/7)'
-          : `INSTITUTIONAL BUY (${matchedCount}/7)`
-      : matchedCount >= 7
-        ? 'ULTRA-MAX SELL (7/7)'
-        : matchedCount >= 6
-          ? 'SNIPER SELL (6/7)'
-          : `INSTITUTIONAL SELL (${matchedCount}/7)`;
+  let verdictLabel: string;
+  if (actionable) {
+    if (dominantSide === 'BUY') {
+      verdictLabel =
+        matchedCount >= 7
+          ? 'ULTRA-MAX BUY (7/7)'
+          : matchedCount >= 6
+            ? 'SNIPER BUY (6/7)'
+            : `INSTITUTIONAL BUY (${matchedCount}/7)`;
+    } else {
+      verdictLabel =
+        matchedCount >= 7
+          ? 'ULTRA-MAX SELL (7/7)'
+          : matchedCount >= 6
+            ? 'SNIPER SELL (6/7)'
+            : `INSTITUTIONAL SELL (${matchedCount}/7)`;
+    }
+  } else if (bullCount >= 4 || bearCount >= 4) {
+    verdictLabel = `CONFLICTING SIGNALS (${bullCount}B vs ${bearCount}S)`;
+  } else {
+    verdictLabel = 'WAITING FOR 4/7 CONFLUENCE';
+  }
 
   const isBuyTarget = dominantSide === 'BUY';
   const bullMssReason =
@@ -2348,9 +2418,11 @@ export function computeAiScalpAnalysis(
   const capFirst = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
   const reason = actionable
     ? `${capFirst(leadDriver)}${secondDriver} (${rsiContext}). Setup targets TP1 at ${tp1Text} and TP2 at ${tp2Text}, protected by SL invalidation at ${slText}.`
-    : `Early ${isBuyTarget ? 'bullish' : 'bearish'} lean (${matchedCount}/7, ${rsiContext}), but ${
-        missingLabels.slice(0, 2).join(' and ') || 'additional confluence'
-      } remain unconfirmed. Execution stays paused until at least 4/7 filters align cleanly.`;
+    : (bullCount >= 4 || bearCount >= 4)
+      ? `Two-sided market flow (${bullCount} bullish vs ${bearCount} bearish checks). Institutional engine holds execution locked until a clear 2-point directional lead is established.`
+      : `Early ${dominantSide === 'BUY' ? 'bullish' : 'bearish'} lean (${matchedCount}/7, ${rsiContext}), but ${
+          missingLabels.slice(0, 2).join(' and ') || 'additional confluence'
+        } remain unconfirmed. Execution stays locked until at least 4/7 directional filters align.`;
 
   const stage1Passed = isBuyTarget ? bullOteFvgPass || bullSweep : bearOteFvgPass || bearSweep;
   const stage2Passed = actionable;
@@ -2359,9 +2431,11 @@ export function computeAiScalpAnalysis(
     stage2Passed,
     statusLabel: actionable
       ? `${matchedCount}/7 Institutional Confluence Ready`
-      : stage1Passed
-        ? 'Stage 1: Liquidity/Zone Active (Awaiting 4/7)'
-        : 'Scanning 7 Institutional Confluence Layers',
+      : (bullCount >= 4 || bearCount >= 4)
+        ? `Conflicting Flow (${bullCount}B vs ${bearCount}S) — Waiting 2pt Lead`
+        : stage1Passed
+          ? 'Stage 1: Liquidity/Zone Active (Awaiting 4/7)'
+          : 'Scanning 7 Institutional Confluence Layers',
     detail: reason,
   };
 

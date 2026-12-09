@@ -130,6 +130,8 @@ interface ChartCanvasOverlayProps {
   isBullTickRef?: React.MutableRefObject<boolean>;
   simMode?: BrokerSimMode;
   hideBidAskLines?: boolean;
+  hideWatermark?: boolean;
+  keySupportResistance?: { support: number; resistance: number } | null;
 }
 
 export interface ChartAiTradeSetupOverlay {
@@ -232,6 +234,8 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       isBullTickRef,
       simMode = 'real',
       hideBidAskLines = false,
+      hideWatermark = true,
+      keySupportResistance = null,
     } = propsRef.current;
 
     const candles =
@@ -291,14 +295,34 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     const usedRightYs: number[] = [];
     let aiEntryHitBox: PlacedBox | null = null;
 
-    // Subtle Centered Pair Watermark
-    ctx.save();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.04)' : 'rgba(248, 250, 252, 0.038)';
-    ctx.font = `800 ${Math.min(36, Math.max(20, Math.round(width * 0.055)))}px "Inter", system-ui, sans-serif`;
-    ctx.fillText(`${symbol} · ${timeframe.toUpperCase()}`, width * 0.5, height * 0.48);
-    ctx.restore();
+    // Subtle Centered Pair Watermark (hidden when requested, e.g. AI Analysis clean canvas)
+    if (!hideWatermark) {
+      const displayWatermarkPair =
+        symbol === 'XAUUSD'
+          ? 'XAU/USD'
+          : symbol === 'XAGUSD'
+            ? 'XAG/USD'
+            : symbol === 'EURUSD'
+              ? 'EUR/USD'
+              : symbol === 'GBPUSD'
+                ? 'GBP/USD'
+                : symbol === 'USDJPY'
+                  ? 'USD/JPY'
+                  : symbol === 'AUDUSD'
+                    ? 'AUD/USD'
+                    : symbol === 'USDCAD'
+                      ? 'USD/CAD'
+                      : symbol.endsWith('USDT')
+                        ? `${symbol.replace('USDT', '')}/USD`
+                        : symbol;
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = isLight ? 'rgba(51, 65, 85, 0.08)' : 'rgba(248, 250, 252, 0.06)';
+      ctx.font = `800 ${Math.min(34, Math.max(18, Math.round(width * 0.05)))}px "Inter", system-ui, sans-serif`;
+      ctx.fillText(`${displayWatermarkPair} • ${timeframe.toUpperCase()}`, width * 0.5, height * 0.48);
+      ctx.restore();
+    }
 
     const stepSec =
       candles.length >= 2
@@ -2290,7 +2314,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         const textW = measureCached(label, fontSize);
         const padX = 5;
         const tagW = Math.ceil(textW + padX * 2);
-        const tagH = 14;
+        const tagH = 13;
         const x1 = Math.max(6, plotRight - tagW - 4);
         const y1 = Math.max(4, Math.min(height - tagH - 4, y - tagH / 2));
         ctx.save();
@@ -2381,16 +2405,16 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           .sort((a, b) => a.tagY - b.tagY);
 
         for (let i = 1; i < sortedForTags.length; i += 1) {
-          if (sortedForTags[i].tagY - sortedForTags[i - 1].tagY < 16) {
-            sortedForTags[i].tagY = sortedForTags[i - 1].tagY + 16;
+          if (sortedForTags[i].tagY - sortedForTags[i - 1].tagY < 18) {
+            sortedForTags[i].tagY = sortedForTags[i - 1].tagY + 18;
           }
         }
         const maxTagBottom = height - 10;
         if (sortedForTags.length > 0 && sortedForTags[sortedForTags.length - 1].tagY > maxTagBottom) {
           sortedForTags[sortedForTags.length - 1].tagY = maxTagBottom;
           for (let i = sortedForTags.length - 2; i >= 0; i -= 1) {
-            if (sortedForTags[i + 1].tagY - sortedForTags[i].tagY < 16) {
-              sortedForTags[i].tagY = Math.max(10, sortedForTags[i + 1].tagY - 16);
+            if (sortedForTags[i + 1].tagY - sortedForTags[i].tagY < 18) {
+              sortedForTags[i].tagY = Math.max(10, sortedForTags[i + 1].tagY - 18);
             }
           }
         }
@@ -2417,6 +2441,79 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           isLight ? '#1D4ED8' : '#BFDBFE',
           isLight ? 'rgba(239, 246, 255, 0.95)' : 'rgba(30, 58, 138, 0.92)'
         );
+      }
+    }
+
+    // 7D-2. Crisp Swing Horizontal Resistance (Red) & Support (Green) Lines
+    if (keySupportResistance && Number.isFinite(keySupportResistance.support) && Number.isFinite(keySupportResistance.resistance)) {
+      const levelsToDraw: Array<{ label: string; price: number; color: string; bg: string; fg: string }> = [
+        {
+          label: `RES ${keySupportResistance.resistance.toFixed(precision)}`,
+          price: keySupportResistance.resistance,
+          color: isLight ? 'rgba(225, 29, 72, 0.85)' : 'rgba(251, 113, 133, 0.88)',
+          bg: isLight ? 'rgba(255, 241, 242, 0.96)' : 'rgba(136, 19, 55, 0.94)',
+          fg: isLight ? '#BE123C' : '#FECDD3',
+        },
+        {
+          label: `SUP ${keySupportResistance.support.toFixed(precision)}`,
+          price: keySupportResistance.support,
+          color: isLight ? 'rgba(5, 150, 105, 0.85)' : 'rgba(52, 211, 153, 0.88)',
+          bg: isLight ? 'rgba(236, 253, 245, 0.96)' : 'rgba(6, 78, 59, 0.94)',
+          fg: isLight ? '#047857' : '#A7F3D0',
+        },
+      ];
+
+      const visibleSr = levelsToDraw
+        .map((lv) => ({ lv, ly: toY(lv.price) }))
+        .filter((item): item is { lv: (typeof levelsToDraw)[number]; ly: number } => item.ly !== null && item.ly >= 4 && item.ly <= height - 4);
+
+      const safeMinY = isCompactMobile ? 52 : 34;
+      const tagH = 14;
+      const safeMaxY = Math.max(safeMinY + tagH, height - 38 - tagH);
+      const placedTagYs: number[] = [];
+
+      for (const { lv, ly } of visibleSr) {
+        ctx.save();
+        ctx.strokeStyle = lv.color;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(0, Math.round(ly) + 0.5);
+        ctx.lineTo(plotRight, Math.round(ly) + 0.5);
+        ctx.stroke();
+
+        const fontSize = isCompactMobile ? 8.5 : 9;
+        ctx.font = `600 ${fontSize}px "JetBrains Mono", "Inter", sans-serif`;
+        const tw = measureCached(lv.label, fontSize);
+        const tagW = Math.ceil(tw + 10);
+        const tagX = 8;
+        let tagY = Math.max(safeMinY, Math.min(safeMaxY, ly - tagH / 2));
+        for (const usedY of placedTagYs) {
+          if (Math.abs(tagY - usedY) < tagH + 4) {
+            tagY = Math.min(safeMaxY, usedY + tagH + 4);
+          }
+        }
+        placedTagYs.push(tagY);
+
+        ctx.fillStyle = lv.bg;
+        ctx.beginPath();
+        const r = 3;
+        ctx.moveTo(tagX + r, tagY);
+        ctx.lineTo(tagX + tagW - r, tagY);
+        ctx.quadraticCurveTo(tagX + tagW, tagY, tagX + tagW, tagY + r);
+        ctx.lineTo(tagX + tagW, tagY + tagH - r);
+        ctx.quadraticCurveTo(tagX + tagW, tagY + tagH, tagX + tagW - r, tagY + tagH);
+        ctx.lineTo(tagX + r, tagY + tagH);
+        ctx.quadraticCurveTo(tagX, tagY + tagH, tagX, tagY + tagH - r);
+        ctx.lineTo(tagX, tagY + r);
+        ctx.quadraticCurveTo(tagX, tagY, tagX + r, tagY);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = lv.fg;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lv.label, tagX + tagW / 2, tagY + tagH / 2 + 0.5);
+        ctx.restore();
       }
     }
 
@@ -2825,6 +2922,8 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     props.zoneMitigations,
     props.ghostPath,
     props.aiTradeSetup,
+    props.keySupportResistance,
+    props.hideWatermark,
     props.spikeMarkers,
     props.userTrendlines,
     props.userDrawings,

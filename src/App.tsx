@@ -1132,9 +1132,15 @@ export default function App() {
 
       const cleanLots = Number.isFinite(lots) ? Math.max(0.01, Number(lots.toFixed(2))) : 0.01;
       const spec = DEMO_SYMBOL_SPECS[sym] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-      const midPrice = livePricesNow[sym] ?? spec.defaultPrice;
+      const exactExec =
+        typeof opts?.executionPrice === 'number' &&
+        Number.isFinite(opts.executionPrice) &&
+        opts.executionPrice > 0
+          ? Number(opts.executionPrice.toFixed(spec.precision))
+          : null;
+      const midPrice = exactExec ?? livePricesNow[sym] ?? spec.defaultPrice;
       const { bid, ask } = getBidAskPrices(sym, midPrice, { simMode: acct.simMode });
-      const entryPrice = side === 'BUY' ? ask : bid;
+      const entryPrice = exactExec ?? (side === 'BUY' ? ask : bid);
       const reqMargin = calcRequiredMargin(sym, cleanLots, entryPrice, acct.leverage);
       if (reqMargin > liveMetricsNow.freeMargin) {
         return `Insufficient free margin (need $${reqMargin.toFixed(2)})`;
