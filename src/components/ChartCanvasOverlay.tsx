@@ -2775,10 +2775,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           ctx.fillRect(left, top, rw, rh);
           ctx.strokeRect(left, top, rw, rh);
           const diff = (dr.p2 ?? dr.p1) - dr.p1;
-          const pips = pipSize > 0 ? Math.abs(diff) / pipSize : Math.abs(diff);
           const usd = Math.abs(diff) * defaultLot * contractSize;
           drawPillLabel(
-            `${diff >= 0 ? '+' : '-'}${pips.toFixed(1)}p ($${usd.toFixed(0)})`,
+            `${diff >= 0 ? '+' : '-'}${Math.abs(diff).toFixed(precision)} pts ($${usd.toFixed(0)})`,
             (x1 + x2) / 2,
             (y1 + y2) / 2,
             '#0B0E14',

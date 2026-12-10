@@ -3644,6 +3644,15 @@ interface PlotHandleItem {
   lots: number;
 }
 
+interface TradeLineItem {
+  key: string;
+  positionId: string;
+  kind: 'entry' | 'tp' | 'sl';
+  y: number;
+  color: string;
+  dashed: boolean;
+}
+
 const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
   ({
     syncRef,
@@ -3666,12 +3675,14 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
       scaleWidth: number;
       axisBadges: AxisPriceBadgeItem[];
       plotHandles: PlotHandleItem[];
+      tradeLines: TradeLineItem[];
     }>({
       paneWidth: 0,
       paneHeight: 0,
       scaleWidth: 64,
       axisBadges: [],
       plotHandles: [],
+      tradeLines: [],
     });
 
     const propsRef = useRef({
@@ -3703,9 +3714,9 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
 
       if (!c || !s || posList.length === 0) {
         setLayoutState((prev) =>
-          prev.axisBadges.length === 0 && prev.plotHandles.length === 0
+          prev.axisBadges.length === 0 && prev.plotHandles.length === 0 && prev.tradeLines.length === 0
             ? prev
-            : { paneWidth: 0, paneHeight: 0, scaleWidth: 64, axisBadges: [], plotHandles: [] }
+            : { paneWidth: 0, paneHeight: 0, scaleWidth: 64, axisBadges: [], plotHandles: [], tradeLines: [] }
         );
         return;
       }
@@ -3717,6 +3728,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
       const rawAxisBadges: AxisPriceBadgeItem[] = [];
       const entryPlotHandles: PlotHandleItem[] = [];
       const targetPlotHandles: PlotHandleItem[] = [];
+      const tradeLines: TradeLineItem[] = [];
       const mark = lp ?? posList[0].entryPrice;
 
       for (const pos of posList.slice(0, 6)) {
@@ -3725,6 +3737,14 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
         const isProfit = pnl >= 0;
         if (entryYRaw !== null && Number.isFinite(Number(entryYRaw))) {
           const rawY = Number(entryYRaw);
+          tradeLines.push({
+            key: `line-entry-${pos.id}`,
+            positionId: pos.id,
+            kind: 'entry',
+            y: rawY,
+            color: isProfit ? '#089981' : '#F23645',
+            dashed: false,
+          });
           if (rawY >= -16 && rawY <= pane.height + 16) {
             rawAxisBadges.push({
               key: `entry-${pos.id}`,
@@ -3757,6 +3777,14 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
           const tpYRaw = s.priceToCoordinate(activeTp);
           if (tpYRaw !== null && Number.isFinite(Number(tpYRaw))) {
             const rawY = Number(tpYRaw);
+            tradeLines.push({
+              key: `line-tp-${pos.id}`,
+              positionId: pos.id,
+              kind: 'tp',
+              y: rawY,
+              color: '#089981',
+              dashed: true,
+            });
             const clampedY = Math.max(13, Math.min(pane.height - 15, rawY));
             rawAxisBadges.push({
               key: `tp-${pos.id}`,
@@ -3788,6 +3816,14 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
           const slYRaw = s.priceToCoordinate(activeSl);
           if (slYRaw !== null && Number.isFinite(Number(slYRaw))) {
             const rawY = Number(slYRaw);
+            tradeLines.push({
+              key: `line-sl-${pos.id}`,
+              positionId: pos.id,
+              kind: 'sl',
+              y: rawY,
+              color: '#F23645',
+              dashed: true,
+            });
             const clampedY = Math.max(13, Math.min(pane.height - 15, rawY));
             rawAxisBadges.push({
               key: `sl-${pos.id}`,
@@ -3879,6 +3915,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
         scaleWidth: Math.floor(scaleWidth),
         axisBadges: resolvedAxisBadges,
         plotHandles: [...entryPlotHandles, ...targetPlotHandles],
+        tradeLines,
       });
     }, []);
 
@@ -4040,7 +4077,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
 
     if (positions.length === 0) return null;
 
-    const { paneWidth, paneHeight, scaleWidth, axisBadges, plotHandles } = layoutState;
+    const { paneWidth, paneHeight, scaleWidth, axisBadges, plotHandles, tradeLines } = layoutState;
     const badgeWidth = Math.max(48, scaleWidth - 2);
 
     return (
@@ -4048,6 +4085,24 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
         ref={rootRef}
         className="pointer-events-none absolute inset-0 z-[24] overflow-hidden"
       >
+        {/* SVG Horizontal Trade Lines (1:1 locked with pan/zoom) */}
+        {paneWidth > 0 && tradeLines.length > 0 && (
+          <svg className="absolute inset-0 pointer-events-none" width={paneWidth} height={paneHeight}>
+            {tradeLines.map((tl) => (
+              <line
+                key={tl.key}
+                x1={12}
+                y1={tl.y}
+                x2={Math.max(12, paneWidth - scaleWidth - 12)}
+                y2={tl.y}
+                stroke={tl.color}
+                strokeWidth={tl.kind === 'entry' ? 1.25 : 1.1}
+                strokeDasharray={tl.dashed ? '4 3' : '3 3'}
+              />
+            ))}
+          </svg>
+        )}
+
         {/* Right-Edge Price Axis Badges (Collision-Free) */}
         {paneWidth > 0 &&
           axisBadges.map((b) => (

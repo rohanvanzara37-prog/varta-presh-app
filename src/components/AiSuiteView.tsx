@@ -122,6 +122,7 @@ interface AiSuiteViewProps {
   onUpdateDemoPositionTpSl?: (positionId: string, tp: number | undefined, sl: number | undefined) => void;
   onCloseDemoPosition: (positionId: string) => void;
   onApplyAiSetupToTerminal: (setup: AiScalpAnalysisState, symbol: SmcSymbol) => void;
+  onLivePriceTick?: (symbol: SmcSymbol, price: number, isBullHint?: boolean) => void;
   liveSymbolPrices?: Partial<Record<SmcSymbol, number>>;
 }
 
@@ -522,6 +523,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   onUpdateDemoPositionTpSl,
   onCloseDemoPosition,
   onApplyAiSetupToTerminal,
+  onLivePriceTick,
   liveSymbolPrices,
 }) => {
   const [aiEnginePrefs, setAiEnginePrefs] = useState<AiEnginePrefs>(() => loadAiEnginePrefs());
@@ -578,6 +580,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const isBullTickRef = useRef<boolean>(true);
   const headerPriceRef = useRef<HTMLSpanElement | null>(null);
   const headerRangeRef = useRef<HTMLSpanElement | null>(null);
+  const headerCandlePillRef = useRef<HTMLSpanElement | null>(null);
   const countdownTextRef = useRef<HTMLSpanElement | null>(null);
   const goldAnchorRef = useRef<number | null>(null);
   const lastRealWsTickAtRef = useRef<number>(0);
@@ -2691,392 +2694,97 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     };
   }, [fetchSymbolCandles]);
 
-  // Keep AI Analysis chart ticks live at 0ms arrival ONLY when market is open (24/7 for Crypto, real market hours for Gold/Forex/Stocks)
-  useEffect(() => {
-    if (!isMarketOpenForSymbol(symbol)) {
-      setIsLiveFeed(false);
-      return;
-    }
-
-    let disposed = false;
-    const isCrypto = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'].includes(symbol);
-    let ws: WebSocket | null = null;
-    let wsConnected = false;
-    let liveFeedMarked = false;
-    const tfSec = TF_SEC[timeframe] ?? 900;
-    let liveChartRafId: number | null = null;
-    let lastRenderedSig = '';
-    const offlineXauCacheKey = `tredaura_offline_xau_candles_v1_${timeframe}`;
-    let pendingChartBar: TerminalCandle | null = null;
-    let pendingIsBull = true;
-
-    const flushLiveFrameRaf = () => {
-      liveChartRafId = null;
-      if (disposed || !chartApiRef.current) return;
-      const bar = pendingChartBar;
-      pendingChartBar = null;
-      if (bar) {
-        const sig = `${bar.time}:${bar.close}:${bar.high}:${bar.low}`;
-        if (sig !== lastRenderedSig) {
-          lastRenderedSig = sig;
-          const chart = chartApiRef.current;
-          const shouldPreserve =
-            (isScrolledHistoryRef.current || isInteractingRef.current || isMouseDraggingRef.current) &&
-            Boolean(chart);
-          const savedRange = shouldPreserve
-            ? lockedLogicalRangeRef.current ?? chart?.timeScale().getVisibleLogicalRange() ?? null
-            : null;
-          if (shouldPreserve && chart && shiftOnNewBarRef.current) {
-            shiftOnNewBarRef.current = false;
-            chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
-          }
-
-          candleSeriesRef.current?.update({
-            time: bar.time,
-            open: bar.open,
-            high: bar.high,
-            low: bar.low,
-            close: bar.close,
-          });
-          if (lastPriceLineBullRef.current !== pendingIsBull) {
-            lastPriceLineBullRef.current = pendingIsBull;
-            candleSeriesRef.current?.applyOptions({
-              priceLineColor: pendingIsBull ? '#10B981' : '#F43F5E',
-            });
-          }
-
-          if (shouldPreserve && chart && savedRange) {
-            const afterRange = chart.timeScale().getVisibleLogicalRange();
-            if (
-              !afterRange ||
-              Math.abs(afterRange.from - savedRange.from) > 0.05 ||
-              Math.abs(afterRange.to - savedRange.to) > 0.05
-            ) {
-              isProgrammaticRangeRef.current = true;
-              try {
-                chart.timeScale().setVisibleLogicalRange(savedRange);
-              } finally {
-                isProgrammaticRangeRef.current = false;
-              }
-            }
-          }
-        }
+  // Sync AI Analysis header, candle pips pill, structure & GoldBot Scalping Gauge in 1:1 lockstep with ProSmcTerminal's 60-FPS live tick engine
+  const handleTerminalLiveTick = useCallback(
+    (tickSymbol: SmcSymbol, price: number, isBullHint?: boolean) => {
+      if (tickSymbol !== symbolRef.current || !Number.isFinite(price) || price <= 0) {
+        onLivePriceTick?.(tickSymbol, price, isBullHint);
+        return;
       }
-      overlayRedrawRef.current?.();
-      const lp = livePriceRef.current;
-      if (lp !== null) {
-        axisSyncRef.current?.(lp, isBullTickRef.current);
-      }
-    };
 
-    const scheduleLiveFrameRaf = () => {
-      if (disposed || liveChartRafId !== null) return;
-      liveChartRafId = window.requestAnimationFrame(flushLiveFrameRaf);
-    };
-
-    const pushLiveClose = (
-      nextCloseRaw: number,
-      candleTime?: number,
-      incomingHighRaw?: number,
-      incomingLowRaw?: number,
-      isSyntheticGoldTick = false
-    ) => {
-      if (disposed || !isMarketOpenForSymbol(symbol) || !Number.isFinite(nextCloseRaw) || nextCloseRaw <= 0) return;
-      if (!isSyntheticGoldTick) {
-        goldAnchorRef.current = nextCloseRaw;
-        lastRealWsTickAtRef.current = Date.now();
-      }
+      const activeTf = timeframeRef.current;
+      const tfSec = TF_SEC[activeTf] ?? 900;
       const prec = activeAssetSpec.precision;
-      const nextClose = Number(nextCloseRaw.toFixed(prec));
-      const validHigh =
-        typeof incomingHighRaw === 'number' && Number.isFinite(incomingHighRaw) && incomingHighRaw > 0
-          ? Number(incomingHighRaw.toFixed(prec))
-          : nextClose;
-      const validLow =
-        typeof incomingLowRaw === 'number' && Number.isFinite(incomingLowRaw) && incomingLowRaw > 0
-          ? Number(incomingLowRaw.toFixed(prec))
-          : nextClose;
-      const prev = candlesRef.current;
-      if (prev.length === 0) return;
-      const last = prev[prev.length - 1];
-      if (symbol === 'XAUUSD' && last.close > 0 && !isSyntheticGoldTick) {
-        if (Math.abs(nextClose - last.close) > Math.max(6.0, last.close * 0.0025)) return;
-      }
-      const bucket = (
-        candleTime
-          ? Math.floor(candleTime / tfSec) * tfSec
-          : Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec
-      ) as UTCTimestamp;
-      if (bucket < last.time) return;
-      const isNewBar = bucket > last.time;
-      const updatedBar: TerminalCandle = isNewBar
-        ? {
-            time: bucket,
-            open: last.close,
-            high: Math.max(last.close, nextClose, validHigh),
-            low: Math.min(last.close, nextClose, validLow),
-            close: nextClose,
-            volume: 950,
-          }
-        : {
-            ...last,
-            high: Math.max(last.high, nextClose, validHigh),
-            low: Math.min(last.low, nextClose, validLow),
-            close: nextClose,
-          };
+      const pipSize = activeAssetSpec.pipSize;
+      const nextClose = Number(price.toFixed(prec));
+      const prevBars = candlesRef.current;
+      let nextIsBull = isBullHint ?? true;
+      let curHigh = nextClose;
+      let curLow = nextClose;
+      let curOpen = nextClose;
 
-      if (isNewBar) {
-        prev.push(updatedBar);
-        if (symbol === 'XAUUSD') {
-          try {
-            localStorage.setItem(offlineXauCacheKey, JSON.stringify(prev.slice(-300)));
-          } catch {
-            // ignore storage errors
-          }
+      if (prevBars.length > 0) {
+        const last = prevBars[prevBars.length - 1];
+        const bucket = (Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec) as UTCTimestamp;
+        const isNewBar = bucket > last.time;
+        const updatedBar: TerminalCandle = isNewBar
+          ? {
+              time: bucket,
+              open: last.close,
+              high: Math.max(last.close, nextClose),
+              low: Math.min(last.close, nextClose),
+              close: nextClose,
+              volume: 0,
+            }
+          : {
+              ...last,
+              high: Math.max(last.high, last.open, nextClose),
+              low: Math.min(last.low, last.open, nextClose),
+              close: nextClose,
+            };
+
+        if (isNewBar) {
+          prevBars.push(updatedBar);
+          const snapshot = prevBars.slice(-500);
+          setCandles(snapshot);
+          const closedStruct = analyzeChartStructure(snapshot, activeTf);
+          setStructureOverlay(closedStruct);
+        } else {
+          prevBars[prevBars.length - 1] = updatedBar;
         }
-      } else {
-        prev[prev.length - 1] = updatedBar;
+        curHigh = updatedBar.high;
+        curLow = updatedBar.low;
+        curOpen = updatedBar.open;
+        nextIsBull = updatedBar.close >= updatedBar.open;
       }
 
-      const nextIsBull = updatedBar.close >= updatedBar.open;
-      livePriceRef.current = updatedBar.close;
+      livePriceRef.current = nextClose;
       isBullTickRef.current = nextIsBull;
-      publishSymbolTickDirect(symbol, updatedBar.close, nextIsBull);
 
       if (headerPriceRef.current) {
-        const nextPriceStr = `$${updatedBar.close.toFixed(prec)}`;
-        const nextClr = nextIsBull ? '#10B981' : '#F43F5E';
+        const nextPriceStr = `$${nextClose.toFixed(prec)}`;
+        const nextClr = nextIsBull ? '#059669' : '#E11D48';
         if (headerPriceRef.current.textContent !== nextPriceStr) headerPriceRef.current.textContent = nextPriceStr;
         if (headerPriceRef.current.style.color !== nextClr) headerPriceRef.current.style.color = nextClr;
       }
       if (headerRangeRef.current) {
-        const rangeStr = `LIVE RANGE: ${Math.max(0, updatedBar.high - updatedBar.low).toFixed(prec)} pts`;
+        const rangeStr = `Range: ${Math.max(0, curHigh - curLow).toFixed(prec)} pts`;
         if (headerRangeRef.current.textContent !== rangeStr) headerRangeRef.current.textContent = rangeStr;
       }
-
-      pendingChartBar = updatedBar;
-      pendingIsBull = nextIsBull;
-      scheduleLiveFrameRaf();
-
-      // Sync Scalping Gauge needle & 8-indicator consensus smoothly on live ticks (throttled ~350ms)
-      const nowTickMs = Date.now();
-      if (nowTickMs - lastGaugeSyncAtRef.current >= 350) {
-        lastGaugeSyncAtRef.current = nowTickMs;
-        setLiveGaugePrice(updatedBar.close);
-      }
-
-      // Update chart structure locally on bar close without firing background AI API calls that drain quota
-      if (isNewBar && !isInteractingRef.current && !isMouseDraggingRef.current) {
-        const snapshot = candlesRef.current.slice(-500);
-        setCandles(snapshot);
-        const closedStruct = analyzeChartStructure(snapshot, timeframe);
-        setStructureOverlay(closedStruct);
-      }
-      if (!liveFeedMarked && !isSyntheticGoldTick) {
-        liveFeedMarked = true;
-        setIsLiveFeed(true);
-      }
-    };
-
-    const connectDirectBinanceWs = () => {
-      if (!isCrypto) return false;
-      const binancePair = symbol.toLowerCase();
-      const combinedStreams = `${binancePair}@bookTicker/${binancePair}@aggTrade/${binancePair}@kline_${timeframe}`;
-
-      const calibrateAiGoldBasis = (rawPrice: number) => {
-        if (symbol !== 'XAUUSD') return;
-        const lastBar = candlesRef.current[candlesRef.current.length - 1];
-        if (!lastBar || !Number.isFinite(lastBar.close) || lastBar.close <= 0) return;
-        const basisState = goldPaxgBasisRef.current;
-        if (!basisState.calibrated) {
-          basisState.offset = Number((lastBar.close - rawPrice).toFixed(2));
-          basisState.calibrated = true;
+      if (headerCandlePillRef.current) {
+        const diff = nextClose - curOpen;
+        const sign = diff >= 0 ? '+' : '';
+        const pillStr = `Candle: ${sign}${diff.toFixed(prec)} pts`;
+        const pillClr = diff >= 0 ? '#059669' : '#E11D48';
+        if (headerCandlePillRef.current.textContent !== pillStr) {
+          headerCandlePillRef.current.textContent = pillStr;
         }
-      };
-
-      const pushBinancePrice = (
-        rawPrice: number,
-        eventTimeMs: number,
-        rawHigh?: number,
-        rawLow?: number
-      ) => {
-        if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
-        calibrateAiGoldBasis(rawPrice);
-        const offset = symbol === 'XAUUSD' ? goldPaxgBasisRef.current.offset : 0;
-        wsConnected = true;
-        pushLiveClose(
-          rawPrice + offset,
-          Math.floor(eventTimeMs / 1000),
-          typeof rawHigh === 'number' && Number.isFinite(rawHigh) ? rawHigh + offset : undefined,
-          typeof rawLow === 'number' && Number.isFinite(rawLow) ? rawLow + offset : undefined
-        );
-      };
-
-      try {
-        const binWs = new WebSocket(`wss://stream.binance.com:9443/stream?streams=${combinedStreams}`);
-        ws = binWs;
-        binWs.onopen = () => {
-          wsConnected = true;
-        };
-        binWs.onmessage = (ev) => {
-          if (disposed) return;
-          try {
-            const outer = JSON.parse(ev.data as string) as {
-              data?: {
-                e?: string;
-                p?: string;
-                b?: string;
-                a?: string;
-                T?: number;
-                k?: { t: number; h?: string; l?: string; c: string };
-              };
-              e?: string;
-              p?: string;
-              b?: string;
-              a?: string;
-              T?: number;
-              k?: { t: number; h?: string; l?: string; c: string };
-            };
-            const payload = outer?.data ?? outer;
-            if (payload?.k) {
-              const kC = Number.parseFloat(payload.k.c);
-              const kH = payload.k.h ? Number.parseFloat(payload.k.h) : undefined;
-              const kL = payload.k.l ? Number.parseFloat(payload.k.l) : undefined;
-              const validWick =
-                symbol !== 'XAUUSD' ||
-                (typeof kH === 'number' && typeof kL === 'number' && Math.abs(kH - kL) <= Math.max(12, kC * 0.004));
-              pushBinancePrice(kC, payload.k.t, validWick ? kH : undefined, validWick ? kL : undefined);
-            } else if (payload?.e === 'aggTrade' && typeof payload.p === 'string') {
-              pushBinancePrice(Number.parseFloat(payload.p), payload.T ?? Date.now());
-            } else if (typeof payload?.b === 'string' && typeof payload?.a === 'string') {
-              const bid = Number.parseFloat(payload.b);
-              const ask = Number.parseFloat(payload.a);
-              if (
-                Number.isFinite(bid) &&
-                Number.isFinite(ask) &&
-                bid > 0 &&
-                ask >= bid &&
-                (symbol !== 'XAUUSD' || ask - bid <= 8.0)
-              ) {
-                pushBinancePrice((bid + ask) * 0.5, Date.now());
-              }
-            }
-          } catch {
-            // ignore
-          }
-        };
-        binWs.onerror = () => {
-          wsConnected = false;
-        };
-        binWs.onclose = () => {
-          wsConnected = false;
-        };
-        return true;
-      } catch {
-        wsConnected = false;
-        return false;
-      }
-    };
-
-    const connectBackendWs = () => {
-      if (disposed) return;
-      let backendOpened = false;
-      try {
-        const backendSocket = new WebSocket(
-          wsUrl(`/ws/market?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(timeframe)}`)
-        );
-        ws = backendSocket;
-        backendSocket.onopen = () => {
-          backendOpened = true;
-          wsConnected = true;
-        };
-        backendSocket.onmessage = (ev) => {
-          if (disposed) return;
-          backendOpened = true;
-          try {
-            const parsed = JSON.parse(ev.data as string) as {
-              type?: string;
-              candle?: { time: number; high?: number; low?: number; close: number };
-            };
-            if (parsed.type === 'kline' && parsed.candle && Number.isFinite(parsed.candle.close)) {
-              wsConnected = true;
-              pushLiveClose(
-                parsed.candle.close,
-                parsed.candle.time,
-                parsed.candle.high,
-                parsed.candle.low
-              );
-            }
-          } catch {
-            // ignore malformed frame
-          }
-        };
-        backendSocket.onerror = () => {
-          wsConnected = false;
-        };
-        backendSocket.onclose = () => {
-          wsConnected = false;
-          if (!disposed && !backendOpened) {
-            connectDirectBinanceWs();
-          }
-        };
-      } catch {
-        wsConnected = false;
-        connectDirectBinanceWs();
-      }
-    };
-
-    connectBackendWs();
-
-    const goldSpotFallbackTimer =
-      symbol === 'XAUUSD'
-        ? window.setInterval(async () => {
-            if (disposed || wsConnected || !isMarketOpenForSymbol(symbol)) return;
-            try {
-              const res = await fetch(apiUrl('/api/gold/spot'), { cache: 'no-store' });
-              if (!res.ok || disposed) return;
-              const spotJson = (await res.json()) as { bid?: number; ask?: number; mid?: number };
-              const mid =
-                typeof spotJson.bid === 'number' && typeof spotJson.ask === 'number' && spotJson.ask >= spotJson.bid
-                  ? (spotJson.bid + spotJson.ask) * 0.5
-                  : typeof spotJson.mid === 'number'
-                    ? spotJson.mid
-                    : null;
-              if (mid !== null && Number.isFinite(mid) && mid > 500) {
-                pushLiveClose(mid, Math.floor(Date.now() / 1000));
-              }
-            } catch {
-              // ignore transient spot errors
-            }
-          }, 500)
-        : null;
-
-    const pollTimer = window.setInterval(async () => {
-      if (disposed || wsConnected || !isMarketOpenForSymbol(symbol)) return;
-      try {
-        const res = await fetch(
-          apiUrl(`/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(timeframe)}&limit=5`),
-          { cache: 'no-store' }
-        );
-        if (!res.ok || disposed) return;
-        const json = (await res.json()) as { candles?: TerminalCandle[] };
-        const latest = json.candles?.[json.candles.length - 1];
-        if (latest && Number.isFinite(latest.close)) {
-          pushLiveClose(latest.close, Number(latest.time), latest.high, latest.low);
+        if (headerCandlePillRef.current.style.color !== pillClr) {
+          headerCandlePillRef.current.style.color = pillClr;
         }
-      } catch {
-        // ignore transient network errors
       }
-    }, 3500);
 
-    return () => {
-      disposed = true;
-      if (liveChartRafId !== null) window.cancelAnimationFrame(liveChartRafId);
-      if (goldSpotFallbackTimer !== null) window.clearInterval(goldSpotFallbackTimer);
-      window.clearInterval(pollTimer);
-      ws?.close();
-    };
-  }, [symbol, timeframe, activeAssetSpec.precision]);
+      const nowMs = Date.now();
+      if (nowMs - lastGaugeSyncAtRef.current >= 250) {
+        lastGaugeSyncAtRef.current = nowMs;
+        setLiveGaugePrice(nextClose);
+        setIsLiveFeed(isMarketOpenForSymbol(tickSymbol));
+      }
+
+      onLivePriceTick?.(tickSymbol, nextClose, nextIsBull);
+    },
+    [activeAssetSpec.precision, onLivePriceTick]
+  );
 
   const recentAnalysisCandles = useMemo(
     () => (candles.length > 500 ? candles.slice(-500) : candles),
@@ -3631,16 +3339,16 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const isBullBar = livePriceRef.current !== null ? isBullTickRef.current : lastCandle ? lastCandle.close >= lastCandle.open : true;
   const spreadPips = (() => {
     const spSpec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-    return (spSpec.pipSize > 0 ? spSpec.spread / spSpec.pipSize : 0).toFixed(1);
+    return spSpec.spread.toFixed(activeAssetSpec.precision);
   })();
   const anyServerAiReady = Boolean(aiServerStatus?.geminiConfigured || aiServerStatus?.groqConfigured);
 
   return (
     <div className="h-full w-full max-w-full flex-1 min-h-0 flex flex-col justify-between gap-0.5 sm:gap-1 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-y-auto overflow-x-clip md:overflow-clip no-scrollbar">
       {/* 1. Compact Responsive Toolbar: Pair + Price + Status + Settings + Voice + Scan */}
-      <div className="w-full max-w-full overflow-hidden rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B] px-2 sm:px-3 py-1 sm:py-1.5 shrink-0 shadow-[var(--vp-card-shadow)] space-y-0.5 sm:space-y-1">
-        <div className="flex items-center justify-between gap-3 sm:gap-5 min-w-0 w-full">
-          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+      <div className="w-full max-w-full rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B] px-2 sm:px-3 py-1 sm:py-1.5 shrink-0 shadow-[var(--vp-card-shadow)] space-y-0.5 sm:space-y-1">
+        <div className="flex items-center justify-between gap-2.5 sm:gap-4 min-w-0 w-full">
+          <div className="flex items-center gap-2 sm:gap-3.5 min-w-0 overflow-x-auto no-scrollbar pr-1">
             <button
               type="button"
               aria-label="AI Analysis trading pair"
@@ -3654,7 +3362,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
             <span
               ref={headerPriceRef}
-              className="font-mono-tabular text-[13px] sm:text-sm font-medium whitespace-nowrap shrink-0"
+              className="font-mono-tabular text-[13px] sm:text-sm font-medium whitespace-nowrap shrink-0 px-1.5 py-0.5"
               style={{ color: isBullBar ? '#059669' : '#E11D48' }}
             >
               ${latestClose !== null ? latestClose.toFixed(activeAssetSpec.precision) : '--.--'}
@@ -3662,14 +3370,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
             <span
               aria-label="Market status and spread"
-              title={marketStatus.isOpen ? `${isLiveFeed ? 'Live' : 'Connecting'} • ${spreadPips}p` : marketStatus.badgeTooltip}
-              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] sm:text-[11px] font-medium whitespace-nowrap shrink-0 ${
+              title={marketStatus.isOpen ? `${isLiveFeed ? 'Live' : 'Connecting'} • ${spreadPips} pts` : marketStatus.badgeTooltip}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10.5px] sm:text-[11px] font-medium whitespace-nowrap shrink-0 ${
                 marketStatus.isOpen ? 'bg-emerald-50 dark:bg-emerald-500/15 text-[#059669] dark:text-emerald-400' : 'bg-slate-100 dark:bg-[#0F172A] text-slate-600 dark:text-slate-300'
               }`}
             >
               <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#059669]' : 'bg-slate-400'}`} />
               <span>{marketStatus.isOpen ? 'Live' : marketStatus.badgeShortText}</span>
-              {marketStatus.isOpen && <span className="hidden sm:inline">· {spreadPips}p</span>}
+              {marketStatus.isOpen && <span className="hidden sm:inline">· {spreadPips} pts</span>}
             </span>
 
             <span
@@ -3679,8 +3387,17 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               Range: {lastCandle ? Math.max(0, lastCandle.high - lastCandle.low).toFixed(activeAssetSpec.precision) : '0.00'} pts
             </span>
 
-            <span className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-[#334155] bg-slate-100 dark:bg-[#0F172A] px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap shrink-0">
-              Candle: {activeAssetSpec.pipSize > 0 ? `${((lastCandle ? Math.abs(lastCandle.high - lastCandle.low) : 0) / activeAssetSpec.pipSize).toFixed(1)} pips` : `$${(lastCandle ? Math.abs(lastCandle.high - lastCandle.low) : 0).toFixed(activeAssetSpec.precision)}`}
+            <span
+              ref={headerCandlePillRef}
+              className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-[#334155] bg-slate-100 dark:bg-[#0F172A] px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium whitespace-nowrap shrink-0"
+              style={{ color: !lastCandle || lastCandle.close >= lastCandle.open ? '#059669' : '#E11D48' }}
+            >
+              {(() => {
+                if (!lastCandle) return `Candle: +${(0).toFixed(activeAssetSpec.precision)} pts`;
+                const d = lastCandle.close - lastCandle.open;
+                const s = d >= 0 ? '+' : '';
+                return `Candle: ${s}${d.toFixed(activeAssetSpec.precision)} pts`;
+              })()}
             </span>
           </div>
 
@@ -3793,6 +3510,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           onPartialCloseDemoPosition={onPartialCloseDemoPosition}
           onUpdateDemoPositionTpSl={onUpdateDemoPositionTpSl}
           onChangeDemoDefaultLot={onChangeDemoDefaultLot}
+          onLivePriceTick={handleTerminalLiveTick}
         />
 
         {/* Crisp Green Confirmation Toast when ENTRY or EXECUTE AI TRADE is tapped */}

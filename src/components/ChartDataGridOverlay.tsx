@@ -49,8 +49,8 @@ export const ChartDataGridOverlay: React.FC<ChartDataGridOverlayProps> = ({
         </div>
       </div>
       <div className="flex items-center justify-between text-[9px] gap-3">
-        <span className="text-[var(--vp-muted)] uppercase tracking-wider">Candle Range:</span>
-        <span className="text-[#F59E0B] font-extrabold">{range} pts ({pips}p)</span>
+        <span className="text-[var(--vp-muted)] uppercase tracking-wider">Candle Size:</span>
+        <span className="text-[#F59E0B] font-extrabold">{range} pts</span>
       </div>
     </div>
   );

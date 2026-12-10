@@ -23,13 +23,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
         title="Install TREDAURA App"
         className={
           compact
-            ? 'inline-flex h-7 items-center gap-1 rounded-full border border-[#10B981]/50 bg-[#10B981]/12 px-1.5 sm:px-2 text-[9.5px] sm:text-[10px] font-extrabold text-[#089981] hover:bg-[#10B981] hover:text-white cursor-pointer whitespace-nowrap shrink-0 transition-colors'
+            ? 'inline-flex h-7 w-7 sm:w-auto items-center justify-center gap-1 rounded-full border border-[#10B981]/50 bg-[#10B981]/12 sm:px-2 text-[9.5px] sm:text-[10px] font-extrabold text-[#089981] hover:bg-[#10B981] hover:text-white cursor-pointer whitespace-nowrap shrink-0 transition-colors'
             : 'inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#10B981]/55 bg-[#10B981]/12 px-3 py-1.5 text-xs font-extrabold text-[#089981] hover:bg-[#10B981] hover:text-white cursor-pointer whitespace-nowrap transition-colors'
         }
       >
         <Download className="h-3 w-3 shrink-0" />
-        <span>
-          Install<span className="hidden sm:inline"> App</span>
+        <span className={compact ? 'hidden sm:inline' : ''}>
+          Install<span className="hidden md:inline"> App</span>
         </span>
       </button>
     );
@@ -44,12 +44,12 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
           aria-label="Install TREDAURA on iOS"
           className={
             compact
-              ? 'inline-flex h-7 items-center gap-1 rounded-full border border-[var(--vp-border)] bg-[var(--vp-surface)] px-2 text-[10px] font-bold text-[var(--vp-text)] hover:border-[#F59E0B] cursor-pointer whitespace-nowrap shrink-0'
+              ? 'inline-flex h-7 w-7 sm:w-auto items-center justify-center gap-1 rounded-full border border-[var(--vp-border)] bg-[var(--vp-surface)] sm:px-2 text-[10px] font-bold text-[var(--vp-text)] hover:border-[#F59E0B] cursor-pointer whitespace-nowrap shrink-0'
               : 'inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] px-3 py-1.5 text-xs font-bold text-[var(--vp-text)] hover:border-[#F59E0B] cursor-pointer whitespace-nowrap'
           }
         >
           <Download className="h-3 w-3 shrink-0" />
-          <span>Install</span>
+          <span className={compact ? 'hidden sm:inline' : ''}>Install</span>
         </button>
 
         {showIOSGuide && (

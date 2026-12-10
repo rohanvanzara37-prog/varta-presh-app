@@ -273,6 +273,7 @@ export default function App() {
   );
   const [alertBanner, setAlertBanner] = useState<{ title: string; body: string } | null>(null);
   const [orderToast, setOrderToast] = useState<{ id: number; side: 'BUY' | 'SELL'; message: string } | null>(null);
+  const [aiSignalsUnlocked, setAiSignalsUnlocked] = useState<boolean>(false);
 
   useEffect(() => {
     if (!orderToast) return;
@@ -1825,6 +1826,7 @@ export default function App() {
             demoDefaultLot={demoAccount.defaultLot}
             simMode={demoAccount.simMode}
             liveSymbolPrices={liveSymbolPrices}
+            onLivePriceTick={handleLivePriceTick}
             onExecuteDemoOrder={handleExecuteDemoOrder}
             onPlaceLimitOrder={handlePlaceLimitOrder}
             onPartialCloseDemoPosition={handlePartialCloseDemoPosition}
@@ -1864,6 +1866,7 @@ export default function App() {
                 USOIL: 'TVC:USOIL',
               };
               setSelectedMarketSymbol(tvMap[sym] ?? 'OANDA:XAUUSD');
+              setAiSignalsUnlocked(true);
               setActiveTab('terminal');
             }}
           />
@@ -1930,6 +1933,7 @@ export default function App() {
               onOpenDemoDrawer={() => setDemoDrawerOpen(true)}
               onLivePriceTick={handleLivePriceTick}
               liveSymbolPrices={liveSymbolPrices}
+              initialShowAiSignals={aiSignalsUnlocked}
             />
           )
         ) : (

@@ -100,14 +100,14 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
 
   return (
     <header className="sticky top-0 z-30 w-full max-w-full overflow-x-clip border-b border-[var(--vp-border)] bg-[var(--vp-surface)] transition-colors duration-200">
-      <div className="mx-auto flex h-[50px] md:h-[56px] w-full max-w-7xl items-center justify-between gap-2 lg:gap-6 px-3 sm:px-6 min-w-0">
+      <div className="mx-auto flex h-[48px] md:h-[56px] w-full max-w-7xl items-center justify-between gap-1 sm:gap-3 lg:gap-6 px-1.5 sm:px-5 min-w-0">
         {/* Zone 1: TREDAURA Brand Logo */}
         <button
           type="button"
           onClick={() => onSelectTab('terminal')}
-          className="inline-flex items-center gap-2 text-base md:text-[17px] font-medium tracking-tight text-[var(--vp-text)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#2563EB] focus-visible:outline-offset-4 rounded-lg transition-colors"
+          className="inline-flex items-center gap-1 sm:gap-2 text-[13px] sm:text-base md:text-[17px] font-medium tracking-tight text-[var(--vp-text)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#2563EB] focus-visible:outline-offset-4 rounded-lg transition-colors"
         >
-          <TredauraMark className="h-7 w-7 shrink-0" />
+          <TredauraMark className="h-5 w-5 sm:h-7 sm:w-7 shrink-0" />
           <span className="font-display font-medium tracking-tight text-[var(--vp-text)]">TREDAURA</span>
         </button>
 
@@ -143,13 +143,13 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
         </nav>
 
         {/* Zone 3: Clean Header Utility Bar — Live PnL, Demo Balance, Refresh */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink min-w-0 overflow-hidden">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
           <button
             ref={pnlBtnRef}
             type="button"
             onClick={onOpenDemoDrawer}
             title={`Open Trades: ${openPositionsCount} · Floating PnL`}
-            className="inline-flex h-8 items-center gap-1 rounded-full border px-2 sm:px-2.5 text-[11px] sm:text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            className="inline-flex h-7 sm:h-8 items-center gap-0.5 sm:gap-1 rounded-full border px-1.5 sm:px-2.5 text-[10px] sm:text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             style={{
               borderColor:
                 demoFloatingPnl > 0.005
@@ -180,7 +180,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             type="button"
             onClick={onOpenDemoDrawer}
             aria-label={`Open Demo Account Panel (${formatUsd(demoEquity)})`}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:bg-[var(--vp-control)] px-2 sm:px-2.5 text-[11px] sm:text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            className="inline-flex h-7 sm:h-8 items-center gap-0.5 sm:gap-1.5 rounded-full border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:bg-[var(--vp-control)] px-1.5 sm:px-2.5 text-[10px] sm:text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
             <span className="hidden sm:inline text-[10px] font-normal uppercase tracking-wide text-[var(--vp-muted)]">
               Demo
@@ -188,7 +188,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             <span ref={equityValueRef} className="font-mono-tabular font-medium" style={{ color: pnlColor }}>
               {formatUsd(demoEquity)}
             </span>
-            <ChevronDown className="h-3.5 w-3.5 text-[var(--vp-muted)] shrink-0" />
+            <ChevronDown className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-[var(--vp-muted)] shrink-0" />
           </button>
 
           <PWAInstallButton compact />
@@ -199,7 +199,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
               onClick={onRefreshCharts}
               title="Reload live chart data"
               aria-label="Reload live chart data"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:bg-[var(--vp-control)] text-[var(--vp-text)] cursor-pointer transition-colors shrink-0"
+              className="inline-flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:bg-[var(--vp-control)] text-[var(--vp-text)] cursor-pointer transition-colors shrink-0"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingCharts ? 'animate-spin text-[var(--vp-accent)]' : ''}`} />
             </button>
