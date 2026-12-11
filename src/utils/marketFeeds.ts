@@ -19,10 +19,79 @@ export async function fetchRealXauGoldPrice(): Promise<XauSpotResult> {
     minute: '2-digit',
   });
 
-  // Primary: gold-api.com (live XAU spot in USD)
+  // Primary: Same-origin real-time Spot FX proxy (Swissquote elite BBO / OANDA:XAUUSD)
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 3200);
+    const res = await fetch('/api/gold/spot', {
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    clearTimeout(timer);
+
+    if (res.ok) {
+      const data = (await res.json()) as { mid?: number; bid?: number; ask?: number; provider?: string };
+      const px =
+        typeof data?.mid === 'number'
+          ? data.mid
+          : typeof data?.bid === 'number' && typeof data?.ask === 'number'
+            ? (data.bid + data.ask) * 0.5
+            : NaN;
+      if (Number.isFinite(px) && px > 500 && px < 15000) {
+        return {
+          priceUsd: Number(px.toFixed(2)),
+          source: 'live',
+          provider: data.provider || 'Spot FX Feed',
+          updatedAt: nowLabel,
+        };
+      }
+    }
+  } catch {
+    // Try direct public spot endpoints
+  }
+
+  // Secondary: Swissquote live Spot FX XAU/USD BBO
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch('https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD', {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (res.ok) {
+      const data = (await res.json()) as Array<{
+        spreadProfilePrices?: Array<{ bid?: number; ask?: number }>;
+      }>;
+      const profiles = data?.[0]?.spreadProfilePrices ?? [];
+      let bestMid: number | null = null;
+      let bestSpread = Infinity;
+      for (const p of profiles) {
+        if (typeof p.bid === 'number' && typeof p.ask === 'number' && p.bid > 500 && p.ask >= p.bid) {
+          const sp = p.ask - p.bid;
+          if (sp < bestSpread) {
+            bestSpread = sp;
+            bestMid = (p.bid + p.ask) * 0.5;
+          }
+        }
+      }
+      if (bestMid !== null && Number.isFinite(bestMid)) {
+        return {
+          priceUsd: Number(bestMid.toFixed(2)),
+          source: 'live',
+          provider: 'Swissquote Spot',
+          updatedAt: nowLabel,
+        };
+      }
+    }
+  } catch {
+    // Try tertiary live endpoint
+  }
+
+  // Tertiary: gold-api.com (live XAU spot in USD)
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
     const res = await fetch('https://api.gold-api.com/price/XAU', {
       signal: controller.signal,
     });
@@ -40,10 +109,10 @@ export async function fetchRealXauGoldPrice(): Promise<XauSpotResult> {
       }
     }
   } catch {
-    // Try secondary live endpoint
+    // Try fallback live endpoint
   }
 
-  // Secondary: fawazahmed0 currency-api (XAU -> USD)
+  // Quaternary: fawazahmed0 currency-api (XAU -> USD)
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);

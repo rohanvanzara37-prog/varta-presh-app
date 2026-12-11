@@ -15,7 +15,9 @@ import {
   fetchAllTimePaginatedKlines,
   fetchLiveGoldCfdPriceWithProvider,
   fetchSpotForKlineSymbol,
+  getKnownGoldSpotCloseFallback,
   isServerXauMarketOpen,
+  recordKnownGoldSpotPrice,
   type OhlcBar,
 } from './api/_historyEngine.js';
 
@@ -106,17 +108,25 @@ async function fetchSwissquoteMid(instrument: 'XAU' | 'XAG' | 'EUR', precision =
   const data = await fetchJsonWithTimeout<
     Array<{ spreadProfilePrices?: Array<{ bid?: number; ask?: number }> }>
   >(`https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/${instrument}/USD`, 2800);
-  const quote = data?.[0]?.spreadProfilePrices?.[0];
+  const profiles = data?.[0]?.spreadProfilePrices ?? [];
   const minBound = instrument === 'XAU' ? 500 : instrument === 'XAG' ? 5 : 0.2;
-  if (
-    typeof quote?.bid === 'number' &&
-    typeof quote?.ask === 'number' &&
-    quote.bid > minBound &&
-    quote.ask > minBound
-  ) {
-    return Number(((quote.bid + quote.ask) / 2).toFixed(precision));
+  let bestMid: number | null = null;
+  let bestSpread = Infinity;
+  for (const quote of profiles) {
+    if (
+      typeof quote?.bid === 'number' &&
+      typeof quote?.ask === 'number' &&
+      quote.bid > minBound &&
+      quote.ask >= quote.bid
+    ) {
+      const sp = quote.ask - quote.bid;
+      if (sp < bestSpread) {
+        bestSpread = sp;
+        bestMid = (quote.bid + quote.ask) * 0.5;
+      }
+    }
   }
-  return null;
+  return bestMid !== null ? Number(bestMid.toFixed(precision)) : null;
 }
 
 async function fetchSwissquoteXauMid(): Promise<number | null> {
@@ -128,11 +138,10 @@ async function getLiveMarketsPayload(): Promise<LiveMarketsPayload> {
     return marketsCache.payload;
   }
 
-  const [xauRes, xagRes, sqXau, sqEur, cgRes, btcCbRes, xauYQuote, xagYQuote, eurYQuote, sp500Quote, us30Quote, oilQuote] =
+  const [spotGoldInfo, xagRes, sqEur, cgRes, btcCbRes, xauYQuote, xagYQuote, eurYQuote, sp500Quote, us30Quote, oilQuote] =
     await Promise.all([
-      fetchJsonWithTimeout<{ price?: number }>('https://api.gold-api.com/price/XAU'),
+      fetchLiveGoldCfdPriceWithProvider(),
       fetchJsonWithTimeout<{ price?: number }>('https://api.gold-api.com/price/XAG'),
-      fetchSwissquoteXauMid(),
       fetchSwissquoteMid('EUR', 4),
       fetchJsonWithTimeout<
         Record<string, { usd?: number; usd_24h_change?: number }>
@@ -150,10 +159,9 @@ async function getLiveMarketsPayload(): Promise<LiveMarketsPayload> {
 
   const xauMarketOpen = isServerXauMarketOpen();
   const xauUsd = !xauMarketOpen
-    ? FRIDAY_REAL_CLOSE_GOLD
-    : typeof xauRes?.price === 'number' && xauRes.price > 500
-      ? Number(xauRes.price.toFixed(2))
-      : sqXau ?? xauYQuote?.price ?? 2664.8;
+    ? spotGoldInfo?.price ?? getKnownGoldSpotCloseFallback() ?? FRIDAY_REAL_CLOSE_GOLD
+    : spotGoldInfo?.price ?? xauYQuote?.price ?? 2664.8;
+  recordKnownGoldSpotPrice(xauUsd);
   const xagUsd =
     typeof xagRes?.price === 'number' && xagRes.price > 5
       ? Number(xagRes.price.toFixed(2))
@@ -178,8 +186,7 @@ async function getLiveMarketsPayload(): Promise<LiveMarketsPayload> {
   const oilVal = oilQuote?.price ?? 71.25;
 
   const anyLive = Boolean(
-    xauRes?.price ||
-      sqXau ||
+    spotGoldInfo?.price ||
       xagRes?.price ||
       xagYQuote ||
       cgRes?.bitcoin?.usd ||
@@ -205,13 +212,15 @@ async function getLiveMarketsPayload(): Promise<LiveMarketsPayload> {
         changePct24h: xauYQuote?.changePct ?? 0.64,
         provider: !xauMarketOpen
           ? 'Market Closed (Fri Close)'
-          : xauRes?.price
-            ? 'Gold-API Spot'
-            : sqXau
-              ? 'Swissquote Spot'
-              : xauYQuote
-                ? 'COMEX Live'
-                : 'Bullion Snapshot',
+          : spotGoldInfo?.provider === 'swissquote'
+            ? 'Swissquote Spot'
+            : spotGoldInfo?.provider === 'oanda'
+              ? 'OANDA Spot'
+              : spotGoldInfo?.provider === 'gold-api'
+                ? 'Gold-API Spot'
+                : xauYQuote
+                  ? 'COMEX Live'
+                  : 'Bullion Snapshot',
         unitLabel: 'oz',
       },
       {
@@ -1481,7 +1490,7 @@ async function startServer() {
 
     if (!isServerMarketOpen('XAUUSD')) {
       quotes['XAUUSD'] = {
-        price: 3794.76,
+        price: getKnownGoldSpotCloseFallback() ?? quotes['XAUUSD']?.price ?? FRIDAY_REAL_CLOSE_GOLD,
         changePct24h: quotes['XAUUSD']?.changePct24h ?? 0,
       };
     }
@@ -1618,13 +1627,14 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store, max-age=0');
     try {
       if (!isServerXauMarketOpen()) {
-        const mid = FRIDAY_REAL_CLOSE_GOLD;
+        const closedSpot = await fetchLiveGoldCfdPriceWithProvider();
+        const mid = closedSpot?.price ?? getKnownGoldSpotCloseFallback() ?? FRIDAY_REAL_CLOSE_GOLD;
         res.json({
           symbol: 'XAUUSD',
-          bid: Number((mid - 0.14).toFixed(2)),
-          ask: Number((mid + 0.14).toFixed(2)),
+          bid: closedSpot?.bid ?? Number((mid - 0.14).toFixed(2)),
+          ask: closedSpot?.ask ?? Number((mid + 0.14).toFixed(2)),
           mid,
-          spread: 0.28,
+          spread: closedSpot?.spread ?? 0.28,
           provider: 'Market Closed (Fri Close)',
           ts: Date.now(),
         });
@@ -3125,15 +3135,17 @@ async function startServer() {
       }
       if (seedRes.candles.length > 0 && !hub.disposed) {
         let last = { ...seedRes.candles[seedRes.candles.length - 1] };
-        if (!marketOpen && hub.symbol === 'XAUUSD') {
-          const delta = Number((FRIDAY_REAL_CLOSE_GOLD - last.close).toFixed(2));
-          if (Math.abs(delta) > 0.005 && Math.abs(delta) < FRIDAY_REAL_CLOSE_GOLD * 0.25) {
+        const usedProxyFeed = seedRes.source.includes('paxg') || seedRes.source.includes('yahoo');
+        if (!marketOpen && hub.symbol === 'XAUUSD' && usedProxyFeed) {
+          const targetFri = getKnownGoldSpotCloseFallback() ?? FRIDAY_REAL_CLOSE_GOLD;
+          const delta = Number((targetFri - last.close).toFixed(2));
+          if (Math.abs(delta) > 0.005 && Math.abs(delta) < targetFri * 0.25) {
             last = {
               ...last,
               open: Number((last.open + delta).toFixed(2)),
               high: Number((last.high + delta).toFixed(2)),
               low: Number((last.low + delta).toFixed(2)),
-              close: FRIDAY_REAL_CLOSE_GOLD,
+              close: targetFri,
             };
           }
         }
@@ -3164,6 +3176,7 @@ async function startServer() {
 
     const startSpotTicker = () => {
       if (hub.pollTimer || hub.clients.size === 0 || hub.disposed) return;
+      let lastSpotEmitMs = 0;
 
       const scheduleNext = (delayMs: number) => {
         if (hub.disposed || hub.clients.size === 0) return;
@@ -3177,7 +3190,8 @@ async function startServer() {
         try {
           const price = await fetchSpotForKlineSymbol(hub.symbol);
           if (price !== null && Number.isFinite(price)) {
-            const nowSec = Math.floor(Date.now() / 1000);
+            const nowMs = Date.now();
+            const nowSec = Math.floor(nowMs / 1000);
             const bucketTime = Math.floor(nowSec / intervalSec) * intervalSec;
             const prev = hub.lastBar;
 
@@ -3202,25 +3216,29 @@ async function startServer() {
               nextBar = {
                 time: prev.time,
                 open: prev.open,
-                high: Number(Math.max(prev.high, price).toFixed(spec.precision)),
-                low: Number(Math.min(prev.low, price).toFixed(spec.precision)),
+                high: Number(Math.max(prev.open, prev.high, price).toFixed(spec.precision)),
+                low: Number(Math.min(prev.open, prev.low, price).toFixed(spec.precision)),
                 close: price,
               };
             }
+            const changed = !prev || nextBar.close !== prev.close || isClosed || nextBar.high !== prev.high || nextBar.low !== prev.low;
             hub.lastBar = nextBar;
-            broadcastToHub(hub, {
-              type: 'kline',
-              symbol: hub.symbol,
-              interval: hub.interval,
-              candle: nextBar,
-              isClosed,
-              streamSource: 'spot-ws',
-            });
+            if (changed || nowMs - lastSpotEmitMs >= 850) {
+              lastSpotEmitMs = nowMs;
+              broadcastToHub(hub, {
+                type: 'kline',
+                symbol: hub.symbol,
+                interval: hub.interval,
+                candle: nextBar,
+                isClosed,
+                streamSource: 'spot-ws',
+              });
+            }
           }
         } catch {
           // ignore transient poll failure and continue loop
         } finally {
-          scheduleNext(200);
+          scheduleNext(450);
         }
       };
 
@@ -3580,9 +3598,10 @@ async function startServer() {
       const wickExpanded = Boolean(prev && (nextBar.high > prev.high || nextBar.low < prev.low));
       const priceChanged = !prev || nextBar.close !== prev.close || isClosed || wickExpanded;
       hub.lastBar = nextBar;
-      if (!priceChanged) return;
+      const nowMs = Date.now();
+      if (!priceChanged && nowMs - lastMarketWsEmitMs < 850) return;
 
-      lastMarketWsEmitMs = Date.now();
+      lastMarketWsEmitMs = nowMs;
       broadcastToHub(hub, {
         type: 'kline',
         symbol: hub.symbol,
@@ -3767,12 +3786,259 @@ async function startServer() {
       }
     };
 
+    const TV_WS_INTERVAL_MAP: Record<string, string> = {
+      '1m': '1',
+      '5m': '5',
+      '15m': '15',
+      '30m': '30',
+      '1h': '60',
+      '4h': '240',
+      '1d': '1D',
+      '1w': '1W',
+    };
+
+    const startTradingViewSpotWsUpstream = (tvSymbol: string): boolean => {
+      const tvTf = TV_WS_INTERVAL_MAP[hub.interval];
+      if (!tvTf) return false;
+      try {
+        const ws = new WebSocket('wss://data.tradingview.com/socket.io/websocket', {
+          origin: 'https://www.tradingview.com',
+        });
+        hub.upstreamWs = ws;
+        const qs = `qs_${Math.random().toString(36).slice(2, 10)}`;
+        const cs = `cs_${Math.random().toString(36).slice(2, 10)}`;
+        const tvPacket = (m: string, p: unknown[]) => {
+          const s = JSON.stringify({ m, p });
+          return `~m~${s.length}~m~${s}`;
+        };
+
+        let closedHandled = false;
+        let receivedLiveUpdate = false;
+        let startupWatchdog: NodeJS.Timeout | null = null;
+        let spotBackupTimer: NodeJS.Timeout | null = null;
+        let spotBackupInFlight = false;
+        let lastTvEmitMs = Date.now();
+        let lastKnownBid: number | null = null;
+        let lastKnownAsk: number | null = null;
+
+        const clearStartupWatchdog = () => {
+          if (startupWatchdog) {
+            clearTimeout(startupWatchdog);
+            startupWatchdog = null;
+          }
+        };
+
+        const clearSpotBackupTimer = () => {
+          if (spotBackupTimer) {
+            clearInterval(spotBackupTimer);
+            spotBackupTimer = null;
+          }
+        };
+
+        const handleFallback = () => {
+          if (closedHandled) return;
+          closedHandled = true;
+          clearStartupWatchdog();
+          clearSpotBackupTimer();
+          hub.upstreamWs = null;
+          if (!hub.disposed && hub.clients.size > 0) {
+            startSpotTicker();
+          }
+        };
+
+        // Independent sub-second Swissquote/OANDA spot backup whenever TradingView WS pauses >850ms
+        spotBackupTimer = setInterval(() => {
+          if (hub.disposed || hub.clients.size === 0 || closedHandled) {
+            clearSpotBackupTimer();
+            return;
+          }
+          if (spotBackupInFlight || Date.now() - lastTvEmitMs < 850) return;
+          spotBackupInFlight = true;
+          void fetchLiveGoldCfdPriceWithProvider()
+            .then((spot) => {
+              if (hub.disposed || hub.clients.size === 0 || closedHandled || !spot) return;
+              const liveSpot =
+                typeof spot.bid === 'number' && typeof spot.ask === 'number' && spot.ask >= spot.bid
+                  ? Number(((spot.bid + spot.ask) * 0.5).toFixed(spec.precision))
+                  : Number(spot.price.toFixed(spec.precision));
+              if (Number.isFinite(liveSpot) && liveSpot > 500) {
+                emitExternalMarketTick(liveSpot, Date.now(), spot.provider);
+              }
+            })
+            .catch(() => {
+              // ignore transient poll error
+            })
+            .finally(() => {
+              spotBackupInFlight = false;
+            });
+        }, 550);
+
+        startupWatchdog = setTimeout(() => {
+          if (!receivedLiveUpdate && !closedHandled && !hub.disposed && hub.clients.size > 0) {
+            try {
+              ws.close();
+            } catch {
+              // ignore
+            }
+            handleFallback();
+          }
+        }, 4200);
+
+        ws.on('open', () => {
+          if (hub.disposed || hub.clients.size === 0) {
+            clearStartupWatchdog();
+            clearSpotBackupTimer();
+            ws.close();
+            return;
+          }
+          try {
+            ws.send(tvPacket('set_auth_token', ['unauthorized_user_token']));
+            ws.send(tvPacket('quote_create_session', [qs]));
+            ws.send(tvPacket('quote_set_fields', [qs, 'lp', 'bid', 'ask']));
+            ws.send(tvPacket('quote_add_symbols', [qs, tvSymbol]));
+            ws.send(tvPacket('chart_create_session', [cs, '']));
+            ws.send(
+              tvPacket('resolve_symbol', [
+                cs,
+                'sds_sym_1',
+                `=${JSON.stringify({ symbol: tvSymbol, adjustment: 'splits' })}`,
+              ])
+            );
+            ws.send(tvPacket('create_series', [cs, 'sds_1', 's1', 'sds_sym_1', tvTf, 10, '']));
+          } catch {
+            handleFallback();
+          }
+        });
+
+        ws.on('message', (rawBuf) => {
+          if (hub.disposed || hub.clients.size === 0) return;
+          const raw = rawBuf.toString();
+          if (raw.startsWith('~m~') && raw.includes('~h~')) {
+            try {
+              ws.send(raw);
+            } catch {
+              // ignore heartbeat pong failure
+            }
+            return;
+          }
+          const parts = raw.split(/~m~\d+~m~/).filter(Boolean);
+          for (const part of parts) {
+            try {
+              const msg = JSON.parse(part) as {
+                m?: string;
+                p?: unknown[];
+              };
+              if (msg.m === 'qsd' && Array.isArray(msg.p)) {
+                const payload = msg.p[1] as {
+                  s?: string;
+                  v?: { lp?: number; bid?: number; ask?: number };
+                };
+                if (payload?.s === 'ok' && payload.v) {
+                  if (typeof payload.v.bid === 'number' && Number.isFinite(payload.v.bid) && payload.v.bid > 500) {
+                    lastKnownBid = payload.v.bid;
+                  }
+                  if (typeof payload.v.ask === 'number' && Number.isFinite(payload.v.ask) && payload.v.ask > 500) {
+                    lastKnownAsk = payload.v.ask;
+                  }
+                  const lp = payload.v.lp;
+                  const liveSpot =
+                    typeof lp === 'number' && Number.isFinite(lp) && lp > 500
+                      ? lp
+                      : lastKnownBid !== null && lastKnownAsk !== null && lastKnownAsk >= lastKnownBid
+                        ? (lastKnownBid + lastKnownAsk) * 0.5
+                        : null;
+                  if (liveSpot !== null) {
+                    receivedLiveUpdate = true;
+                    lastTvEmitMs = Date.now();
+                    clearStartupWatchdog();
+                    recordKnownGoldSpotPrice(liveSpot);
+                    emitExternalMarketTick(liveSpot, Date.now(), 'oanda-ws');
+                  }
+                }
+              } else if ((msg.m === 'du' || msg.m === 'timescale_update') && Array.isArray(msg.p)) {
+                const seriesData = (msg.p[1] as Record<string, { s?: Array<{ v?: number[] }> }>)?.sds_1?.s;
+                if (Array.isArray(seriesData) && seriesData.length > 0) {
+                  const lastEntry = seriesData[seriesData.length - 1]?.v;
+                  if (Array.isArray(lastEntry) && lastEntry.length >= 5) {
+                    const tSec = Math.floor(Number(lastEntry[0]));
+                    const o = Number(lastEntry[1]);
+                    const h = Number(lastEntry[2]);
+                    const l = Number(lastEntry[3]);
+                    const c = Number(lastEntry[4]);
+                    const vol = lastEntry.length > 5 && Number.isFinite(Number(lastEntry[5])) ? Number(lastEntry[5]) : undefined;
+                    if ([tSec, o, h, l, c].every(Number.isFinite) && c > 500) {
+                      receivedLiveUpdate = true;
+                      lastTvEmitMs = Date.now();
+                      clearStartupWatchdog();
+                      recordKnownGoldSpotPrice(c);
+                      const bucketTime = Math.floor(tSec / intervalSec) * intervalSec;
+                      const prev = hub.lastBar;
+                      if (!prev || bucketTime >= prev.time) {
+                        const isNewBar = !prev || bucketTime > prev.time;
+                        const lockedOpen = isNewBar ? (prev ? prev.close : Number(o.toFixed(spec.precision))) : prev.open;
+                        const nextHigh = isNewBar
+                          ? Number(Math.max(lockedOpen, h, c).toFixed(spec.precision))
+                          : Number(Math.max(lockedOpen, prev.high, h, c).toFixed(spec.precision));
+                        const nextLow = isNewBar
+                          ? Number(Math.min(lockedOpen, l, c).toFixed(spec.precision))
+                          : Number(Math.min(lockedOpen, prev.low, l, c).toFixed(spec.precision));
+                        const nextBar: OhlcBar = {
+                          time: bucketTime,
+                          open: lockedOpen,
+                          high: nextHigh,
+                          low: nextLow,
+                          close: Number(c.toFixed(spec.precision)),
+                          ...(vol !== undefined ? { volume: vol } : {}),
+                        };
+                        const changed =
+                          !prev ||
+                          isNewBar ||
+                          nextBar.close !== prev.close ||
+                          nextBar.high !== prev.high ||
+                          nextBar.low !== prev.low;
+                        hub.lastBar = nextBar;
+                        if (changed) {
+                          broadcastToHub(hub, {
+                            type: 'kline',
+                            symbol: hub.symbol,
+                            interval: hub.interval,
+                            candle: nextBar,
+                            isClosed: isNewBar && Boolean(prev),
+                            streamSource: 'oanda-ws',
+                          });
+                        }
+                      }
+                    }
+                  }
+                }
+              } else if (msg.m === 'symbol_error' || msg.m === 'critical_error') {
+                if (!receivedLiveUpdate) {
+                  ws.close();
+                  handleFallback();
+                }
+              }
+            } catch {
+              // ignore malformed packet
+            }
+          }
+        });
+
+        ws.on('error', handleFallback);
+        ws.on('close', handleFallback);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
     const fhKey = resolveMarketApiKey('FINNHUB_API_KEY');
     const tdKey = resolveMarketApiKey('TWELVEDATA_API_KEY');
     const fhSymbol = FINNHUB_WS_SYMBOLS[hub.symbol];
     const tdSymbol = TWELVEDATA_WS_SYMBOLS[hub.symbol];
 
-    if (fhKey && fhSymbol && startFinnhubWsUpstream(fhKey, fhSymbol)) {
+    if (hub.symbol === 'XAUUSD' && startTradingViewSpotWsUpstream('OANDA:XAUUSD')) {
+      // Streaming live Spot Gold XAU/USD (OANDA ticks + OHLC forming candle) with Swissquote Spot fallback
+    } else if (fhKey && fhSymbol && startFinnhubWsUpstream(fhKey, fhSymbol)) {
       // Streaming live Finnhub WS (Forex, XAU/USD, Crypto) with automatic Binance fallback on restriction
     } else if (tdKey && tdSymbol && startTwelveDataWsUpstream(tdKey, tdSymbol)) {
       // Streaming live TwelveData WS

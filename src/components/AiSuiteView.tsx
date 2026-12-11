@@ -1555,7 +1555,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       tf: SmcTimeframe,
       signal?: AbortSignal,
       opts?: { before?: number; limit?: number }
-    ): Promise<{ candles: TerminalCandle[]; isLive: boolean; hasMore: boolean; paxgBasis?: number }> => {
+    ): Promise<{ candles: TerminalCandle[]; isLive: boolean; hasMore: boolean; paxgBasis?: number; source?: string }> => {
       const tfSec = TF_SEC[tf] ?? 900;
       const reqLimit = Math.min(5500, Math.max(20, opts?.limit ?? 1000));
       const beforeQs = opts?.before ? `&before=${Math.floor(opts.before)}` : '';
@@ -1564,6 +1564,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       let isLive = false;
       let hasMore = false;
       let paxgBasis: number | undefined;
+      let source: string | undefined;
 
       const endpoints = [
         apiUrl(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}${beforeQs}${limitQs}`),
@@ -1604,6 +1605,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 raw = opts?.before ? json.candles.filter((c) => c.time < opts.before!) : json.candles;
                 isLive = true;
                 hasMore = Boolean(json.hasMore);
+                if (typeof json.source === 'string') {
+                  source = json.source;
+                }
                 if (typeof json.paxgBasis === 'number' && Number.isFinite(json.paxgBasis)) {
                   paxgBasis = json.paxgBasis;
                 }
@@ -1667,7 +1671,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       }
 
       let cleaned = sanitizeCandles(raw, tfSec);
-      if (sym === 'XAUUSD' && !opts?.before && !isMarketOpenForSymbol('XAUUSD') && cleaned.length > 0) {
+      const isRealSpotSource =
+        typeof source === 'string' && /(oanda|twelvedata|finnhub|swissquote)/i.test(source);
+      if (sym === 'XAUUSD' && !opts?.before && !isMarketOpenForSymbol('XAUUSD') && cleaned.length > 0 && !isRealSpotSource) {
         const lastRawClose = cleaned[cleaned.length - 1].close;
         const shift = Number((FRIDAY_REAL_CLOSE_GOLD - lastRawClose).toFixed(2));
         if (Math.abs(shift) > 0.005 && Math.abs(shift) < FRIDAY_REAL_CLOSE_GOLD * 0.25) {
@@ -1686,6 +1692,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         candles: cleaned,
         isLive,
         hasMore,
+        ...(source ? { source } : {}),
         ...(paxgBasis !== undefined ? { paxgBasis } : {}),
       };
     },
@@ -2143,6 +2150,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
     const aiSymbolCacheKey = `tredaura_ai_candles_v1_${currentSymbol}_${currentTimeframe}`;
     const offlineCacheKey = `tredaura_offline_xau_candles_v1_${currentTimeframe}`;
+    let warmSeeded = false;
     // Immediately render cached candles + instant indicators on frame 1 (zero blocking overlay)
     if (candlesRef.current.length === 0 || lastLoadedKeyRef.current !== key) {
       try {
@@ -2152,6 +2160,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         if (rawWarm) {
           const parsedWarm = JSON.parse(rawWarm) as TerminalCandle[];
           if (Array.isArray(parsedWarm) && parsedWarm.length >= 10) {
+            warmSeeded = true;
             candlesRef.current = parsedWarm;
             setCandles(parsedWarm);
             const warmTail = parsedWarm.length > 500 ? parsedWarm.slice(-500) : parsedWarm;
@@ -2249,9 +2258,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         setIsAnalyzing(false);
         return;
       }
+      const loadedSource = mainRes.status === 'fulfilled' ? mainRes.value.source : undefined;
+      const isRealSpotSource =
+        typeof loadedSource === 'string' && /(oanda|twelvedata|finnhub|swissquote)/i.test(loadedSource);
       let cleaned = mainValue.map((b) => ({ ...b }));
       const symMarketOpen = isMarketOpenForSymbol(currentSymbol);
-      if (!symMarketOpen && currentSymbol === 'XAUUSD' && cleaned.length > 0) {
+      if (!symMarketOpen && currentSymbol === 'XAUUSD' && cleaned.length > 0 && !isRealSpotSource) {
         const shift = Number((FRIDAY_REAL_CLOSE_GOLD - cleaned[cleaned.length - 1].close).toFixed(currentPrecision));
         if (Math.abs(shift) > 0.005 && Math.abs(shift) < FRIDAY_REAL_CLOSE_GOLD * 0.25) {
           cleaned = cleaned.map((bar) => ({
@@ -2363,27 +2375,25 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           if (loadFitRafRef.current !== null) window.cancelAnimationFrame(loadFitRafRef.current);
           if (loadFitTimerRef.current !== null) window.clearTimeout(loadFitTimerRef.current);
           if (loadFitSettleTimerRef.current !== null) window.clearTimeout(loadFitSettleTimerRef.current);
-          loadFitRafRef.current = window.requestAnimationFrame(() => {
-            loadFitRafRef.current = null;
-            if (!controller.signal.aborted && chartApiRef.current && !hasUserInteractedRef.current && candlesRef.current.length > 0) {
-              fitRecentCandles(candlesRef.current.length);
-            }
-            if (!controller.signal.aborted && chartApiRef.current) {
-              axisSyncRef.current?.(lastBar.close, initBull);
-            }
-          });
-          loadFitTimerRef.current = window.setTimeout(() => {
-            loadFitTimerRef.current = null;
-            if (!controller.signal.aborted && chartApiRef.current && !hasUserInteractedRef.current && candlesRef.current.length > 0) {
-              fitRecentCandles(candlesRef.current.length);
-            }
-          }, 150);
-          loadFitSettleTimerRef.current = window.setTimeout(() => {
-            loadFitSettleTimerRef.current = null;
-            if (!controller.signal.aborted && chartApiRef.current && !hasUserInteractedRef.current && candlesRef.current.length > 0) {
-              fitRecentCandles(candlesRef.current.length);
-            }
-          }, 320);
+          if (!warmSeeded) {
+            loadFitRafRef.current = window.requestAnimationFrame(() => {
+              loadFitRafRef.current = null;
+              if (!controller.signal.aborted && chartApiRef.current && !hasUserInteractedRef.current && candlesRef.current.length > 0) {
+                fitRecentCandles(candlesRef.current.length);
+              }
+              if (!controller.signal.aborted && chartApiRef.current) {
+                axisSyncRef.current?.(lastBar.close, initBull);
+              }
+            });
+            loadFitTimerRef.current = window.setTimeout(() => {
+              loadFitTimerRef.current = null;
+              if (!controller.signal.aborted && chartApiRef.current && !hasUserInteractedRef.current && candlesRef.current.length > 0) {
+                fitRecentCandles(candlesRef.current.length);
+              }
+            }, 150);
+          } else {
+            axisSyncRef.current?.(lastBar.close, initBull);
+          }
         }
 
         const analysisBars = cleaned.length > 650 ? cleaned.slice(-650) : cleaned;
@@ -2746,10 +2756,30 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         curLow = updatedBar.low;
         curOpen = updatedBar.open;
         nextIsBull = updatedBar.close >= updatedBar.open;
+
+        const cs = candleSeriesRef.current;
+        if (cs) {
+          try {
+            cs.update({
+              time: updatedBar.time,
+              open: updatedBar.open,
+              high: Math.max(updatedBar.high, updatedBar.open, updatedBar.close),
+              low: Math.min(updatedBar.low, updatedBar.open, updatedBar.close),
+              close: updatedBar.close,
+            });
+            cs.applyOptions({
+              priceLineColor: nextIsBull ? '#10B981' : '#F43F5E',
+            });
+          } catch {
+            // ignore transient reset race
+          }
+        }
       }
 
       livePriceRef.current = nextClose;
       isBullTickRef.current = nextIsBull;
+      overlayRedrawRef.current?.();
+      axisSyncRef.current?.(nextClose, nextIsBull);
 
       if (headerPriceRef.current) {
         const nextPriceStr = `$${nextClose.toFixed(prec)}`;

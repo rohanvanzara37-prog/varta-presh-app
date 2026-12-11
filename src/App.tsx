@@ -707,13 +707,14 @@ export default function App() {
     }
     const now = Date.now();
     if (!isMarketOpenForSymbol('XAUUSD', now)) {
-      merged.XAUUSD = FRIDAY_REAL_CLOSE_GOLD;
-      liveSymbolPricesRef.current.XAUUSD = FRIDAY_REAL_CLOSE_GOLD;
+      const closedSpot = merged.XAUUSD ?? liveSymbolPricesRef.current.XAUUSD ?? FRIDAY_REAL_CLOSE_GOLD;
+      merged.XAUUSD = closedSpot;
+      liveSymbolPricesRef.current.XAUUSD = closedSpot;
     }
     (Object.keys(merged) as SmcSymbol[]).forEach((sym) => {
       if (!isMarketOpenForSymbol(sym, now)) {
         if (sym === 'XAUUSD') {
-          liveSymbolPricesRef.current.XAUUSD = FRIDAY_REAL_CLOSE_GOLD;
+          liveSymbolPricesRef.current.XAUUSD = merged.XAUUSD ?? liveSymbolPricesRef.current.XAUUSD ?? FRIDAY_REAL_CLOSE_GOLD;
         } else if (liveSymbolPricesRef.current[sym] === undefined && merged[sym] !== undefined) {
           liveSymbolPricesRef.current[sym] = merged[sym];
         }
