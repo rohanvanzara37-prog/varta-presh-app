@@ -56,16 +56,16 @@ export const GoldBotSignalPanel: React.FC<GoldBotSignalPanelProps> = ({
   return (
     <div className="space-y-[3px] sm:space-y-1">
       {/* Top Dual Row: GoldBot Scalping Gauge (0-100: <=30 SELL, 40-60 HOLD, >=70 BUY) + 8-Indicator Trend Signal */}
-      <div className="grid grid-cols-12 items-stretch gap-1.5 sm:gap-2.5">
+      <div className="grid grid-cols-12 items-stretch gap-1 sm:gap-2.5">
         {/* Left: Semi-Circular Scalping Gauge (0 SELL -> 100 BUY) */}
         <div
           aria-label="Scalping Signal Gauge"
-          className="col-span-6 sm:col-span-5 flex items-center gap-1.5 sm:gap-2 rounded-xl border border-slate-200/80 dark:border-[#334155] bg-slate-50/90 dark:bg-[#0F172A] px-1.5 sm:px-2 py-1"
+          className="col-span-5 sm:col-span-5 flex items-center gap-1 sm:gap-2 rounded-xl border border-slate-200/80 dark:border-[#334155] bg-slate-50/90 dark:bg-[#0F172A] px-1 sm:px-2 py-1 min-w-0"
         >
-          <div className="relative w-[56px] sm:w-[86px] shrink-0 flex flex-col items-center">
+          <div className="relative w-[44px] sm:w-[86px] shrink-0 flex flex-col items-center">
             <svg
               viewBox="0 0 124 64"
-              className="w-full h-[32px] sm:h-[46px] overflow-visible"
+              className="w-full h-[26px] sm:h-[46px] overflow-visible"
               aria-hidden="true"
             >
               {/* 0..30 SELL (Red) */}
@@ -136,28 +136,28 @@ export const GoldBotSignalPanel: React.FC<GoldBotSignalPanelProps> = ({
                 fill={isDark ? '#F8FAFC' : '#0F172A'}
               />
             </svg>
-            <div className="flex w-full items-center justify-between text-[7px] sm:text-[8px] font-mono-tabular font-semibold leading-none -mt-0.5 px-0.5">
+            <div className="flex w-full items-center justify-between text-[6px] sm:text-[8px] font-mono-tabular font-semibold leading-none -mt-0.5">
               <span className="text-[#E11D48] dark:text-rose-400">0 SELL</span>
               <span className="text-[#059669] dark:text-emerald-400">100 BUY</span>
             </div>
           </div>
 
           <div className="min-w-0 flex-1 flex flex-col justify-center">
-            <span className="text-[10px] sm:text-[11px] font-semibold text-slate-600 dark:text-slate-300 leading-tight whitespace-nowrap">
+            <span className="text-[9px] sm:text-[11px] font-semibold text-slate-600 dark:text-slate-300 leading-tight whitespace-nowrap">
               Scalping
             </span>
-            <div className="flex items-baseline gap-1 leading-none mt-0.5">
+            <div className="flex items-baseline gap-0.5 sm:gap-1 leading-none mt-0.5">
               <span
-                className="text-[13px] sm:text-base font-bold tracking-tight whitespace-nowrap"
+                className="text-[11.5px] sm:text-base font-bold tracking-tight whitespace-nowrap"
                 style={{ color: scalpColor }}
               >
                 {signal.scalpStatus}
               </span>
-              <span className="font-mono-tabular text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200">
+              <span className="font-mono-tabular text-[10px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200">
                 {signal.scalpScore}
               </span>
             </div>
-            <span className="text-[7.5px] sm:text-[8.5px] font-mono-tabular text-slate-500 dark:text-slate-400 leading-tight whitespace-nowrap mt-0.5">
+            <span className="text-[6.5px] sm:text-[8.5px] tracking-tighter sm:tracking-normal font-mono-tabular text-slate-500 dark:text-slate-400 leading-tight whitespace-nowrap mt-0.5">
               &le;30 SELL &bull; &ge;70 BUY
             </span>
           </div>
@@ -166,11 +166,11 @@ export const GoldBotSignalPanel: React.FC<GoldBotSignalPanelProps> = ({
         {/* Right: 8-Indicator Trend Signal ("calls a side at 5 of 8") */}
         <div
           aria-label="Trend Signal 8-Indicator Consensus"
-          className="col-span-6 sm:col-span-7 flex flex-col justify-between rounded-xl border border-slate-200/80 dark:border-[#334155] bg-slate-50/90 dark:bg-[#0F172A] px-2 sm:px-2.5 py-1 gap-1"
+          className="col-span-7 sm:col-span-7 flex flex-col justify-between rounded-xl border border-slate-200/80 dark:border-[#334155] bg-slate-50/90 dark:bg-[#0F172A] px-1.5 sm:px-2.5 py-1 gap-1 min-w-0"
         >
           <div className="flex items-center justify-between gap-1 min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-[9.5px] sm:text-[10.5px] font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap">
+            <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+              <span className="text-[9px] sm:text-[10.5px] tracking-tight sm:tracking-normal font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0">
                 Trend Signal
               </span>
               {signal.keySupport !== null && signal.keyResistance !== null && (
@@ -183,7 +183,7 @@ export const GoldBotSignalPanel: React.FC<GoldBotSignalPanelProps> = ({
             </div>
 
             <span
-              className="inline-flex items-center rounded-md px-1.5 sm:px-2 py-0.5 text-[8.5px] sm:text-[10px] font-bold tracking-wide text-white whitespace-nowrap shrink-0"
+              className="inline-flex items-center rounded-md px-1 sm:px-2 py-0.5 text-[7.5px] sm:text-[10px] font-bold tracking-normal sm:tracking-wide text-white whitespace-nowrap shrink-0"
               style={{ backgroundColor: trendBg }}
             >
               {signal.signalBadge}

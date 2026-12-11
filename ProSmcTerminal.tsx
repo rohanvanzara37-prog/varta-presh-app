@@ -32,13 +32,17 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import type { ThemeMode } from '../types/news';
+import type { MarketAsset, ThemeMode } from '../types/news';
 import {
   DEMO_SYMBOL_SPECS,
   calcPositionPnl,
   formatUsd,
+  type BrokerSimMode,
   type DemoAccountMetrics,
+  type DemoClosedTrade,
+  type DemoLimitOrder,
   type DemoPosition,
+  type TrailingMode,
 } from '../utils/demoAccount';
 import {
   analyzeChartStructure,
@@ -66,9 +70,27 @@ import { ChartSettingsModal } from './ChartSettingsModal';
 
 export type { OmyeEngineState, SmcAnalysisState, ZoneRange } from '../utils/chartAnalysis';
 
+export interface ExecuteOrderOptions {
+  executionPrice?: number;
+  tp?: number;
+  tp2?: number;
+  sl?: number;
+  autoBreakeven?: boolean;
+  partialAtTp1?: boolean;
+  trailingMode?: TrailingMode;
+  note?: string;
+  reason?: string;
+  entryType?: string;
+  [key: string]: any;
+}
+
 export type SmcSymbol =
   | 'XAUUSD'
   | 'EURUSD'
+  | 'GBPUSD'
+  | 'USDJPY'
+  | 'AUDUSD'
+  | 'USDCAD'
   | 'XAGUSD'
   | 'BTCUSDT'
   | 'ETHUSDT'
@@ -76,6 +98,21 @@ export type SmcSymbol =
   | 'BNBUSDT'
   | 'XRPUSDT'
   | 'US500'
+  | 'US30'
+  | 'NAS100'
+  | 'NIFTY50'
+  | 'BANKNIFTY'
+  | 'AAPL'
+  | 'TSLA'
+  | 'NVDA'
+  | 'MSFT'
+  | 'AMZN'
+  | 'META'
+  | 'RELIANCE'
+  | 'TCS'
+  | 'HDFCBANK'
+  | 'INFY'
+  | 'TATAMOTORS'
   | 'USOIL';
 
 export type SmcTimeframe = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1d' | '1w';
@@ -97,17 +134,40 @@ interface ProSmcTerminalProps {
   themeMode?: ThemeMode;
   onChangeThemeMode?: (mode: ThemeMode) => void;
   demoPositions?: DemoPosition[];
+  demoPendingOrders?: DemoLimitOrder[];
+  demoHistory?: DemoClosedTrade[];
   demoMetrics?: DemoAccountMetrics;
   demoDefaultLot?: number;
   marginCallActive?: boolean;
-  onExecuteDemoOrder?: (symbol: SmcSymbol, side: 'BUY' | 'SELL', lots: number) => string | null;
+  simMode?: BrokerSimMode;
+  liveSymbolPrices?: Partial<Record<SmcSymbol, number>>;
+  onExecuteDemoOrder?: (
+    symbol: SmcSymbol,
+    side: 'BUY' | 'SELL',
+    lots: number,
+    opts?: ExecuteOrderOptions
+  ) => string | null;
+  onPlaceLimitOrder?: (...args: any[]) => any;
+  onCancelLimitOrder?: (...args: any[]) => any;
   onCloseDemoPosition?: (positionId: string) => void;
+  onPartialCloseDemoPosition?: (...args: any[]) => any;
+  onReverseDemoPosition?: (...args: any[]) => any;
+  onHedgeDemoPosition?: (...args: any[]) => any;
+  onCloseProfitablePositions?: (...args: any[]) => any;
+  onCloseLosingPositions?: (...args: any[]) => any;
+  onCloseAllPositions?: (...args: any[]) => any;
   onUpdateDemoPositionTpSl?: (positionId: string, tp: number | undefined, sl: number | undefined) => void;
   onToggleDemoTrailingStop?: (positionId: string) => void;
   onChangeDemoDefaultLot?: (lots: number) => void;
   onResetDemoAccount?: () => void;
   onOpenDemoDrawer?: () => void;
-  onLivePriceTick?: (symbol: SmcSymbol, price: number) => void;
+  onLivePriceTick?: (symbol: SmcSymbol, price: number, isBullHint?: boolean) => void;
+  compactMode?: boolean;
+  externalSymbol?: SmcSymbol;
+  externalTimeframe?: SmcTimeframe;
+  marketAssets?: MarketAsset[];
+  initialShowAiSignals?: boolean;
+  [key: string]: any;
 }
 
 function getMarketSessionBadge(nowMs = Date.now()): {
@@ -461,7 +521,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 }) => {
   const [symbol, setSymbol] = useState<SmcSymbol>(() => mapTvSymbolToSmc(externalTvSymbol) ?? 'XAUUSD');
   const [timeframe, setTimeframe] = useState<SmcTimeframe>('15m');
-  const [showSupportResistance, setShowSupportResistance] = useState(true);
+  const [showSupportResistance, setShowSupportResistance] = useState(false);
+  const [crosshairEnabled, setCrosshairEnabled] = useState(false);
   const [showPatterns, setShowPatterns] = useState(true);
   const [showSwingLabels, setShowSwingLabels] = useState(false);
   const [showBosChoch, setShowBosChoch] = useState(true);
@@ -702,8 +763,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       },
       grid: initialChartTheme.grid,
       crosshair: {
-        mode: CrosshairMode.Normal,
         ...initialChartTheme.crosshair,
+        mode: crosshairEnabled ? CrosshairMode.Normal : CrosshairMode.Hidden,
+        vertLine: {
+          ...initialChartTheme.crosshair.vertLine,
+          visible: crosshairEnabled,
+        },
+        horzLine: {
+          ...initialChartTheme.crosshair.horzLine,
+          visible: crosshairEnabled,
+        },
       },
       handleScroll: {
         horzTouchDrag: true,
@@ -758,7 +827,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       priceLineVisible: true,
       priceLineWidth: 1,
       priceLineStyle: LineStyle.Dashed,
-      priceLineColor: '#089981',
+      priceLineColor: '#0F172A',
       lastValueVisible: true,
     });
 
@@ -975,6 +1044,19 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       },
     });
   }, [symbolMeta.precision, symbolMeta.minMove]);
+
+  useEffect(() => {
+    chartApiRef.current?.applyOptions({
+      crosshair: {
+        mode: crosshairEnabled ? CrosshairMode.Normal : CrosshairMode.Hidden,
+        vertLine: { visible: crosshairEnabled },
+        horzLine: { visible: crosshairEnabled },
+      },
+    });
+    if (!crosshairEnabled) {
+      setCrosshairPts(null);
+    }
+  }, [crosshairEnabled]);
 
   const fitCandlesToViewport = useCallback((preserveHistoryIfScrolled = false) => {
     const chart = chartApiRef.current;
@@ -2451,6 +2533,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     }
   }, [symbolMeta.shortLabel, shareSignalText]);
 
+  const latestCandleBar = latestCandlesRef.current.length > 0
+    ? latestCandlesRef.current[latestCandlesRef.current.length - 1]
+    : latestBarSnapshot;
+  const candleOpenPx = latestCandleBar?.open ?? (livePrice ?? 0);
+  const currentTickPx = livePrice ?? latestCandleBar?.close ?? candleOpenPx;
+  const rawCandleDiff = currentTickPx - candleOpenPx;
+  const liveDiffSign = rawCandleDiff >= 0 ? '+' : '-';
+  const activePtsText = crosshairPts
+    ? `${crosshairPts.body} pts`
+    : `${liveDiffSign}${Math.abs(rawCandleDiff).toFixed(symbolMeta.precision)} pts`;
+  const activePtsBull = crosshairPts
+    ? crosshairPts.isBull
+    : rawCandleDiff >= 0;
+
   return (
     <section
       ref={terminalSectionRef}
@@ -2594,12 +2690,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   >
                     ${formatTerminalPrice(livePrice, symbolMeta.precision)}
                   </span>
-                  <HeaderCountdownChip
-                    timeframe={timeframe}
-                    latestBarTime={latestBarTime}
-                    currentTfLabel={currentTfLabel}
-                    isBullTick={isBullTick}
-                  />
+                  <button
+                    type="button"
+                    onClick={() => setCrosshairEnabled((prev) => !prev)}
+                    aria-pressed={crosshairEnabled}
+                    aria-label="Toggle Crosshair"
+                    title="Toggle Crosshair (+)"
+                    className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border text-xs font-bold cursor-pointer transition-colors ${
+                      crosshairEnabled
+                        ? 'border-[#0F172A] bg-[#0F172A] text-white shadow-xs'
+                        : 'border-[#E5E7EB] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#475569]'
+                    }`}
+                  >
+                    +
+                  </button>
                   <button
                     type="button"
                     onClick={() => setShareModalOpen(true)}
@@ -2800,31 +2904,28 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               </div>
             )}
 
-            {/* Compact AI Signal Chip on Chart when AI Signals Layer is ON */}
-            {showAiSignals && aiAnalysis?.actionable && (
-              <div
-                className="pointer-events-none absolute top-1.5 left-2 z-[26] inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono-tabular text-[9.5px] font-bold shadow-sm"
-                style={{
-                  backgroundColor: 'rgba(255,255,255,0.94)',
-                  borderColor: aiAnalysis.direction === 'BUY' ? 'rgba(8,153,129,0.5)' : 'rgba(242,54,69,0.5)',
-                  color: aiAnalysis.direction === 'BUY' ? '#089981' : '#F23645',
-                }}
-              >
-                <span>AI {aiAnalysis.direction}</span>
-                <span className="text-[#64748B]">·</span>
-                <span className="text-[#131722]">{aiAnalysis.score}%</span>
-              </div>
-            )}
-
-            {/* Crosshair Candle Point Meter Floating Pill (Range & Body) */}
-            {crosshairPts && (
-              <div className="pointer-events-none absolute top-1.5 left-1/2 -translate-x-1/2 z-[28] rounded-full border border-[#E5E7EB] bg-[#FFFFFF]/95 px-2.5 py-0.5 font-mono-tabular text-[10px] font-bold text-[#131722] shadow-sm whitespace-nowrap">
-                Range: {crosshairPts.range} pts |{' '}
-                <span style={{ color: crosshairPts.isBull ? '#089981' : '#F23645' }}>
-                  Body: {crosshairPts.body} pts
+            {/* Clean Top-Left Chart Points Badge (ONLY point counter e.g. -1.60 pts, NO symbol/timeframe label) */}
+            <div className="pointer-events-none absolute top-2 left-2.5 z-[26] flex items-center gap-1.5 select-none">
+              <div className="inline-flex items-center rounded-md border border-slate-200/90 bg-white/95 px-2 py-0.5 font-mono-tabular text-[11px] font-bold shadow-xs backdrop-blur-xs text-slate-800 dark:border-white/10 dark:bg-[#0B0E17]/95">
+                <span style={{ color: activePtsBull ? '#089981' : '#F23645' }}>
+                  {activePtsText}
                 </span>
               </div>
-            )}
+              {showAiSignals && aiAnalysis?.actionable && (
+                <div
+                  className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono-tabular text-[9.5px] font-bold shadow-sm"
+                  style={{
+                    backgroundColor: 'rgba(255,255,255,0.94)',
+                    borderColor: aiAnalysis.direction === 'BUY' ? 'rgba(8,153,129,0.5)' : 'rgba(242,54,69,0.5)',
+                    color: aiAnalysis.direction === 'BUY' ? '#089981' : '#F23645',
+                  }}
+                >
+                  <span>AI {aiAnalysis.direction}</span>
+                  <span className="text-[#64748B]">·</span>
+                  <span className="text-[#131722]">{aiAnalysis.score}%</span>
+                </div>
+              )}
+            </div>
 
             {/* High-DPI Canvas SMC Overlay */}
             <ChartCanvasOverlay
@@ -3562,7 +3663,7 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
       const left = Math.floor(pane.width) + 1;
       const width = Math.max(48, Math.floor(scaleWidth) - 2);
       const nextTransform = `translate3d(${left}px, ${Math.round(top)}px, 0)`;
-      const nextBg = bull ? '#089981' : '#F23645';
+      const nextBg = '#0F172A';
       const nextText = formatCandleCountdown(tf, lbt);
 
       if (el.style.display !== 'flex') el.style.display = 'flex';

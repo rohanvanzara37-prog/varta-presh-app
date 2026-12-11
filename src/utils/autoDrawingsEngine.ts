@@ -116,7 +116,7 @@ export const DEFAULT_AUTO_DRAW_CONFIG: AutoDrawingConfig = {
   },
 };
 
-const AUTO_DRAW_CFG_KEY = 'tredaura_auto_drawings_cfg_v2';
+const AUTO_DRAW_CFG_KEY = 'tredaura_auto_drawings_cfg_v3';
 const AUTO_DRAW_EDITS_KEY = 'tredaura_auto_drawings_edits_v1';
 
 export function loadAutoDrawConfig(): AutoDrawingConfig {

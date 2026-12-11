@@ -3553,19 +3553,27 @@ async function startServer() {
       if (prev && bucketTime < prev.time) return;
 
       const isClosed = Boolean(prev && bucketTime > prev.time);
+      const nextHigh =
+        !prev || bucketTime > prev.time
+          ? Number(Math.max(prev ? prev.close : adjPrice, adjPrice).toFixed(spec.precision))
+          : Number(Math.max(prev.high, adjPrice).toFixed(spec.precision));
+      const nextLow =
+        !prev || bucketTime > prev.time
+          ? Number(Math.min(prev ? prev.close : adjPrice, adjPrice).toFixed(spec.precision))
+          : Number(Math.min(prev.low, adjPrice).toFixed(spec.precision));
       const nextBar: OhlcBar =
         !prev || bucketTime > prev.time
           ? {
               time: bucketTime,
               open: prev ? prev.close : adjPrice,
-              high: Number(Math.max(prev ? prev.close : adjPrice, adjPrice).toFixed(spec.precision)),
-              low: Number(Math.min(prev ? prev.close : adjPrice, adjPrice).toFixed(spec.precision)),
+              high: nextHigh,
+              low: nextLow,
               close: adjPrice,
             }
           : {
               ...prev,
-              high: Number(Math.max(prev.high, adjPrice).toFixed(spec.precision)),
-              low: Number(Math.min(prev.low, adjPrice).toFixed(spec.precision)),
+              high: nextHigh,
+              low: nextLow,
               close: adjPrice,
             };
 
@@ -3740,9 +3748,10 @@ async function startServer() {
             if (msg.type === 'trade' && Array.isArray(msg.data) && msg.data.length > 0) {
               receivedTrade = true;
               clearWatchdog();
-              const latest = msg.data[msg.data.length - 1];
-              if (typeof latest?.p === 'number' && Number.isFinite(latest.p)) {
-                emitExternalMarketTick(latest.p, latest.t ?? Date.now(), 'finnhub-ws');
+              for (const trade of msg.data) {
+                if (typeof trade?.p === 'number' && Number.isFinite(trade.p)) {
+                  emitExternalMarketTick(trade.p, trade.t ?? Date.now(), 'finnhub-ws');
+                }
               }
             }
           } catch {

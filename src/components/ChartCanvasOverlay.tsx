@@ -2445,7 +2445,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     }
 
     // 7D-2. Crisp Swing Horizontal Resistance (Red) & Support (Green) Lines
-    if (keySupportResistance && Number.isFinite(keySupportResistance.support) && Number.isFinite(keySupportResistance.resistance)) {
+    if (showSupportResistance && keySupportResistance && Number.isFinite(keySupportResistance.support) && Number.isFinite(keySupportResistance.resistance)) {
       const levelsToDraw: Array<{ label: string; price: number; color: string; bg: string; fg: string }> = [
         {
           label: `RES ${keySupportResistance.resistance.toFixed(precision)}`,

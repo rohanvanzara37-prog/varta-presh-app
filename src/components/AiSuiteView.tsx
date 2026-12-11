@@ -3347,22 +3347,22 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     <div className="h-full w-full max-w-full flex-1 min-h-0 flex flex-col justify-between gap-0.5 sm:gap-1 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-y-auto overflow-x-clip md:overflow-clip no-scrollbar">
       {/* 1. Compact Responsive Toolbar: Pair + Price + Status + Settings + Voice + Scan */}
       <div className="w-full max-w-full rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B] px-2 sm:px-3 py-1 sm:py-1.5 shrink-0 shadow-[var(--vp-card-shadow)] space-y-0.5 sm:space-y-1">
-        <div className="flex items-center justify-between gap-2.5 sm:gap-4 min-w-0 w-full">
-          <div className="flex items-center gap-2 sm:gap-3.5 min-w-0 overflow-x-auto no-scrollbar pr-1">
+        <div className="flex items-center justify-between gap-1.5 sm:gap-3 min-w-0 w-full">
+          <div className="flex items-center gap-1 sm:gap-2.5 min-w-0 overflow-x-auto no-scrollbar pr-0.5">
             <button
               type="button"
               aria-label="AI Analysis trading pair"
               onClick={() => setMarketPickerOpen(true)}
-              className="inline-flex items-center gap-1 shrink-0 rounded-xl bg-slate-100 dark:bg-[#0F172A] hover:bg-slate-200/80 dark:hover:bg-slate-800 px-2 sm:px-2.5 py-1 text-[13px] sm:text-sm font-medium text-slate-900 dark:text-slate-100 cursor-pointer transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 shrink-0 rounded-xl bg-slate-100 dark:bg-[#0F172A] hover:bg-slate-200/80 dark:hover:bg-slate-800 px-1.5 sm:px-2.5 py-0.5 sm:py-1 text-[11.5px] sm:text-sm font-medium text-slate-900 dark:text-slate-100 cursor-pointer transition-colors whitespace-nowrap"
             >
               <span className={`h-2 w-2 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#059669]' : 'bg-slate-400'}`} />
               <span>{activeAssetSpec.label.split('·')[0].trim()}</span>
-              <ChevronDown className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+              <ChevronDown className="h-3 sm:h-3.5 w-3 sm:w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
             </button>
 
             <span
               ref={headerPriceRef}
-              className="font-mono-tabular text-[13px] sm:text-sm font-medium whitespace-nowrap shrink-0 px-1.5 py-0.5"
+              className="font-mono-tabular text-[11.5px] sm:text-sm font-medium whitespace-nowrap shrink-0 px-0.5 sm:px-1.5 py-0.5"
               style={{ color: isBullBar ? '#059669' : '#E11D48' }}
             >
               ${latestClose !== null ? latestClose.toFixed(activeAssetSpec.precision) : '--.--'}
@@ -3371,7 +3371,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             <span
               aria-label="Market status and spread"
               title={marketStatus.isOpen ? `${isLiveFeed ? 'Live' : 'Connecting'} • ${spreadPips} pts` : marketStatus.badgeTooltip}
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10.5px] sm:text-[11px] font-medium whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1 rounded-full px-1.5 sm:px-2.5 py-0.5 text-[9.5px] sm:text-[11px] font-medium whitespace-nowrap shrink-0 ${
                 marketStatus.isOpen ? 'bg-emerald-50 dark:bg-emerald-500/15 text-[#059669] dark:text-emerald-400' : 'bg-slate-100 dark:bg-[#0F172A] text-slate-600 dark:text-slate-300'
               }`}
             >
@@ -3420,18 +3420,18 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               onClick={handleSpeakBriefing}
               title="Voice AI Signal Briefing"
               aria-label="Voice AI Signal Briefing"
-              className="inline-flex h-7 items-center justify-center gap-1 rounded-lg bg-slate-100 dark:bg-[#0F172A] hover:bg-slate-200/80 dark:hover:bg-slate-800 px-2 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0 whitespace-nowrap"
+              className="inline-flex h-7 items-center justify-center gap-1 rounded-lg bg-slate-100 dark:bg-[#0F172A] hover:bg-slate-200/80 dark:hover:bg-slate-800 px-1.5 sm:px-2 text-[10.5px] sm:text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0 whitespace-nowrap"
             >
               <Volume2 className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden min-[400px]:inline">Voice</span>
+              <span className="hidden min-[430px]:inline">Voice</span>
             </button>
 
             <button
               type="button"
               onClick={handleRunAnalysisNow}
-              className="inline-flex h-7 sm:h-8 items-center justify-center gap-1 rounded-lg bg-[#059669] hover:brightness-105 active:scale-95 px-2.5 sm:px-3 text-xs font-medium text-white cursor-pointer whitespace-nowrap shrink-0 shadow-sm transition-transform duration-100"
+              className="inline-flex h-7 sm:h-8 items-center justify-center gap-1 rounded-lg bg-[#059669] hover:brightness-105 active:scale-95 px-2 sm:px-3 text-[11px] sm:text-xs font-medium text-white cursor-pointer whitespace-nowrap shrink-0 shadow-sm transition-transform duration-100"
             >
-              <Sparkles className="h-3.5 w-3.5 text-white shrink-0" />
+              <Sparkles className="h-3 sm:h-3.5 w-3 sm:w-3.5 text-white shrink-0" />
               <span>Scan</span>
             </button>
           </div>
@@ -3616,19 +3616,19 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
         {/* Compact Auto-Risk (1% / 2%) Lot & Execute CTA Row */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-[2px] sm:gap-1">
-          <div className="flex items-center justify-between sm:justify-start gap-1.5 flex-nowrap overflow-hidden">
+          <div className="flex items-center justify-between sm:justify-start gap-1 sm:gap-1.5 flex-wrap sm:flex-nowrap">
             <div
               role="group"
               aria-label="Auto-Risk Percentage"
-              className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 dark:border-[#334155] bg-slate-100 dark:bg-[#0F172A] p-0.5 text-[10px] font-medium"
+              className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 dark:border-[#334155] bg-slate-100 dark:bg-[#0F172A] p-0.5 text-[9px] sm:text-[10px] font-medium"
             >
-              <span className="px-1.5 text-slate-500 dark:text-slate-400 whitespace-nowrap">Risk</span>
+              <span className="px-1 sm:px-1.5 text-slate-500 dark:text-slate-400 whitespace-nowrap">Risk</span>
               {([1, 2] as const).map((pct) => (
                 <button
                   key={pct}
                   type="button"
                   onClick={() => setRiskPct(pct)}
-                  className={`rounded-md px-1.5 py-[1px] sm:py-0.5 font-mono-tabular cursor-pointer transition-colors whitespace-nowrap ${
+                  className={`rounded-md px-1 sm:px-1.5 py-[1px] sm:py-0.5 font-mono-tabular cursor-pointer transition-colors whitespace-nowrap ${
                     riskPct === pct
                       ? 'bg-slate-900 dark:bg-[#2563EB] text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -3638,10 +3638,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 </button>
               ))}
             </div>
-            <span className="font-mono-tabular text-[10px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0">
+            <span className="font-mono-tabular text-[9px] sm:text-[10px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0">
               {formattedLotLabel} Lot · ${activeRiskCalc.riskUsd.toFixed(0)} Risk
             </span>
-            <span className="text-[8.5px] sm:text-[9px] font-normal text-slate-500 dark:text-slate-400 truncate">
+            <span className="text-[8px] sm:text-[9px] font-normal text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
               TP1: 50% + BE · Trails TP2
             </span>
           </div>
