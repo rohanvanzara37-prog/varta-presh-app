@@ -305,7 +305,7 @@ function getChartThemeOptions(themeMode: ThemeMode, showGrid = true, crosshairAc
       borderColor: isDark ? 'rgba(255, 255, 255, 0.2)' : '#E2E8F0',
       autoScale: true,
       minimumWidth: 68,
-      scaleMargins: { top: 0.12, bottom: 0.12 },
+      scaleMargins: { top: 0.08, bottom: 0.08 },
     },
   };
 }
@@ -649,7 +649,7 @@ async function fetchCandles(
   const tfSec = TIMEFRAME_SECONDS[tf] ?? 900;
 
   const meta = SYMBOL_OPTIONS.find((s) => s.value === symbol);
-  const canUseDirectBinance = Boolean(meta?.isCrypto || symbol === 'XAUUSD');
+  const canUseDirectBinance = Boolean(meta?.isCrypto);
 
   for (const endpoint of endpointsToTry) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -726,20 +726,19 @@ async function fetchCandles(
 
   if (!canUseDirectBinance) return { candles: [], hasMore: false };
 
-  const binanceTicker = symbol === 'XAUUSD' ? 'PAXGUSDT' : symbol;
-  const fetchDirectBinance = async (endTimeMs?: number) => {
+  const fetchDirectCryptoCandles = async (endTimeMs?: number) => {
     const endQs = endTimeMs !== undefined ? `&endTime=${endTimeMs}` : '';
     const binanceLimit = Math.min(1000, reqLimit);
-    const endpoints = [
-      `https://api.binance.com/api/v3/klines?symbol=${binanceTicker}&interval=${tf}&limit=${binanceLimit}${endQs}`,
-      `https://data-api.binance.vision/api/v3/klines?symbol=${binanceTicker}&interval=${tf}&limit=${binanceLimit}${endQs}`,
+    const binanceEndpoints = [
+      `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${tf}&limit=${binanceLimit}${endQs}`,
+      `https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${tf}&limit=${binanceLimit}${endQs}`,
     ];
-    for (const url of endpoints) {
+    for (const url of binanceEndpoints) {
       try {
         const res = await fetch(url, { signal });
         if (!res.ok) continue;
         const raw = (await res.json()) as [number, string, string, string, string, string][];
-        if (!Array.isArray(raw)) continue;
+        if (!Array.isArray(raw) || raw.length === 0) continue;
         return sanitizeCandles(
           raw.map((d) => ({
             time: Math.floor(d[0] / 1000) as UTCTimestamp,
@@ -755,24 +754,61 @@ async function fetchCandles(
         if ((err as Error)?.name === 'AbortError') throw err;
       }
     }
+
+    const bybitIvMap: Record<string, string> = {
+      '1m': '1',
+      '3m': '3',
+      '5m': '5',
+      '15m': '15',
+      '30m': '30',
+      '1h': '60',
+      '4h': '240',
+      '1d': 'D',
+      '1w': 'W',
+    };
+    const bybitIv = bybitIvMap[tf] ?? '1';
+    const bybitEndQs = endTimeMs !== undefined ? `&end=${endTimeMs}` : '';
+    const bybitUrl = `https://api.bybit.com/v5/market/kline?category=spot&symbol=${symbol}&interval=${bybitIv}&limit=${binanceLimit}${bybitEndQs}`;
+    try {
+      const res = await fetch(bybitUrl, { signal });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          retCode?: number;
+          result?: { list?: string[][] };
+        };
+        const rows = json?.result?.list;
+        if (Array.isArray(rows) && rows.length > 0) {
+          return sanitizeCandles(
+            rows
+              .slice()
+              .reverse()
+              .map((d) => ({
+                time: Math.floor(Number(d[0]) / 1000) as UTCTimestamp,
+                open: Number(d[1]),
+                high: Number(d[2]),
+                low: Number(d[3]),
+                close: Number(d[4]),
+                volume: Number(d[5]),
+              })),
+            tfSec
+          );
+        }
+      }
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') throw err;
+    }
+
     return null;
   };
 
   const endMs = opts?.before ? (opts.before - 1) * 1000 : undefined;
-  const batch = await fetchDirectBinance(endMs);
+  const batch = await fetchDirectCryptoCandles(endMs);
   if (!batch) return { candles: [], hasMore: false };
   const filtered = opts?.before ? batch.filter((c) => c.time < opts.before!) : batch;
-  let cleanedDirect = sanitizeCandles(filtered, tfSec);
-  let directBasis = 0;
-  if (symbol === 'XAUUSD' && !opts?.before && !isMarketOpenForSymbol('XAUUSD') && cleanedDirect.length > 0) {
-    const aligned = alignXauCandlesSmoothly(cleanedDirect, FRIDAY_REAL_CLOSE_GOLD, 2);
-    cleanedDirect = aligned.candles;
-    directBasis = aligned.shift;
-  }
+  const cleanedDirect = sanitizeCandles(filtered, tfSec);
   return {
     candles: cleanedDirect,
     hasMore: batch.length >= Math.min(1000, reqLimit),
-    paxgBasis: directBasis,
   };
 }
 
@@ -886,6 +922,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const [showLiquidityMagnet, setShowLiquidityMagnet] = useState(false);
   const [showHtfZones, setShowHtfZones] = useState(false);
   const [showOrbExhaustion, setShowOrbExhaustion] = useState(false);
+  const [showSmcLite, setShowSmcLite] = useState(false);
+  const [showRsiDivergence, setShowRsiDivergence] = useState(false);
   const [fxMenuOpen, setFxMenuOpen] = useState(false);
   const [liveDeltaVersion, setLiveDeltaVersion] = useState(0);
   const [cvdSummary, setCvdSummary] = useState<CvdFootprintSummary | null>(null);
@@ -1079,7 +1117,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const [nowShieldMs, setNowShieldMs] = useState<number>(() => Date.now());
   const [omye, setOmye] = useState<OmyeEngineState | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [isScrolledHistory, setIsScrolledHistory] = useState(false);
   const [dragPreview, setDragPreview] = useState<{ positionId: string; kind: 'tp' | 'sl'; price: number } | null>(null);
   const dragPreviewRef = useRef(dragPreview);
   dragPreviewRef.current = dragPreview;
@@ -1504,7 +1541,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       },
       handleScale: {
         mouseWheel: true,
-        pinch: true,
+        pinch: false,
         axisPressedMouseMove: {
           time: true,
           price: false,
@@ -1524,8 +1561,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         secondsVisible: false,
         rightOffset: 2,
         barSpacing: 11,
-        minBarSpacing: 2.5,
-        maxBarSpacing: 44,
+        minBarSpacing: 1.15,
+        maxBarSpacing: 24,
         fixLeftEdge: false,
         fixRightEdge: false,
         lockVisibleTimeRangeOnResize: false,
@@ -1539,13 +1576,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         entireTextOnly: true,
         alignLabels: true,
         minimumWidth: initW < 400 ? 64 : 74,
-        scaleMargins: { top: 0.12, bottom: 0.12 },
+        scaleMargins: { top: 0.08, bottom: 0.08 },
       },
     });
 
     el.style.touchAction = 'none';
+    el.style.overscrollBehavior = 'contain';
     el.querySelectorAll<HTMLElement>('.tv-lightweight-charts, table, td, canvas').forEach((node) => {
       node.style.touchAction = 'none';
+      node.style.overscrollBehavior = 'contain';
     });
 
     // Native TradingView-synchronized candlesticks + crisp borders/wicks & real-time priceLine
@@ -1559,9 +1598,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       priceLineColor: '#10B981',
       lastValueVisible: false,
       autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
-        const res = original();
         const candles = latestCandlesRef.current;
-        if (!candles || candles.length === 0) return res;
+        if (!candles || candles.length === 0) return original();
         const range = chartApiRef.current?.timeScale().getVisibleLogicalRange();
         let startIdx = Math.max(0, candles.length - 30);
         let endIdx = candles.length - 1;
@@ -1581,8 +1619,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           if (Number.isFinite(bar.low) && bar.low < minLow) minLow = bar.low;
           if (Number.isFinite(bar.high) && bar.high > maxHigh) maxHigh = bar.high;
         }
+        if (endIdx === candles.length - 1) {
+          const lp = livePriceRef.current;
+          if (lp !== null && Number.isFinite(lp) && lp > 0) {
+            if (lp < minLow) minLow = lp;
+            if (lp > maxHigh) maxHigh = lp;
+          }
+        }
         if (!Number.isFinite(minLow) || !Number.isFinite(maxHigh) || maxHigh <= 0) {
-          return res;
+          return original();
         }
         if (maxHigh <= minLow) {
           const pad = Math.max(minMoveRef.current * 10, minLow * 0.0005);
@@ -1590,7 +1635,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           maxHigh += pad;
         }
         return {
-          ...(res ?? {}),
           priceRange: {
             minValue: minLow,
             maxValue: maxHigh,
@@ -1600,7 +1644,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     });
     candleSeries.priceScale().applyOptions({
       autoScale: true,
-      scaleMargins: { top: 0.12, bottom: 0.12 },
+      scaleMargins: { top: 0.08, bottom: 0.08 },
     });
 
     const lineModeSeries = chart.addSeries(LineSeries, {
@@ -1736,7 +1780,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       return null;
     };
 
-    let touchGestureMode: 'pan' | 'price-scale' | null = null;
+    let touchGestureMode: 'pan' | 'price-scale' | 'pinch' | null = null;
     let touchTotalDistance = 0;
 
     let crosshairGlideRafId: number | null = null;
@@ -1938,22 +1982,81 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     let touchStartX: number | null = null;
     let touchStartY: number | null = null;
-    let touchStartRange: { from: number; to: number } | null = null;
     let priceScaleStartRange: { from: number; to: number } | null = null;
     let lastAxisTapTs = 0;
     let lastTouchTapHandledAt = 0;
     let wasLockedAtTouchStart = false;
     let isScrubbingLockedTouch = false;
+    let pinchStartDist = 0;
+    let pinchStartSpacing = 11;
+    let pinchAnchorLogical: number | null = null;
+
+    const getPinchMetrics = (t0: Touch, t1: Touch, rect: DOMRect) => {
+      const dist = Math.max(12, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+      const midX = (t0.clientX + t1.clientX) * 0.5 - rect.left;
+      return { dist, midX };
+    };
+
+    const initPinchGesture = (t0: Touch, t1: Touch) => {
+      const rect = el.getBoundingClientRect();
+      const paneW = chart.paneSize(0).width || Math.max(120, rect.width - 70);
+      const { dist, midX } = getPinchMetrics(t0, t1, rect);
+      const ts = chart.timeScale();
+      const range = ts.getVisibleLogicalRange();
+      const curSpan = range ? Math.max(1, range.to - range.from) : 30;
+      const minSpacing = Math.min(2, Math.max(1.15, paneW / 250));
+      pinchStartDist = dist;
+      pinchStartSpacing = Math.max(minSpacing, Math.min(24, Number(ts.options().barSpacing) || paneW / curSpan));
+      const clampedMidX = Math.max(0, Math.min(paneW, midX));
+      const logicalAtMid = ts.coordinateToLogical(clampedMidX);
+      if (logicalAtMid !== null && Number.isFinite(Number(logicalAtMid))) {
+        pinchAnchorLogical = Number(logicalAtMid);
+      } else if (range) {
+        pinchAnchorLogical = range.from + (clampedMidX / paneW) * (range.to - range.from);
+      } else {
+        pinchAnchorLogical = Math.max(0, latestCandlesRef.current.length - 15);
+      }
+      touchGestureMode = 'pinch';
+      hasUserInteractedRef.current = true;
+      isTouchPanningRef.current = true;
+      isDraggingPriceAxisRef.current = false;
+      manualPriceScaleRef.current = false;
+      touchStartX = null;
+      touchStartY = null;
+      try {
+        chart.applyOptions({ handleScroll: false });
+        chart.priceScale('right').applyOptions({
+          autoScale: true,
+          scaleMargins: { top: 0.08, bottom: 0.08 },
+        });
+        candleSeriesRef.current?.priceScale().applyOptions({
+          autoScale: true,
+          scaleMargins: { top: 0.08, bottom: 0.08 },
+        });
+      } catch {
+        // ignore
+      }
+    };
 
     const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length >= 2) {
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+        e.stopPropagation();
+        initPinchGesture(e.touches[0], e.touches[1]);
+        scheduleOverlayTick();
+        return;
+      }
       if (e.touches.length === 1) {
         touchStartX = e.touches[0].clientX;
         touchStartY = e.touches[0].clientY;
-        touchStartRange = chart.timeScale().getVisibleLogicalRange();
         isTouchPanningRef.current = false;
         touchGestureMode = null;
         touchTotalDistance = 0;
         isScrubbingLockedTouch = false;
+        pinchStartDist = 0;
+        pinchAnchorLogical = null;
         wasLockedAtTouchStart = crosshairEnabledRef.current && crosshairLockedRef.current !== null;
         updateAxisDragFlag(e.touches[0]?.clientX);
         if (isDraggingPriceAxisRef.current) {
@@ -1976,6 +2079,79 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
 
     const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length >= 2) {
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+        e.stopPropagation();
+        if (touchGestureMode !== 'pinch' || pinchStartDist <= 0 || pinchAnchorLogical === null) {
+          initPinchGesture(e.touches[0], e.touches[1]);
+        }
+        const rect = el.getBoundingClientRect();
+        const paneW = chart.paneSize(0).width || Math.max(120, rect.width - 70);
+        const { dist, midX } = getPinchMetrics(e.touches[0], e.touches[1], rect);
+        const scale = dist / Math.max(12, pinchStartDist);
+        const minSpacing = Math.min(2, Math.max(1.15, paneW / 250));
+        const nextSpacing = Math.max(minSpacing, Math.min(24, pinchStartSpacing * scale));
+        const totalBars = latestCandlesRef.current.length;
+        const clampedMidX = Math.max(0, Math.min(paneW, midX));
+        const visibleBarsCount = Math.max(4, Math.min(250, paneW / nextSpacing));
+        const barsLeft = (clampedMidX / paneW) * visibleBarsCount;
+        const barsRight = visibleBarsCount - barsLeft;
+        const anchor = pinchAnchorLogical ?? Math.max(0, totalBars - 15);
+        let newFrom = anchor - barsLeft;
+        let newTo = anchor + barsRight;
+        const maxTo = Math.max(10, totalBars - 1 + 2);
+        if (newTo > maxTo) {
+          const shift = newTo - maxTo;
+          newTo = maxTo;
+          newFrom -= shift;
+        }
+        if (newFrom < -2 && totalBars > visibleBarsCount) {
+          newFrom = -2;
+          newTo = Math.min(maxTo, newFrom + visibleBarsCount);
+        }
+        const scrolledBack = totalBars > 0 && newTo < totalBars - 2.5;
+        isScrolledHistoryRef.current = scrolledBack;
+        lockedLogicalRangeRef.current = scrolledBack ? { from: newFrom, to: newTo } : null;
+        shiftOnNewBarRef.current = !scrolledBack;
+        manualPriceScaleRef.current = false;
+
+        try {
+          const ts = chart.timeScale();
+          ts.applyOptions({
+            barSpacing: nextSpacing,
+            minBarSpacing: minSpacing,
+            maxBarSpacing: 24,
+            rightOffset: 2,
+            fixLeftEdge: false,
+            shiftVisibleRangeOnNewBar: !scrolledBack,
+          });
+          chart.priceScale('right').applyOptions({
+            autoScale: true,
+            scaleMargins: { top: 0.08, bottom: 0.08 },
+          });
+          candleSeriesRef.current?.priceScale().applyOptions({
+            autoScale: true,
+            scaleMargins: { top: 0.08, bottom: 0.08 },
+          });
+          isProgrammaticRangeRef.current = true;
+          try {
+            ts.setVisibleLogicalRange({ from: newFrom, to: newTo });
+          } finally {
+            isProgrammaticRangeRef.current = false;
+          }
+        } catch {
+          // ignore
+        }
+        scheduleOverlayTick();
+        return;
+      }
+
+      if (touchGestureMode === 'pinch') {
+        return;
+      }
+
       if (e.touches.length === 1 && touchStartX !== null && touchStartY !== null) {
         const clientX = e.touches[0].clientX;
         const clientY = e.touches[0].clientY;
@@ -2022,17 +2198,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           return;
         }
 
-        if (absX >= 6 || absY >= 6) {
+        if (absX >= 5 || absY >= 5) {
           hasUserInteractedRef.current = true;
           isTouchPanningRef.current = true;
           touchGestureMode = 'pan';
-          if (absY > 28 && absY > absX * 2.0 && !manualPriceScaleRef.current) {
-            manualPriceScaleRef.current = true;
-            try {
-              chart.priceScale('right').applyOptions({ autoScale: false });
-            } catch {
-              // ignore
-            }
+          if (e.cancelable) {
+            e.preventDefault();
           }
         }
       }
@@ -2049,7 +2220,37 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
     };
 
-    const handleTouchEnd = () => {
+    const handleTouchEnd = (e: TouchEvent) => {
+      if (touchGestureMode === 'pinch') {
+        if (e.touches.length >= 2) {
+          initPinchGesture(e.touches[0], e.touches[1]);
+          return;
+        }
+        if (e.touches.length === 1) {
+          touchStartX = e.touches[0].clientX;
+          touchStartY = e.touches[0].clientY;
+          touchTotalDistance = 12;
+          pinchStartDist = 0;
+          pinchAnchorLogical = null;
+          touchGestureMode = 'pan';
+          restoreChartScroll();
+          scheduleOverlayTick();
+          return;
+        }
+        pinchStartDist = 0;
+        pinchAnchorLogical = null;
+        touchStartX = null;
+        touchStartY = null;
+        touchGestureMode = null;
+        touchTotalDistance = 0;
+        isTouchPanningRef.current = false;
+        touchPanCooldownUntilRef.current = performance.now() + 90;
+        restoreChartScroll();
+        flushLatestQuoteOnRelease();
+        scheduleOverlayTick();
+        return;
+      }
+
       const wasPriceScaleGesture = touchGestureMode === 'price-scale';
       const tapClientX = touchStartX;
       const tapClientY = touchStartY;
@@ -2067,7 +2268,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               try {
                 chart.priceScale('right').applyOptions({
                   autoScale: true,
-                  scaleMargins: { top: 0.12, bottom: 0.12 },
+                  scaleMargins: { top: 0.08, bottom: 0.08 },
                 });
               } catch {
                 // ignore
@@ -2087,7 +2288,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
       touchStartX = null;
       touchStartY = null;
-      touchStartRange = null;
       priceScaleStartRange = null;
       touchGestureMode = null;
       touchTotalDistance = 0;
@@ -2237,7 +2437,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         manualPriceScaleRef.current = false;
         chart.priceScale('right').applyOptions({
           autoScale: true,
-          scaleMargins: { top: 0.12, bottom: 0.12 },
+          scaleMargins: { top: 0.08, bottom: 0.08 },
         });
         scheduleOverlayTick();
       }
@@ -2269,7 +2469,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     el.addEventListener('pointerdown', handlePointerDownCapture, { capture: true, passive: true });
     el.addEventListener('pointermove', handlePointerMoveCapture, { capture: true, passive: true });
-    el.addEventListener('touchstart', handleTouchStart, { capture: true, passive: true });
+    el.addEventListener('touchstart', handleTouchStart, { capture: true, passive: false });
     el.addEventListener('touchmove', handleTouchMove, { capture: true, passive: false });
     el.addEventListener('touchend', handleTouchEnd, { capture: true, passive: true });
     el.addEventListener('touchcancel', handleTouchEnd, { capture: true, passive: true });
@@ -2290,19 +2490,22 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       scheduleOverlayTick();
       const totalBars = latestCandlesRef.current.length;
       if (logicalRange && totalBars > 0 && historicalLoadedRef.current) {
-        const canTrackUserScroll = !isProgrammaticRangeRef.current && hasUserInteractedRef.current;
+        const canTrackUserScroll = !isProgrammaticRangeRef.current;
         if (canTrackUserScroll) {
-          const scrolledBack = logicalRange.to < totalBars - 2.5;
-          isScrolledHistoryRef.current = scrolledBack;
-          lockedLogicalRangeRef.current = scrolledBack
-            ? { from: logicalRange.from, to: logicalRange.to }
-            : null;
+          const scrolledBack = logicalRange.to < totalBars - 1.5;
+          if (scrolledBack) {
+            hasUserInteractedRef.current = true;
+            isScrolledHistoryRef.current = true;
+            lockedLogicalRangeRef.current = { from: logicalRange.from, to: logicalRange.to };
+          } else {
+            isScrolledHistoryRef.current = false;
+            lockedLogicalRangeRef.current = null;
+          }
           const desiredShift = !scrolledBack;
           if (shiftOnNewBarRef.current !== desiredShift) {
             shiftOnNewBarRef.current = desiredShift;
             chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: desiredShift });
           }
-          setIsScrolledHistory((prev) => (prev === scrolledBack ? prev : scrolledBack));
         }
         if (
           !manualPriceScaleRef.current &&
@@ -2313,7 +2516,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         ) {
           chart.priceScale('right').applyOptions({
             autoScale: true,
-            scaleMargins: { top: 0.12, bottom: 0.12 },
+            scaleMargins: { top: 0.08, bottom: 0.08 },
           });
         }
       }
@@ -2419,7 +2622,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         chart.priceScale('right').applyOptions({
           autoScale: true,
           minimumWidth: scaleMinW,
-          scaleMargins: { top: 0.12, bottom: 0.12 },
+          scaleMargins: { top: 0.08, bottom: 0.08 },
         });
       }
       isProgrammaticRangeRef.current = true;
@@ -2451,16 +2654,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             ? {}
             : { autoScale: true }),
           minimumWidth: w < 400 ? 64 : 74,
-          scaleMargins: { top: 0.12, bottom: 0.12 },
+          scaleMargins: { top: 0.08, bottom: 0.08 },
         });
         const majorResize = prevZero || Math.abs(w - prevW) > 12 || Math.abs(h - prevH) > 24;
         if (latestCandlesRef.current.length > 0) {
-          if (!hasUserInteractedRef.current) {
+          if (!hasUserInteractedRef.current && !isScrolledHistoryRef.current) {
             lockChartInitialViewport(w);
           } else if (majorResize) {
             const curRange = lockedLogicalRangeRef.current ?? chart.timeScale().getVisibleLogicalRange();
             const curSpan = curRange ? curRange.to - curRange.from : 0;
-            if (!prevZero && (isScrolledHistoryRef.current || isTouchPanningRef.current || isMouseDraggingRef.current) && curRange && curSpan >= 10) {
+            if (!prevZero && (isScrolledHistoryRef.current || isTouchPanningRef.current || isMouseDraggingRef.current) && curRange && curSpan > 0.5) {
               if (shiftOnNewBarRef.current) {
                 shiftOnNewBarRef.current = false;
                 chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
@@ -2483,7 +2686,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const w = Math.floor(el.clientWidth);
       const h = Math.floor(el.clientHeight);
       applySizedViewport(w, h);
-      if (!hasUserInteractedRef.current && latestCandlesRef.current.length > 0 && w > 20) {
+      if (!hasUserInteractedRef.current && !isScrolledHistoryRef.current && latestCandlesRef.current.length > 0 && w > 20) {
         lockChartInitialViewport(w);
       }
     };
@@ -2494,7 +2697,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const w = Math.floor(rect?.width || el.clientWidth);
       const h = Math.floor(rect?.height || el.clientHeight);
       applySizedViewport(w, h);
-      if (!hasUserInteractedRef.current && latestCandlesRef.current.length > 0 && w > 20) {
+      if (!hasUserInteractedRef.current && !isScrolledHistoryRef.current && latestCandlesRef.current.length > 0 && w > 20) {
         lockChartInitialViewport(w);
       }
     });
@@ -2516,7 +2719,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             ? {}
             : { autoScale: true }),
           minimumWidth: cw < 400 ? 64 : 74,
-          scaleMargins: { top: 0.12, bottom: 0.12 },
+          scaleMargins: { top: 0.08, bottom: 0.08 },
         },
       });
       syncRetinaSize();
@@ -2890,18 +3093,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const scaleOpts = {
         autoScale: true,
         minimumWidth: containerW < 400 ? 64 : 74,
-        scaleMargins: { top: 0.12, bottom: 0.12 },
+        scaleMargins: { top: 0.08, bottom: 0.08 },
       };
       chart.priceScale('right').applyOptions(scaleOpts);
       candleSeriesRef.current?.priceScale().applyOptions({
         autoScale: true,
-        scaleMargins: { top: 0.12, bottom: 0.12 },
+        scaleMargins: { top: 0.08, bottom: 0.08 },
       });
     }
 
     if (preserveHistoryIfScrolled && isScrolledHistoryRef.current && hasUserInteractedRef.current) {
       const currentRange = lockedLogicalRangeRef.current ?? chart.timeScale().getVisibleLogicalRange();
-      if (currentRange && currentRange.to < candles.length - 2.5 && currentRange.to - currentRange.from >= 10) {
+      if (currentRange && currentRange.to < candles.length - 1.5 && currentRange.to - currentRange.from > 0.5) {
         if (shiftOnNewBarRef.current) {
           shiftOnNewBarRef.current = false;
           chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
@@ -2927,9 +3130,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     isScrolledHistoryRef.current = false;
     lockedLogicalRangeRef.current = null;
     shiftOnNewBarRef.current = true;
-    setIsScrolledHistory(false);
     chart.timeScale().applyOptions({
       barSpacing: idealSpacing,
+      minBarSpacing: Math.min(2, Math.max(1.15, plotW / 250)),
+      maxBarSpacing: 24,
       rightOffset: rightPad,
       fixLeftEdge: candles.length >= fitCount,
       shiftVisibleRangeOnNewBar: true,
@@ -2957,29 +3161,39 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const chart = chartApiRef.current;
     if (!chart) return;
     hasUserInteractedRef.current = true;
+    manualPriceScaleRef.current = false;
     const candles = latestCandlesRef.current;
     const ts = chart.timeScale();
     const range = ts.getVisibleLogicalRange();
     if (!range) return;
-    const span = range.to - range.from;
-    const nextSpan = Math.max(6, span * 0.72);
-    const nearLive = !isScrolledHistoryRef.current && candles.length > 0 && range.to >= candles.length - 2.5;
+    const containerW = chartWrapRef.current?.clientWidth || chart.paneSize(0).width || 360;
+    const plotW = Math.max(120, containerW - (containerW < 400 ? 64 : 74));
+    const minSpacing = Math.min(2, Math.max(1.15, plotW / 250));
+    const curSpacing = Number(ts.options().barSpacing) || Math.max(minSpacing, plotW / Math.max(10, range.to - range.from));
+    const nextSpacing = Math.min(24, curSpacing * 1.35);
+    const nextSpan = Math.max(6, Math.min(250, plotW / nextSpacing));
+    const nearLive = !isScrolledHistoryRef.current && candles.length > 0 && range.to >= candles.length - 1.5;
     const nextRightOffset = 2;
     const nextTo = nearLive ? candles.length - 1 + nextRightOffset : range.to;
-    const nextRange = { from: Math.max(0, nextTo - nextSpan), to: nextTo };
+    const nextRange = { from: Math.max(-2, nextTo - nextSpan), to: nextTo };
     shiftOnNewBarRef.current = nearLive;
     if (!nearLive) lockedLogicalRangeRef.current = nextRange;
-    ts.applyOptions({ rightOffset: nextRightOffset, shiftVisibleRangeOnNewBar: nearLive });
-    if (!manualPriceScaleRef.current) {
-      chart.priceScale('right').applyOptions({
-        autoScale: true,
-        scaleMargins: { top: 0.12, bottom: 0.12 },
-      });
-      candleSeriesRef.current?.priceScale().applyOptions({
-        autoScale: true,
-        scaleMargins: { top: 0.12, bottom: 0.12 },
-      });
-    }
+    ts.applyOptions({
+      barSpacing: nextSpacing,
+      minBarSpacing: minSpacing,
+      maxBarSpacing: 24,
+      rightOffset: nextRightOffset,
+      fixLeftEdge: false,
+      shiftVisibleRangeOnNewBar: nearLive,
+    });
+    chart.priceScale('right').applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.08, bottom: 0.08 },
+    });
+    candleSeriesRef.current?.priceScale().applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.08, bottom: 0.08 },
+    });
     isProgrammaticRangeRef.current = true;
     try {
       ts.setVisibleLogicalRange(nextRange);
@@ -2988,36 +3202,49 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     }
     scheduleOverlayRafRef.current?.();
     tradeOverlaySyncRef.current?.();
+    window.requestAnimationFrame(() => {
+      refreshCollisionPriceFormatRef.current?.();
+    });
   }, []);
 
   const handleZoomOut = useCallback(() => {
     const chart = chartApiRef.current;
     if (!chart) return;
     hasUserInteractedRef.current = true;
+    manualPriceScaleRef.current = false;
     const ts = chart.timeScale();
     const range = ts.getVisibleLogicalRange();
     if (!range) return;
     const candles = latestCandlesRef.current;
-    const span = range.to - range.from;
-    const maxSpan = Math.max(80, Math.min(candles.length + 8, 160));
-    const nextSpan = Math.min(maxSpan, span * 1.45);
-    const nearLive = !isScrolledHistoryRef.current && candles.length > 0 && range.to >= candles.length - 2.5;
+    const containerW = chartWrapRef.current?.clientWidth || chart.paneSize(0).width || 360;
+    const plotW = Math.max(120, containerW - (containerW < 400 ? 64 : 74));
+    const minSpacing = Math.min(2, Math.max(1.15, plotW / 250));
+    const curSpacing = Number(ts.options().barSpacing) || Math.max(minSpacing, plotW / Math.max(10, range.to - range.from));
+    const nextSpacing = Math.max(minSpacing, curSpacing * 0.72);
+    const maxSpan = Math.min(250, Math.max(candles.length + 4, 80));
+    const nextSpan = Math.min(maxSpan, Math.max(12, plotW / nextSpacing));
+    const nearLive = !isScrolledHistoryRef.current && candles.length > 0 && range.to >= candles.length - 1.5;
     const nextRightOffset = 2;
     const nextTo = nearLive ? candles.length - 1 + nextRightOffset : range.to;
-    const nextRange = { from: Math.max(0, nextTo - nextSpan), to: nextTo };
+    const nextRange = { from: Math.max(-2, nextTo - nextSpan), to: nextTo };
     shiftOnNewBarRef.current = nearLive;
     if (!nearLive) lockedLogicalRangeRef.current = nextRange;
-    ts.applyOptions({ rightOffset: nextRightOffset, shiftVisibleRangeOnNewBar: nearLive });
-    if (!manualPriceScaleRef.current) {
-      chart.priceScale('right').applyOptions({
-        autoScale: true,
-        scaleMargins: { top: 0.12, bottom: 0.12 },
-      });
-      candleSeriesRef.current?.priceScale().applyOptions({
-        autoScale: true,
-        scaleMargins: { top: 0.12, bottom: 0.12 },
-      });
-    }
+    ts.applyOptions({
+      barSpacing: nextSpacing,
+      minBarSpacing: minSpacing,
+      maxBarSpacing: 24,
+      rightOffset: nextRightOffset,
+      fixLeftEdge: false,
+      shiftVisibleRangeOnNewBar: nearLive,
+    });
+    chart.priceScale('right').applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.08, bottom: 0.08 },
+    });
+    candleSeriesRef.current?.priceScale().applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.08, bottom: 0.08 },
+    });
     isProgrammaticRangeRef.current = true;
     try {
       ts.setVisibleLogicalRange(nextRange);
@@ -3026,6 +3253,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     }
     scheduleOverlayRafRef.current?.();
     tradeOverlaySyncRef.current?.();
+    window.requestAnimationFrame(() => {
+      refreshCollisionPriceFormatRef.current?.();
+    });
   }, []);
 
   const handleZoomReset = useCallback(() => {
@@ -3097,7 +3327,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         chart.resize(targetW, targetH);
         chart.priceScale('right').applyOptions({
           ...(keepManualScale ? {} : { autoScale: true }),
-          scaleMargins: { top: 0.12, bottom: 0.12 },
+          scaleMargins: { top: 0.08, bottom: 0.08 },
         });
         if (refitCandles) {
           fitCandlesToViewport(true);
@@ -3585,7 +3815,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         stochDSeriesRef.current?.setData(stochData.map((d) => ({ time: d.time, value: d.d })));
       }
 
-      if (!hasUserInteractedRef.current && candles.length > 0 && chartApiRef.current === chart) {
+      if (!hasUserInteractedRef.current && !isScrolledHistoryRef.current && candles.length > 0 && chartApiRef.current === chart) {
         const w = chartWrapRef.current?.clientWidth || chart.paneSize(0).width || 360;
         const plotW = Math.max(120, w - (w < 400 ? 64 : 74));
         const rightPad = 2;
@@ -3823,7 +4053,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     hasUserInteractedRef.current = false;
     lockedLogicalRangeRef.current = null;
     shiftOnNewBarRef.current = true;
-    setIsScrolledHistory(false);
     setStructureOverlay(null);
     liveDeltaMapRef.current.clear();
     setLiveDeltaVersion(0);
@@ -3894,6 +4123,21 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     let liveSeriesRafId: number | null = null;
     let pendingSeriesBar: TerminalCandle | null = null;
     let pendingCommitSnapshot = false;
+    let glideRafId: number | null = null;
+    let glideFromPrice: number | null = null;
+    let glideTargetPrice: number | null = null;
+    let glideStartMs = 0;
+    const GLIDE_DURATION_MS = 250;
+    let lastGlideReactCommitMs = 0;
+
+    const cancelPriceGlide = () => {
+      if (glideRafId !== null) {
+        window.cancelAnimationFrame(glideRafId);
+        glideRafId = null;
+      }
+      glideFromPrice = null;
+      glideTargetPrice = null;
+    };
 
     const clearPendingSeriesRaf = () => {
       pendingSeriesBar = null;
@@ -3902,6 +4146,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         window.cancelAnimationFrame(liveSeriesRafId);
         liveSeriesRafId = null;
       }
+      cancelPriceGlide();
     };
 
     const prependChunkToChart = (olderClean: TerminalCandle[]) => {
@@ -3923,12 +4168,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       try {
         syncMainVisualSeries(merged);
         const spanBefore = rangeBeforeSetData ? rangeBeforeSetData.to - rangeBeforeSetData.from : 0;
-        if (chart && rangeBeforeSetData && addedCount > 0 && spanBefore >= 30) {
+        if (chart && rangeBeforeSetData && addedCount > 0 && spanBefore > 0.5) {
           const shiftedRange = {
             from: rangeBeforeSetData.from + addedCount,
             to: rangeBeforeSetData.to + addedCount,
           };
-          const scrolledBack = shiftedRange.to < merged.length - 2.5;
+          const scrolledBack = shiftedRange.to < merged.length - 1.5;
           isScrolledHistoryRef.current = scrolledBack;
           lockedLogicalRangeRef.current = scrolledBack ? shiftedRange : null;
           if (shiftOnNewBarRef.current !== !scrolledBack) {
@@ -4070,23 +4315,32 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
     };
 
-    const syncQuoteDirect = (candle: TerminalCandle, commitReactSnapshot: boolean) => {
-      if (Number.isFinite(candle.close) && candle.close > 0) {
-        const isBull = candle.close >= candle.open;
-        livePriceRef.current = candle.close;
+    const syncQuoteDirect = (candle: TerminalCandle, commitReactSnapshot: boolean, smoothLiveCoord?: number) => {
+      const rawPrice =
+        typeof smoothLiveCoord === 'number' && Number.isFinite(smoothLiveCoord) && smoothLiveCoord > 0
+          ? smoothLiveCoord
+          : candle.close;
+      if (Number.isFinite(rawPrice) && rawPrice > 0) {
+        const roundedPrice = Number(rawPrice.toFixed(symbolMeta.precision));
+        const isBull = rawPrice >= candle.open;
+        livePriceRef.current = rawPrice;
         isBullTickRef.current = isBull;
         latestBarRef.current = candle;
-        publishSymbolTickDirect(activeSym, candle.close, isBull);
-        onLivePriceTickRef.current?.(activeSym, candle.close, isBull);
+        publishSymbolTickDirect(activeSym, roundedPrice, isBull);
+        onLivePriceTickRef.current?.(activeSym, roundedPrice, isBull);
         if (commitReactSnapshot) {
-          setLiveQuote({ symbol: activeSym, price: candle.close });
+          setLiveQuote({ symbol: activeSym, price: roundedPrice });
           setIsBullTick(isBull);
-          setLatestBarSnapshot({ ...candle });
+          setLatestBarSnapshot({ ...candle, close: roundedPrice });
         }
       }
     };
 
-    const pushSmoothBarFrame = (bar: TerminalCandle, commitIndicatorSync: boolean) => {
+    const pushSmoothBarFrame = (
+      bar: TerminalCandle,
+      commitIndicatorSync: boolean,
+      smoothLiveCoord?: number
+    ) => {
       if (disposed || !candleSeriesRef.current) return;
       const barTime = Number(bar.time);
       const activeLastTime =
@@ -4120,16 +4374,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       } else {
         preserveScrolledRangeAroundChartUpdate(updateSeriesAndLine);
       }
-      syncQuoteDirect(bar, commitIndicatorSync);
+      syncQuoteDirect(bar, commitIndicatorSync, smoothLiveCoord ?? bar.close);
       overlayRedrawRef.current?.();
       countdownSyncRef.current?.();
       domSyncRef.current?.();
       const series = candleSeriesRef.current;
       if (series) {
-        const lyRaw = series.priceToCoordinate(bar.close);
+        const lyRaw = series.priceToCoordinate(smoothLiveCoord ?? bar.close);
         if (lyRaw !== null && Number.isFinite(Number(lyRaw))) {
           const ly = Number(lyRaw);
-          if (commitIndicatorSync || lastTradeSyncY === null || Math.abs(ly - lastTradeSyncY) >= 1) {
+          if (commitIndicatorSync || lastTradeSyncY === null || Math.abs(ly - lastTradeSyncY) >= 0.5) {
             lastTradeSyncY = ly;
             tradeOverlaySyncRef.current?.();
           }
@@ -4137,6 +4391,82 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
       tickDrawCount += 1;
       scheduleOverlayRafRef.current?.();
+    };
+
+    const stepPriceGlide = (now: number) => {
+      glideRafId = null;
+      if (disposed || !historicalLoadedRef.current || replayActiveRef.current || !candleSeriesRef.current) {
+        return;
+      }
+      const fullArr = fullCandlesRef.current;
+      const arr = latestCandlesRef.current;
+      if (fullArr.length === 0 || glideFromPrice === null || glideTargetPrice === null) {
+        return;
+      }
+      const lastFull = fullArr[fullArr.length - 1];
+      const rawT = Math.min(1, Math.max(0, (now - glideStartMs) / GLIDE_DURATION_MS));
+      const eased = 1 - Math.pow(1 - rawT, 3);
+      const rawClose =
+        rawT >= 1
+          ? glideTargetPrice
+          : glideFromPrice + (glideTargetPrice - glideFromPrice) * eased;
+      const roundedClose = Number(rawClose.toFixed(symbolMeta.precision));
+      const storedBar: TerminalCandle = {
+        ...lastFull,
+        open: lastFull.open,
+        high: Number(Math.max(lastFull.open, lastFull.high, roundedClose).toFixed(symbolMeta.precision)),
+        low: Number(Math.min(lastFull.open, lastFull.low, roundedClose).toFixed(symbolMeta.precision)),
+        close: roundedClose,
+      };
+      fullArr[fullArr.length - 1] = storedBar;
+      if (arr.length > 0 && arr[arr.length - 1].time === storedBar.time) {
+        arr[arr.length - 1] = storedBar;
+      }
+      lastRealClosePrice = storedBar.close;
+
+      const visualBar: TerminalCandle =
+        rawT >= 1
+          ? storedBar
+          : {
+              ...storedBar,
+              high: Math.max(storedBar.high, rawClose),
+              low: Math.min(storedBar.low, rawClose),
+              close: rawClose,
+            };
+
+      const shouldCommitSnapshot = rawT >= 1 || now - lastGlideReactCommitMs >= 160;
+      if (shouldCommitSnapshot) {
+        lastGlideReactCommitMs = now;
+      }
+      pushSmoothBarFrame(visualBar, shouldCommitSnapshot, rawClose);
+
+      if (rawT < 1) {
+        glideRafId = window.requestAnimationFrame(stepPriceGlide);
+      } else {
+        glideFromPrice = null;
+      }
+    };
+
+    const triggerPriceGlide = (targetPrice: number, startFromOverride?: number) => {
+      if (disposed || !historicalLoadedRef.current || replayActiveRef.current) return;
+      const currentDisplayed =
+        startFromOverride ??
+        livePriceRef.current ??
+        fullCandlesRef.current[fullCandlesRef.current.length - 1]?.close ??
+        targetPrice;
+      glideFromPrice = currentDisplayed;
+      glideTargetPrice = targetPrice;
+      glideStartMs = performance.now();
+      if (Math.abs(targetPrice - currentDisplayed) < 1e-7) {
+        const lastFull = fullCandlesRef.current[fullCandlesRef.current.length - 1];
+        if (lastFull) {
+          pushSmoothBarFrame(lastFull, true, targetPrice);
+        }
+        return;
+      }
+      if (glideRafId === null) {
+        glideRafId = window.requestAnimationFrame(stepPriceGlide);
+      }
     };
 
     const ensureCountdownSyncTimer = () => {
@@ -4148,10 +4478,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }, 250);
     };
 
-    // Independent 500ms Live Tick Heartbeat + Smooth Lerp Interpolation (Zero 10-20s Freeze)
+    // Independent 500ms Live Tick Heartbeat + Rollover Guard (Zero Freeze)
     const ensureLiveHeartbeatLoop = () => {
       if (disposed || heartbeatTickTimerId !== null || !isMarketOpenForSymbol(activeSym)) return;
-      const stepSnap = Math.max(symbolMeta.minMove * 1.2, Math.pow(10, -symbolMeta.precision) * 1.2);
       heartbeatTickTimerId = window.setInterval(() => {
         if (disposed || !historicalLoadedRef.current || replayActiveRef.current || !candleSeriesRef.current) return;
         if (!isMarketOpenForSymbol(activeSym)) return;
@@ -4163,22 +4492,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         const nowBucket = (Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec) as UTCTimestamp;
         const target = lerpTargetPrice ?? lastFull.close;
         let rolledOver = false;
-        let activeBar: TerminalCandle;
 
         if (nowBucket > lastFull.time) {
           rolledOver = true;
           const nextOpen = lastFull.close;
-          const diff = target - nextOpen;
-          const nextClose =
-            Math.abs(diff) <= stepSnap
-              ? Number(target.toFixed(symbolMeta.precision))
-              : Number((nextOpen + diff * 0.45).toFixed(symbolMeta.precision));
-          activeBar = {
+          const activeBar: TerminalCandle = {
             time: nowBucket,
             open: nextOpen,
-            high: Number(Math.max(nextOpen, nextClose).toFixed(symbolMeta.precision)),
-            low: Number(Math.min(nextOpen, nextClose).toFixed(symbolMeta.precision)),
-            close: nextClose,
+            high: nextOpen,
+            low: nextOpen,
+            close: nextOpen,
             volume: 0,
           };
           fullArr.push(activeBar);
@@ -4187,29 +4510,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           } else {
             arr[arr.length - 1] = activeBar;
           }
-        } else {
-          const diff = target - lastFull.close;
-          const lerpedClose =
-            Math.abs(diff) <= stepSnap
-              ? Number(target.toFixed(symbolMeta.precision))
-              : Number((lastFull.close + diff * 0.45).toFixed(symbolMeta.precision));
-          activeBar = {
-            ...lastFull,
-            open: lastFull.open,
-            high: Number(Math.max(lastFull.open, lastFull.high, lerpedClose).toFixed(symbolMeta.precision)),
-            low: Number(Math.min(lastFull.open, lastFull.low, lerpedClose).toFixed(symbolMeta.precision)),
-            close: lerpedClose,
-          };
-          fullArr[fullArr.length - 1] = activeBar;
-          if (arr.length > 0 && arr[arr.length - 1].time === activeBar.time) {
-            arr[arr.length - 1] = activeBar;
-          } else if (arr.length > 0 && activeBar.time > arr[arr.length - 1].time) {
-            arr.push(activeBar);
+          pushSmoothBarFrame(activeBar, true, nextOpen);
+          if (Math.abs(target - nextOpen) >= 1e-6) {
+            triggerPriceGlide(target, nextOpen);
           }
+        } else if (glideRafId === null && Math.abs(target - lastFull.close) >= 1e-6) {
+          triggerPriceGlide(target);
+        } else {
+          countdownSyncRef.current?.();
+          domSyncRef.current?.();
         }
 
-        lastRealClosePrice = activeBar.close;
-        pushSmoothBarFrame(activeBar, true);
         if (rolledOver && !isTouchPanningRef.current && !isMouseDraggingRef.current) {
           preserveScrolledRangeAroundChartUpdate(() => {
             syncTechnicalIndicatorsRef.current(arr, false);
@@ -4321,7 +4632,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const rawTickLow = Number(Math.min(incomingRaw.low, realTickPrice).toFixed(symbolMeta.precision));
 
       lerpTargetPrice = realTickPrice;
-      const snapStep = Math.max(symbolMeta.minMove * 1.5, Math.pow(10, -symbolMeta.precision) * 1.5);
+      const prevVisualClose =
+        livePriceRef.current ??
+        (fullArr.length > 0 ? fullArr[fullArr.length - 1].close : realTickPrice);
 
       const arr = latestCandlesRef.current;
       let isNewBar = false;
@@ -4341,40 +4654,32 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         }
         if (lastFull.time === alignedTime) {
           const lockedOpen = lastFull.open;
-          const diff = realTickPrice - lastFull.close;
-          const blendedClose =
-            isClosed || Math.abs(diff) <= snapStep
-              ? realTickPrice
-              : Number((lastFull.close + diff * 0.55).toFixed(symbolMeta.precision));
-          // Expand High/Low cleanly from real ticks & locked open BEFORE updating close
-          const nextHigh = Number(Math.max(lockedOpen, lastFull.high, rawTickHigh, blendedClose).toFixed(symbolMeta.precision));
-          const nextLow = Number(Math.min(lockedOpen, lastFull.low, rawTickLow, blendedClose).toFixed(symbolMeta.precision));
+          const keepClose = isClosed ? realTickPrice : lastFull.close;
+          // Expand High/Low cleanly from real ticks & locked open BEFORE easing close at 60 FPS
+          const nextHigh = Number(Math.max(lockedOpen, lastFull.high, rawTickHigh, keepClose).toFixed(symbolMeta.precision));
+          const nextLow = Number(Math.min(lockedOpen, lastFull.low, rawTickLow, keepClose).toFixed(symbolMeta.precision));
           liveCandle = {
             ...liveCandle,
             open: lockedOpen,
             high: nextHigh,
             low: nextLow,
-            close: blendedClose,
+            close: keepClose,
             volume: liveCandle.volume ?? lastFull.volume,
           };
           fullArr[fullArr.length - 1] = liveCandle;
         } else {
           // Every new candle opens cleanly at the previous candle's close while retaining real intrabar high/low wicks
           const connectedOpen = lastFull.close;
-          const diff = realTickPrice - connectedOpen;
-          const blendedClose =
-            isClosed || Math.abs(diff) <= snapStep
-              ? realTickPrice
-              : Number((connectedOpen + diff * 0.55).toFixed(symbolMeta.precision));
-          const nextHigh = Number(Math.max(connectedOpen, rawTickHigh, blendedClose).toFixed(symbolMeta.precision));
-          const nextLow = Number(Math.min(connectedOpen, rawTickLow, blendedClose).toFixed(symbolMeta.precision));
+          const initClose = isClosed ? realTickPrice : connectedOpen;
+          const nextHigh = Number(Math.max(connectedOpen, rawTickHigh, initClose).toFixed(symbolMeta.precision));
+          const nextLow = Number(Math.min(connectedOpen, rawTickLow, initClose).toFixed(symbolMeta.precision));
           isNewBar = true;
           liveCandle = {
             ...liveCandle,
             open: connectedOpen,
             high: nextHigh,
             low: nextLow,
-            close: blendedClose,
+            close: initClose,
           };
           fullArr.push(liveCandle);
         }
@@ -4405,12 +4710,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       ensureLiveHeartbeatLoop();
       ensureSpotWatchBackup();
 
-      pendingSeriesBar = liveCandle;
-      if (isClosed || isNewBar) {
+      if (isClosed) {
+        cancelPriceGlide();
+        pendingSeriesBar = liveCandle;
         pendingCommitSnapshot = true;
-      }
-      if (liveSeriesRafId === null) {
-        liveSeriesRafId = window.requestAnimationFrame(flushSeriesFrameRaf);
+        if (liveSeriesRafId === null) {
+          liveSeriesRafId = window.requestAnimationFrame(flushSeriesFrameRaf);
+        }
+      } else {
+        triggerPriceGlide(realTickPrice, isNewBar ? liveCandle.open : prevVisualClose);
       }
 
       if (isTouchPanningRef.current || isMouseDraggingRef.current) return;
@@ -4460,7 +4768,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           try {
             syncMainVisualSeries(merged);
             const prevSpan = prevRange ? prevRange.to - prevRange.from : 0;
-            if (chart && isScrolledHistoryRef.current && prevRange && prevSpan >= 20) {
+            if (chart && isScrolledHistoryRef.current && prevRange && prevSpan > 0.5) {
               if (shiftOnNewBarRef.current) {
                 shiftOnNewBarRef.current = false;
                 chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
@@ -4623,158 +4931,277 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           if (disposed) return;
           if (!historicalLoadedRef.current) setStreamStatus('CONNECTING');
           if (!backendOpened && symbolMeta.isCrypto) {
-            if (connectDirectBinanceWs()) return;
+            if (connectDirectBinanceWs() || connectDirectBybitWs()) return;
           }
           startGoldFallbackPoll();
-          scheduleReconnect(connectBackendMarketWs);
+          scheduleReconnect(connectWebSocket);
         };
 
         ws.onerror = () => {
           ws.close();
         };
       } catch {
-        if (symbolMeta.isCrypto && connectDirectBinanceWs()) return;
+        if (symbolMeta.isCrypto && (connectDirectBinanceWs() || connectDirectBybitWs())) return;
         startGoldFallbackPoll();
         scheduleReconnect(connectBackendMarketWs);
       }
     };
 
-    let goldSpotSyncTimer: number | null = null;
-    let latestRawPaxgTick: number | null = null;
+    let bybitPingTimer: number | null = null;
+    let directFirstFrameTimer: number | null = null;
+    const clearDirectWsTimers = () => {
+      if (bybitPingTimer !== null) {
+        window.clearInterval(bybitPingTimer);
+        bybitPingTimer = null;
+      }
+      if (directFirstFrameTimer !== null) {
+        window.clearTimeout(directFirstFrameTimer);
+        directFirstFrameTimer = null;
+      }
+    };
 
-    const connectDirectBinanceWs = () => {
-      if (!symbolMeta.isCrypto) return false;
+    const applyRawTickPrice = (rawPrice: number, eventTimeMs: number) => {
+      if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
+      const adjPrice = Number(rawPrice.toFixed(symbolMeta.precision));
+      const fullArr = fullCandlesRef.current;
+      const lastFull = fullArr.length > 0 ? fullArr[fullArr.length - 1] : null;
+      const tradeSec = Math.floor(eventTimeMs / 1000);
+      const alignedBucket = (Math.floor(tradeSec / tfSec) * tfSec) as UTCTimestamp;
+      const openPrice =
+        lastFull && lastFull.time === alignedBucket
+          ? lastFull.open
+          : lastFull
+            ? lastFull.close
+            : adjPrice;
+      const highPrice =
+        lastFull && lastFull.time === alignedBucket
+          ? Math.max(lastFull.high, openPrice, adjPrice)
+          : Math.max(openPrice, adjPrice);
+      const lowPrice =
+        lastFull && lastFull.time === alignedBucket
+          ? Math.min(lastFull.low, openPrice, adjPrice)
+          : Math.min(openPrice, adjPrice);
+
+      applyIncomingCandle(
+        {
+          time: alignedBucket,
+          open: openPrice,
+          high: highPrice,
+          low: lowPrice,
+          close: adjPrice,
+        },
+        false
+      );
+    };
+
+    const connectDirectBybitWs = (): boolean => {
+      if (!symbolMeta.isCrypto || disposed) return false;
+      clearDirectWsTimers();
+      const bybitIvMap: Record<string, string> = {
+        '1m': '1',
+        '3m': '3',
+        '5m': '5',
+        '15m': '15',
+        '30m': '30',
+        '1h': '60',
+        '4h': '240',
+        '1d': 'D',
+        '1w': 'W',
+      };
+      const bybitIv = bybitIvMap[timeframe] ?? '1';
+      let gotFirstFrame = false;
+
+      try {
+        const ws = new WebSocket('wss://stream.bybit.com/v5/public/spot');
+        wsRef.current = ws;
+
+        directFirstFrameTimer = window.setTimeout(() => {
+          directFirstFrameTimer = null;
+          if (!disposed && !gotFirstFrame && wsRef.current === ws) {
+            try {
+              ws.close();
+            } catch {
+              // ignore
+            }
+          }
+        }, 4000);
+
+        ws.onopen = () => {
+          if (disposed || wsRef.current !== ws) {
+            ws.close();
+            return;
+          }
+          reconnectAttempt = 0;
+          lastMessageAt = Date.now();
+          setStreamStatus('LIVE WS');
+          if (goldPollTimer !== null) {
+            window.clearInterval(goldPollTimer);
+            goldPollTimer = null;
+          }
+          try {
+            ws.send(
+              JSON.stringify({
+                op: 'subscribe',
+                args: [`tickers.${symbol}`, `kline.${bybitIv}.${symbol}`],
+              })
+            );
+          } catch {
+            // ignore
+          }
+          bybitPingTimer = window.setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send(JSON.stringify({ op: 'ping' }));
+              } catch {
+                // ignore
+              }
+            }
+          }, 18000);
+        };
+
+        ws.onmessage = (event) => {
+          if (disposed) return;
+          try {
+            const msg = JSON.parse(event.data as string) as {
+              op?: string;
+              topic?: string;
+              ts?: number;
+              data?:
+                | {
+                    lastPrice?: string;
+                    bid1Price?: string;
+                    ask1Price?: string;
+                  }
+                | Array<{
+                    start?: number;
+                    open?: string;
+                    high?: string;
+                    low?: string;
+                    close?: string;
+                    volume?: string;
+                    confirm?: boolean;
+                  }>;
+            };
+            if (msg.op === 'pong' || msg.op === 'subscribe') return;
+
+            if (msg.topic?.startsWith('kline.') && Array.isArray(msg.data) && msg.data.length > 0) {
+              gotFirstFrame = true;
+              if (directFirstFrameTimer !== null) {
+                window.clearTimeout(directFirstFrameTimer);
+                directFirstFrameTimer = null;
+              }
+              lastMessageAt = Date.now();
+              setStreamStatus('LIVE WS');
+              for (const k of msg.data) {
+                const rawO = parseFloat(String(k.open ?? ''));
+                const rawH = parseFloat(String(k.high ?? ''));
+                const rawL = parseFloat(String(k.low ?? ''));
+                const rawC = parseFloat(String(k.close ?? ''));
+                const startMs = Number(k.start);
+                if (![rawO, rawH, rawL, rawC, startMs].every(Number.isFinite)) continue;
+                applyIncomingCandle(
+                  {
+                    time: Math.floor(startMs / 1000) as UTCTimestamp,
+                    open: Number(rawO.toFixed(symbolMeta.precision)),
+                    high: Number(rawH.toFixed(symbolMeta.precision)),
+                    low: Number(rawL.toFixed(symbolMeta.precision)),
+                    close: Number(rawC.toFixed(symbolMeta.precision)),
+                    volume: k.volume ? parseFloat(k.volume) : undefined,
+                  },
+                  Boolean(k.confirm)
+                );
+              }
+            } else if (msg.topic?.startsWith('tickers.') && msg.data && !Array.isArray(msg.data)) {
+              const bid = parseFloat(String(msg.data.bid1Price ?? ''));
+              const ask = parseFloat(String(msg.data.ask1Price ?? ''));
+              const last = parseFloat(String(msg.data.lastPrice ?? ''));
+              const tick =
+                Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask >= bid
+                  ? (bid + ask) * 0.5
+                  : last;
+              if (Number.isFinite(tick) && tick > 0) {
+                gotFirstFrame = true;
+                if (directFirstFrameTimer !== null) {
+                  window.clearTimeout(directFirstFrameTimer);
+                  directFirstFrameTimer = null;
+                }
+                lastMessageAt = Date.now();
+                setStreamStatus('LIVE WS');
+                applyRawTickPrice(tick, typeof msg.ts === 'number' ? msg.ts : Date.now());
+              }
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        };
+
+        ws.onerror = () => {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+        };
+
+        ws.onclose = () => {
+          if (wsRef.current === ws) {
+            clearDirectWsTimers();
+            wsRef.current = null;
+          }
+          if (!disposed) {
+            connectBackendMarketWs();
+          }
+        };
+        return true;
+      } catch {
+        clearDirectWsTimers();
+        return false;
+      }
+    };
+
+    const connectDirectBinanceWs = (): boolean => {
+      if (!symbolMeta.isCrypto || disposed) return false;
+      clearDirectWsTimers();
       const binancePair = symbol.toLowerCase();
       const combinedStreams = `${binancePair}@bookTicker/${binancePair}@aggTrade/${binancePair}@kline_${timeframe}`;
-
-      const calibrateGoldBasisOnWs = (rawPrice: number) => {
-        if (symbol !== 'XAUUSD') return;
-        latestRawPaxgTick = rawPrice;
-        const refPrice = lastRealClosePrice ?? fullCandlesRef.current[fullCandlesRef.current.length - 1]?.close;
-        if (!refPrice || !Number.isFinite(refPrice) || refPrice <= 0) return;
-        if (!paxgBasisCalibrated) {
-          paxgBasisOffset = Number((refPrice - rawPrice).toFixed(2));
-          paxgBasisCalibrated = true;
-        }
-      };
-
-      let lastSpotMidPush: number | null = null;
-      if (symbol === 'XAUUSD' && goldSpotSyncTimer === null) {
-        goldSpotSyncTimer = window.setInterval(() => {
-          if (disposed) return;
-          fetch(apiUrl('/api/gold/spot'), { signal: controller.signal, cache: 'no-store' })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((spotJson: { bid?: number; ask?: number; mid?: number } | null) => {
-              if (disposed || !spotJson) return;
-              const spotMid =
-                typeof spotJson.bid === 'number' && typeof spotJson.ask === 'number' && spotJson.ask >= spotJson.bid
-                  ? Number(((spotJson.bid + spotJson.ask) * 0.5).toFixed(symbolMeta.precision))
-                  : typeof spotJson.mid === 'number'
-                    ? Number(spotJson.mid.toFixed(symbolMeta.precision))
-                    : null;
-              if (spotMid === null || !Number.isFinite(spotMid) || spotMid <= 500) return;
-
-              if (latestRawPaxgTick !== null) {
-                const targetOffset = spotMid - latestRawPaxgTick;
-                if (Math.abs(targetOffset) < spotMid * 0.05) {
-                  paxgBasisOffset = Number(targetOffset.toFixed(2));
-                  paxgBasisCalibrated = true;
-                }
-              }
-
-              if (lastSpotMidPush === null || Math.abs(spotMid - lastSpotMidPush) >= 0.01) {
-                lastSpotMidPush = spotMid;
-                const fullArr = fullCandlesRef.current;
-                const lastFull = fullArr.length > 0 ? fullArr[fullArr.length - 1] : null;
-                if (lastFull && Math.abs(spotMid - lastFull.close) <= Math.max(6.0, lastFull.close * 0.0025)) {
-                  const alignedBucket = (Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec) as UTCTimestamp;
-                  const openPrice = lastFull.time === alignedBucket ? lastFull.open : lastFull.close;
-                  const highPrice =
-                    lastFull.time === alignedBucket
-                      ? Math.max(lastFull.high, openPrice, spotMid)
-                      : Math.max(openPrice, spotMid);
-                  const lowPrice =
-                    lastFull.time === alignedBucket
-                      ? Math.min(lastFull.low, openPrice, spotMid)
-                      : Math.min(openPrice, spotMid);
-                  applyIncomingCandle(
-                    {
-                      time: alignedBucket,
-                      open: openPrice,
-                      high: highPrice,
-                      low: lowPrice,
-                      close: spotMid,
-                    },
-                    false
-                  );
-                }
-              }
-            })
-            .catch(() => {
-              // ignore transient spot sync failure
-            });
-        }, 500);
-      }
-
-      const applyRawTickPrice = (rawPrice: number, eventTimeMs: number) => {
-        if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
-        calibrateGoldBasisOnWs(rawPrice);
-        const offset = symbol === 'XAUUSD' ? paxgBasisOffset : 0;
-        const adjPrice = Number((rawPrice + offset).toFixed(symbolMeta.precision));
-        const fullArr = fullCandlesRef.current;
-        const lastFull = fullArr.length > 0 ? fullArr[fullArr.length - 1] : null;
-        if (symbol === 'XAUUSD' && lastFull && lastFull.close > 0) {
-          const jump = Math.abs(adjPrice - lastFull.close);
-          if (jump > Math.max(6.0, lastFull.close * 0.0025)) return;
-        }
-
-        const tradeSec = Math.floor(eventTimeMs / 1000);
-        const alignedBucket = (Math.floor(tradeSec / tfSec) * tfSec) as UTCTimestamp;
-        const openPrice =
-          lastFull && lastFull.time === alignedBucket
-            ? lastFull.open
-            : lastFull
-              ? lastFull.close
-              : adjPrice;
-        const highPrice =
-          lastFull && lastFull.time === alignedBucket
-            ? Math.max(lastFull.high, openPrice, adjPrice)
-            : Math.max(openPrice, adjPrice);
-        const lowPrice =
-          lastFull && lastFull.time === alignedBucket
-            ? Math.min(lastFull.low, openPrice, adjPrice)
-            : Math.min(openPrice, adjPrice);
-
-        applyIncomingCandle(
-          {
-            time: alignedBucket,
-            open: openPrice,
-            high: highPrice,
-            low: lowPrice,
-            close: adjPrice,
-          },
-          false
-        );
-      };
+      let gotFirstFrame = false;
 
       try {
         const ws = new WebSocket(`wss://stream.binance.com:9443/stream?streams=${combinedStreams}`);
         wsRef.current = ws;
 
-        ws.onopen = () => {
-          if (!disposed) {
-            reconnectAttempt = 0;
-            lastMessageAt = Date.now();
-            setStreamStatus('LIVE WS');
-            if (goldPollTimer !== null) {
-              window.clearInterval(goldPollTimer);
-              goldPollTimer = null;
+        directFirstFrameTimer = window.setTimeout(() => {
+          directFirstFrameTimer = null;
+          if (!disposed && !gotFirstFrame && wsRef.current === ws) {
+            try {
+              ws.close();
+            } catch {
+              // ignore
             }
+          }
+        }, 3500);
+
+        ws.onopen = () => {
+          if (disposed || wsRef.current !== ws) {
+            ws.close();
+            return;
+          }
+          reconnectAttempt = 0;
+          lastMessageAt = Date.now();
+          setStreamStatus('LIVE WS');
+          if (goldPollTimer !== null) {
+            window.clearInterval(goldPollTimer);
+            goldPollTimer = null;
           }
         };
 
         ws.onmessage = (event) => {
           if (disposed) return;
+          gotFirstFrame = true;
+          if (directFirstFrameTimer !== null) {
+            window.clearTimeout(directFirstFrameTimer);
+            directFirstFrameTimer = null;
+          }
           lastMessageAt = Date.now();
           setStreamStatus('LIVE WS');
           try {
@@ -4808,26 +5235,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               const rawL = parseFloat(k.l);
               const rawC = parseFloat(k.c);
               if (![rawO, rawH, rawL, rawC].every(Number.isFinite)) return;
-              calibrateGoldBasisOnWs(rawC);
-              const offset = symbol === 'XAUUSD' ? paxgBasisOffset : 0;
-              const adjOpen = Number((rawO + offset).toFixed(symbolMeta.precision));
-              const adjHigh = Number((rawH + offset).toFixed(symbolMeta.precision));
-              const adjLow = Number((rawL + offset).toFixed(symbolMeta.precision));
-              const adjClose = Number((rawC + offset).toFixed(symbolMeta.precision));
-              const prevBar = fullCandlesRef.current[fullCandlesRef.current.length - 1];
-              if (symbol === 'XAUUSD' && prevBar && prevBar.close > 0) {
-                if (Math.abs(adjClose - prevBar.close) > Math.max(6.0, prevBar.close * 0.0025)) return;
-              }
-              const validKlineWick =
-                symbol !== 'XAUUSD' || Math.abs(adjHigh - adjLow) <= Math.max(12, adjClose * 0.004);
-
               applyIncomingCandle(
                 {
                   time: Math.floor(k.t / 1000) as UTCTimestamp,
-                  open: adjOpen,
-                  high: validKlineWick ? adjHigh : Math.max(adjOpen, adjClose),
-                  low: validKlineWick ? adjLow : Math.min(adjOpen, adjClose),
-                  close: adjClose,
+                  open: Number(rawO.toFixed(symbolMeta.precision)),
+                  high: Number(rawH.toFixed(symbolMeta.precision)),
+                  low: Number(rawL.toFixed(symbolMeta.precision)),
+                  close: Number(rawC.toFixed(symbolMeta.precision)),
                   volume: k.v ? parseFloat(k.v) : undefined,
                 },
                 Boolean(k.x)
@@ -4847,13 +5261,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             } else if (typeof payload?.b === 'string' && typeof payload?.a === 'string') {
               const bid = parseFloat(payload.b);
               const ask = parseFloat(payload.a);
-              if (
-                Number.isFinite(bid) &&
-                Number.isFinite(ask) &&
-                bid > 0 &&
-                ask >= bid &&
-                (symbol !== 'XAUUSD' || ask - bid <= 8.0)
-              ) {
+              if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask >= bid) {
                 applyRawTickPrice((bid + ask) * 0.5, Date.now());
               }
             }
@@ -4863,22 +5271,37 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         };
 
         ws.onerror = () => {
-          ws.close();
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
         };
 
         ws.onclose = () => {
+          if (wsRef.current === ws) {
+            clearDirectWsTimers();
+            wsRef.current = null;
+          }
           if (!disposed) {
-            connectBackendMarketWs();
+            if (!connectDirectBybitWs()) {
+              connectBackendMarketWs();
+            }
           }
         };
         return true;
       } catch {
+        clearDirectWsTimers();
         return false;
       }
     };
 
     const connectWebSocket = () => {
       if (disposed || !isMarketOpenForSymbol(symbol)) return;
+      if (symbolMeta.isCrypto) {
+        if (connectDirectBinanceWs()) return;
+        if (connectDirectBybitWs()) return;
+      }
       connectBackendMarketWs();
     };
 
@@ -4886,6 +5309,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     watchdogTimer = window.setInterval(() => {
       if (disposed || !historicalLoadedRef.current || !isMarketOpenForSymbol(symbol)) return;
       if (Date.now() - lastMessageAt > 11000) {
+        clearDirectWsTimers();
         if (wsRef.current) {
           try {
             wsRef.current.close();
@@ -4940,6 +5364,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         }
       }
 
+      const prevCandleCount = fullCandlesRef.current.length;
+      const preserveScrolledHistory =
+        warmSeeded && (isScrolledHistoryRef.current || hasUserInteractedRef.current);
+      const savedScrollRange = preserveScrolledHistory
+        ? lockedLogicalRangeRef.current ?? chartApiRef.current?.timeScale().getVisibleLogicalRange() ?? null
+        : null;
+
       clearPendingSeriesRaf();
       fullCandlesRef.current = [...candles];
       latestCandlesRef.current = [...candles];
@@ -4947,11 +5378,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       crosshairYRef.current = null;
       crosshairPriceRef.current = null;
       setReplayTotal(candles.length);
-      hasUserInteractedRef.current = false;
-      isScrolledHistoryRef.current = false;
-      lockedLogicalRangeRef.current = null;
-      shiftOnNewBarRef.current = true;
-      setIsScrolledHistory(false);
+      if (!preserveScrolledHistory) {
+        hasUserInteractedRef.current = false;
+        isScrolledHistoryRef.current = false;
+        lockedLogicalRangeRef.current = null;
+        shiftOnNewBarRef.current = true;
+      }
 
       isProgrammaticRangeRef.current = true;
       try {
@@ -4965,6 +5397,19 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         lastCandleSeriesTimeRef.current = safeLastTime;
         lineModeSeriesRef.current?.setData(candles.map((c) => ({ time: c.time, value: c.close })));
         lastLineSeriesTimeRef.current = safeLastTime;
+        if (preserveScrolledHistory && savedScrollRange && chartApiRef.current) {
+          const delta = Math.max(0, candles.length - prevCandleCount);
+          const restoredRange = {
+            from: savedScrollRange.from + delta,
+            to: savedScrollRange.to + delta,
+          };
+          lockedLogicalRangeRef.current = isScrolledHistoryRef.current ? restoredRange : null;
+          shiftOnNewBarRef.current = !isScrolledHistoryRef.current;
+          chartApiRef.current.timeScale().applyOptions({
+            shiftVisibleRangeOnNewBar: !isScrolledHistoryRef.current,
+          });
+          chartApiRef.current.timeScale().setVisibleLogicalRange(restoredRange);
+        }
       } finally {
         isProgrammaticRangeRef.current = false;
       }
@@ -4997,20 +5442,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       apiExhaustedForHistoryRef.current = !apiHasMore;
 
       const applyInitialRange = () => {
-        if (disposed || !chartApiRef.current || hasUserInteractedRef.current) return;
+        if (disposed || !chartApiRef.current || hasUserInteractedRef.current || isScrolledHistoryRef.current) return;
         manualPriceScaleRef.current = false;
         chartApiRef.current.priceScale('right').applyOptions({
           autoScale: true,
-          scaleMargins: { top: 0.12, bottom: 0.12 },
+          scaleMargins: { top: 0.08, bottom: 0.08 },
         });
         candleSeriesRef.current?.priceScale().applyOptions({
           autoScale: true,
-          scaleMargins: { top: 0.12, bottom: 0.12 },
+          scaleMargins: { top: 0.08, bottom: 0.08 },
         });
         fitCandlesToViewport(false);
       };
 
-      if (!warmSeeded || !hasUserInteractedRef.current) {
+      if (!preserveScrolledHistory && (!warmSeeded || !hasUserInteractedRef.current)) {
         applyInitialRange();
       }
       syncTechnicalIndicatorsRef.current(candles, false);
@@ -5112,19 +5557,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       disposed = true;
       loadMoreHistoryRef.current = null;
       controller.abort();
+      clearDirectWsTimers();
       document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
       window.removeEventListener('online', handleVisibilityOrOnline);
       if (countdownTimerId !== null) window.clearInterval(countdownTimerId);
       if (heartbeatTickTimerId !== null) window.clearInterval(heartbeatTickTimerId);
       if (spotWatchPollTimerId !== null) window.clearInterval(spotWatchPollTimerId);
       if (liveSeriesRafId !== null) window.cancelAnimationFrame(liveSeriesRafId);
+      cancelPriceGlide();
       if (initFitRaf !== null) window.cancelAnimationFrame(initFitRaf);
       if (initFitTimer !== null) window.clearTimeout(initFitTimer);
       if (prependSyncTimer !== null) window.clearTimeout(prependSyncTimer);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       if (watchdogTimer !== null) window.clearInterval(watchdogTimer);
       if (goldPollTimer !== null) window.clearInterval(goldPollTimer);
-      if (goldSpotSyncTimer !== null) window.clearInterval(goldSpotSyncTimer);
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
@@ -5439,11 +5885,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         }
         chartApiRef.current.priceScale('right').applyOptions({
           autoScale: true,
-          scaleMargins: { top: 0.12, bottom: 0.12 },
+          scaleMargins: { top: 0.08, bottom: 0.08 },
         });
         series.priceScale().applyOptions({
           autoScale: true,
-          scaleMargins: { top: 0.12, bottom: 0.12 },
+          scaleMargins: { top: 0.08, bottom: 0.08 },
         });
       } catch {
         // ignore disposed chart
@@ -5568,6 +6014,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     showLiquidityMagnet,
     showHtfZones,
     showOrbExhaustion,
+    showSmcLite,
+    showRsiDivergence,
     liveDeltaVersion,
     focusMode,
     userDrawings,
@@ -5913,8 +6361,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const activeFxCount =
     (showLuxAlgo ? 1 : 0) +
     (showMarketCipher ? 1 : 0) +
-    (showVolumeProfile ? 1 : 0) +
     (showCvdFootprint ? 1 : 0) +
+    (showVolumeProfile ? 1 : 0) +
+    (showSmcLite ? 1 : 0) +
+    (showSupertrend ? 1 : 0) +
+    (showKillzones ? 1 : 0) +
+    (showRsiDivergence ? 1 : 0) +
     (showBiasOverlay ? 1 : 0) +
     (showLiquidityMagnet ? 1 : 0) +
     (showHtfZones ? 1 : 0) +
@@ -5934,6 +6386,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     (showRsi ? 1 : 0) +
     (showKillzones ? 1 : 0) +
     (showVolumeProfile ? 1 : 0) +
+    (showSmcLite ? 1 : 0) +
+    (showRsiDivergence ? 1 : 0) +
     (showKeyLevels ? 1 : 0) +
     (showSwingLabels ? 1 : 0) +
     (showLuxAlgo ? 1 : 0) +
@@ -5948,6 +6402,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     setShowLuxAlgo(false);
     setShowMarketCipher(false);
     setShowVolumeProfile(false);
+    setShowSmcLite(false);
+    setShowSupertrend(false);
+    setShowKillzones(false);
+    setShowRsiDivergence(false);
     setShowCvdFootprint(false);
     setShowBiasOverlay(false);
     setShowLiquidityMagnet(false);
@@ -5969,11 +6427,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     setShowBollinger(false);
     setShowRsi(false);
     setShowVolumeProfile(false);
+    setShowSmcLite(false);
     setShowSupertrend(false);
     setShowIchimoku(false);
     setShowVwapBands(false);
     setShowMacdStochRsi(false);
     setShowKillzones(false);
+    setShowRsiDivergence(false);
     setShowLuxAlgo(false);
     setShowMarketCipher(false);
     setShowCvdFootprint(false);
@@ -6569,18 +7029,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             }`}
           >
           <div
-            style={{ backgroundColor: 'var(--vp-canvas)', touchAction: 'none' }}
+            style={{ backgroundColor: 'var(--vp-canvas)', touchAction: 'none', overscrollBehavior: 'contain' }}
             className={
               isFullScreen
-                ? 'relative flex-1 min-w-0 w-full max-w-full min-h-[340px] overflow-clip touch-none select-none bg-[var(--vp-canvas)]'
+                ? 'relative flex-1 min-w-0 w-full max-w-full min-h-[340px] overflow-clip touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
                 : compactMode
-                  ? 'relative flex-1 min-h-0 h-full w-full max-w-full min-w-0 overflow-clip touch-none select-none bg-[var(--vp-canvas)]'
-                  : 'relative flex-1 min-h-[340px] w-full max-w-full min-w-0 overflow-clip touch-none select-none bg-[var(--vp-canvas)]'
+                  ? 'relative flex-1 min-h-0 h-full w-full max-w-full min-w-0 overflow-clip touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
+                  : 'relative flex-1 min-h-[340px] w-full max-w-full min-w-0 overflow-clip touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
             }
           >
             <div
               ref={chartWrapRef}
-              style={{ touchAction: 'none' }}
+              style={{ touchAction: 'none', overscrollBehavior: 'contain' }}
               onMouseDown={(e) => {
                 if (e.button === 0) {
                   isMouseDraggingRef.current = true;
@@ -6595,7 +7055,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 isMouseDraggingRef.current = false;
                 scheduleOverlayRafRef.current?.();
               }}
-              className="smc-chart-host touch-none select-none absolute inset-0 w-full h-full z-[1] bg-[var(--vp-canvas)] overflow-clip"
+              className="smc-chart-host touch-none overscroll-contain select-none absolute inset-0 w-full h-full z-[1] bg-[var(--vp-canvas)] overflow-clip"
             />
 
             {/* Crisp Top-Left Chart Live Candle Pip/Point Pill */}
@@ -7406,13 +7866,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         onToggle: () => setShowMarketCipher((v) => !v),
                       },
                       {
-                        id: 'vpvr',
-                        label: 'Volume Profile VPVR',
-                        desc: 'Right-edge volume bars + golden POC fair-value line',
-                        active: showVolumeProfile,
-                        onToggle: () => setShowVolumeProfile((v) => !v),
-                      },
-                      {
                         id: 'cvd',
                         label: 'CVD Order-Flow',
                         desc: 'Live aggTrade delta & institutional imbalance meter',
@@ -7450,6 +7903,89 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         }`}
                       >
                         {fxItem.active ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Pro Indicators (Free) */}
+                <div className="pt-1.5 border-t border-[#E2E8F0] dark:border-[#334155] space-y-1.5">
+                  <div className="flex items-center justify-between gap-1 px-0.5">
+                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[#0F172A] dark:text-slate-200">
+                      Pro Indicators (Free)
+                    </span>
+                    <span className="rounded bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/35 px-1.5 py-0.2 text-[8px] font-bold text-[#059669] dark:text-emerald-300">
+                      FREE
+                    </span>
+                  </div>
+                  {(
+                    [
+                      {
+                        id: 'vpvr-pro',
+                        label: 'Volume Profile (VPVR)',
+                        desc: '24-bucket blue/yellow volume bars, red POC & VAH/VAL',
+                        active: showVolumeProfile,
+                        onToggle: () => setShowVolumeProfile((v) => !v),
+                      },
+                      {
+                        id: 'smc-lite',
+                        label: 'Smart Money Concepts (SMC) Lite',
+                        desc: 'Clean Order Blocks (OB), FVGs & BOS / CHoCH labels',
+                        active: showSmcLite,
+                        onToggle: () => setShowSmcLite((v) => !v),
+                      },
+                      {
+                        id: 'supertrend-pro',
+                        label: 'Supertrend (ATR 10, 3.0)',
+                        desc: 'Crisp green/red trailing trend line with BUY/SELL flips',
+                        active: showSupertrend,
+                        onToggle: () => setShowSupertrend((v) => !v),
+                      },
+                      {
+                        id: 'killzones-pro',
+                        label: 'ICT Killzones & Session High/Low',
+                        desc: 'Asia, London & NY UTC boxes + previous session H/L',
+                        active: showKillzones,
+                        onToggle: () => setShowKillzones((v) => !v),
+                      },
+                      {
+                        id: 'rsi-div-pro',
+                        label: 'Auto RSI Divergence',
+                        desc: 'Trendlines linking swing price & RSI reversal peaks',
+                        active: showRsiDivergence,
+                        onToggle: () => setShowRsiDivergence((v) => !v),
+                      },
+                    ] as const
+                  ).map((proItem) => (
+                    <button
+                      key={proItem.id}
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={proItem.active}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        proItem.onToggle();
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left cursor-pointer transition-colors ${
+                        proItem.active
+                          ? 'border-[#10B981] bg-emerald-50/75 dark:bg-emerald-500/15 text-[#047857] dark:text-emerald-300'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#0F172A] dark:text-white hover:border-[#CBD5E1] dark:hover:border-slate-500'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <span className="block text-[10.5px] font-extrabold leading-tight">
+                          {proItem.label}
+                        </span>
+                        <span className="block text-[8.5px] text-[#64748B] dark:text-slate-400 truncate mt-0.5">
+                          {proItem.desc}
+                        </span>
+                      </div>
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[8.5px] font-mono-tabular font-bold shrink-0 ${
+                          proItem.active ? 'bg-[#10B981] text-white' : 'bg-[#E2E8F0] dark:bg-[#334155] text-[#475569] dark:text-slate-300'
+                        }`}
+                      >
+                        {proItem.active ? 'ON' : 'OFF'}
                       </span>
                     </button>
                   ))}
@@ -7748,7 +8284,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               candles={latestCandlesRef.current}
               symbol={symbol}
               timeframe={timeframe}
-              structure={autoDrawConfig.enabled ? structureOverlay : null}
+              structure={autoDrawConfig.enabled || showSmcLite ? structureOverlay : null}
               autoDrawings={autoDrawConfig.enabled ? autoDrawings : EMPTY_CHART_AUTO_DRAWINGS}
               selectedAutoDrawingId={selectedAutoDrawingId}
               bbUpper={bbUpperPointsRef.current}
@@ -7772,6 +8308,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               showLiquidityMagnet={showLiquidityMagnet}
               showHtfZones={showHtfZones}
               showOrbExhaustion={showOrbExhaustion}
+              showSmcLite={showSmcLite}
+              showRsiDivergence={showRsiDivergence}
               liveDeltaMap={liveDeltaMapRef.current}
               liveDeltaVersion={liveDeltaVersion}
               focusMode={focusMode}
@@ -7935,18 +8473,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               </button>
             </div>
 
-            {/* Floating Bottom-Right 'Reset / Live →' Pill When Scrolled Into History */}
-            {isScrolledHistory && (
-              <button
-                type="button"
-                onClick={handleJumpLive}
-                aria-label="Reset zoom and jump to live candle"
-                className="vp-pill-btn absolute bottom-8 right-[82px] z-[27] inline-flex items-center gap-1 rounded-full border border-slate-200 dark:border-[#334155] bg-white/95 dark:bg-[#1E293B]/95 px-3 py-1 text-[11px] font-medium text-slate-900 dark:text-white shadow-md hover:bg-slate-900 dark:hover:bg-blue-600 hover:text-white cursor-pointer whitespace-nowrap"
-              >
-                <span>Reset / Live →</span>
-              </button>
-            )}
-
             {loadError && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[var(--vp-canvas)]/95 p-4 text-center text-xs text-[var(--vp-muted)] z-30">
                 <span>{loadError}</span>
@@ -8058,10 +8584,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   disabled={!marketStatus.isOpen || (livePriceRef.current ?? livePrice) === null || isDepleted}
                   onClick={() => handleQuickDemoOrder('SELL')}
                   title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Sell @ $${syncedPriceStr}`}
-                  className="min-w-0 flex-1 sm:flex-initial max-w-[156px] rounded-lg bg-[#E11D48] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed active:scale-98 transition-all duration-100 flex items-center justify-center gap-0.5 sm:gap-1 py-1.5 px-1.5 sm:px-3 text-[11px] sm:text-xs font-medium leading-none overflow-hidden"
+                  className="min-w-0 flex-1 sm:flex-initial sm:max-w-[172px] rounded-lg bg-[#E11D48] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed active:scale-98 transition-all duration-100 flex items-center justify-center gap-0.5 sm:gap-1 py-1.5 px-1 sm:px-3 text-[10.5px] sm:text-xs font-medium leading-none overflow-hidden"
                 >
                   <span className="shrink-0">SELL</span>
-                  <span ref={sellPriceSpanRef} className="font-mono-tabular text-[10.5px] sm:text-[11px] font-normal opacity-95 whitespace-nowrap shrink-0">
+                  <span ref={sellPriceSpanRef} className="font-mono-tabular text-[10px] sm:text-[11px] tracking-tight sm:tracking-normal font-normal opacity-95 whitespace-nowrap shrink-0">
                     {syncedPriceStr}
                   </span>
                 </button>
@@ -8079,7 +8605,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     type="button"
                     aria-label="Lot Size"
                     onClick={() => setLotPopupOpen(true)}
-                    className="flex items-center justify-center gap-0.5 sm:gap-1 px-1 sm:px-1.5 bg-white dark:bg-[#1E293B] h-7 cursor-pointer transition-colors min-w-[46px] sm:min-w-[58px] max-w-[120px]"
+                    className="flex items-center justify-center gap-0.5 sm:gap-1 px-1 sm:px-1.5 bg-white dark:bg-[#1E293B] h-7 cursor-pointer transition-colors min-w-[42px] sm:min-w-[58px] max-w-[120px]"
                   >
                     <span className="hidden min-[400px]:inline text-[10px] font-normal text-slate-500 dark:text-slate-300">Lot</span>
                     <span className="font-mono-tabular text-[10.5px] sm:text-[11px] font-medium text-slate-900 dark:text-white truncate">
@@ -8105,10 +8631,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   disabled={!marketStatus.isOpen || (livePriceRef.current ?? livePrice) === null || isDepleted}
                   onClick={() => handleQuickDemoOrder('BUY')}
                   title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Buy @ $${syncedPriceStr}`}
-                  className="min-w-0 flex-1 sm:flex-initial max-w-[156px] rounded-lg bg-[#059669] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed active:scale-98 transition-all duration-100 flex items-center justify-center gap-0.5 sm:gap-1 py-1.5 px-1.5 sm:px-3 text-[11px] sm:text-xs font-medium leading-none overflow-hidden"
+                  className="min-w-0 flex-1 sm:flex-initial sm:max-w-[172px] rounded-lg bg-[#059669] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed active:scale-98 transition-all duration-100 flex items-center justify-center gap-0.5 sm:gap-1 py-1.5 px-1 sm:px-3 text-[10.5px] sm:text-xs font-medium leading-none overflow-hidden"
                 >
                   <span className="shrink-0">BUY</span>
-                  <span ref={buyPriceSpanRef} className="font-mono-tabular text-[10.5px] sm:text-[11px] font-normal opacity-95 whitespace-nowrap shrink-0">
+                  <span ref={buyPriceSpanRef} className="font-mono-tabular text-[10px] sm:text-[11px] tracking-tight sm:tracking-normal font-normal opacity-95 whitespace-nowrap shrink-0">
                     {syncedPriceStr}
                   </span>
                 </button>
@@ -8818,7 +9344,7 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
       const left = Math.floor(pane.width) + 2;
       const maxAxisBadgeW = Math.max(40, Math.floor(scaleWidth) - 3);
       const width = Math.min(maxAxisBadgeW, Math.max(46, Math.floor(scaleWidth) - 4));
-      const nextTransform = `translate3d(${left}px, ${Math.round(top)}px, 0)`;
+      const nextTransform = `translate3d(${left}px, ${top.toFixed(2)}px, 0)`;
       const nextPriceText = lp.toFixed(prec);
       const nextTimerText = formatCandleCountdown(tf, lbt, Date.now(), propsRef.current.symbol);
 

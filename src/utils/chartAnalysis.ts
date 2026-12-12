@@ -4105,6 +4105,162 @@ export function calcOrbAndExhaustion(candles: TerminalCandle[]): OrbExhaustionOu
   };
 }
 
+export interface RsiDivergenceItem {
+  kind: 'BULLISH' | 'BEARISH';
+  t1: UTCTimestamp;
+  p1: number;
+  rsi1: number;
+  t2: UTCTimestamp;
+  p2: number;
+  rsi2: number;
+  label: string;
+}
+
+export function calcRsiDivergenceEngine(
+  candles: TerminalCandle[],
+  rsiPeriod = 14,
+  pivotLen = 4
+): RsiDivergenceItem[] {
+  const n = candles.length;
+  if (n < rsiPeriod + pivotLen * 2 + 6) return [];
+
+  const rsiSeries = calcRsiSeries(candles, rsiPeriod);
+  if (rsiSeries.length === 0) return [];
+  const rsiByTime = new Map<number, number>();
+  for (let i = 0; i < rsiSeries.length; i += 1) {
+    rsiByTime.set(Number(rsiSeries[i].time), rsiSeries[i].value);
+  }
+
+  const effPivot = n < 45 ? Math.min(3, pivotLen) : pivotLen;
+
+  interface SwingPivot {
+    idx: number;
+    time: UTCTimestamp;
+    price: number;
+    rsi: number;
+  }
+
+  const swingHighs: SwingPivot[] = [];
+  const swingLows: SwingPivot[] = [];
+
+  for (let i = rsiPeriod + effPivot; i <= n - 1 - effPivot; i += 1) {
+    const bar = candles[i];
+    const rsiVal = rsiByTime.get(Number(bar.time));
+    if (rsiVal === undefined) continue;
+
+    let isHigh = true;
+    let isLow = true;
+    let strictHigh = false;
+    let strictLow = false;
+
+    for (let k = i - effPivot; k <= i + effPivot; k += 1) {
+      if (k === i) continue;
+      if (candles[k].high > bar.high) isHigh = false;
+      else if (candles[k].high < bar.high) strictHigh = true;
+      if (candles[k].low < bar.low) isLow = false;
+      else if (candles[k].low > bar.low) strictLow = true;
+      if (!isHigh && !isLow) break;
+    }
+
+    if (isHigh && strictHigh) {
+      const prev = swingHighs[swingHighs.length - 1];
+      if (!prev || i - prev.idx >= 3) {
+        swingHighs.push({ idx: i, time: bar.time, price: bar.high, rsi: rsiVal });
+      } else if (bar.high >= prev.price) {
+        swingHighs[swingHighs.length - 1] = { idx: i, time: bar.time, price: bar.high, rsi: rsiVal };
+      }
+    }
+
+    if (isLow && strictLow) {
+      const prev = swingLows[swingLows.length - 1];
+      if (!prev || i - prev.idx >= 3) {
+        swingLows.push({ idx: i, time: bar.time, price: bar.low, rsi: rsiVal });
+      } else if (bar.low <= prev.price) {
+        swingLows[swingLows.length - 1] = { idx: i, time: bar.time, price: bar.low, rsi: rsiVal };
+      }
+    }
+  }
+
+  const results: Array<RsiDivergenceItem & { sortIdx: number }> = [];
+
+  // Bearish Divergence: Price Higher High + RSI Lower High
+  for (let b = 1; b < swingHighs.length; b += 1) {
+    const p2 = swingHighs[b];
+    for (let a = b - 1; a >= 0; a -= 1) {
+      const p1 = swingHighs[a];
+      const barDist = p2.idx - p1.idx;
+      if (barDist < 5) continue;
+      if (barDist > 55) break;
+
+      if (p2.price > p1.price && p2.rsi < p1.rsi - 1.5 && p1.rsi >= 54) {
+        let lineClean = true;
+        for (let m = p1.idx + 1; m < p2.idx; m += 1) {
+          const frac = (m - p1.idx) / barDist;
+          const lineY = p1.price + (p2.price - p1.price) * frac;
+          if (candles[m].close > Math.max(p1.price, p2.price) || candles[m].high > lineY * 1.0025) {
+            lineClean = false;
+            break;
+          }
+        }
+        if (lineClean) {
+          results.push({
+            kind: 'BEARISH',
+            t1: p1.time,
+            p1: p1.price,
+            rsi1: p1.rsi,
+            t2: p2.time,
+            p2: p2.price,
+            rsi2: p2.rsi,
+            label: `Bear Div (${Math.round(p1.rsi)}→${Math.round(p2.rsi)})`,
+            sortIdx: p2.idx,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  // Bullish Divergence: Price Lower Low + RSI Higher Low
+  for (let b = 1; b < swingLows.length; b += 1) {
+    const p2 = swingLows[b];
+    for (let a = b - 1; a >= 0; a -= 1) {
+      const p1 = swingLows[a];
+      const barDist = p2.idx - p1.idx;
+      if (barDist < 5) continue;
+      if (barDist > 55) break;
+
+      if (p2.price < p1.price && p2.rsi > p1.rsi + 1.5 && p1.rsi <= 46) {
+        let lineClean = true;
+        for (let m = p1.idx + 1; m < p2.idx; m += 1) {
+          const frac = (m - p1.idx) / barDist;
+          const lineY = p1.price + (p2.price - p1.price) * frac;
+          if (candles[m].close < Math.min(p1.price, p2.price) || candles[m].low < lineY * 0.9975) {
+            lineClean = false;
+            break;
+          }
+        }
+        if (lineClean) {
+          results.push({
+            kind: 'BULLISH',
+            t1: p1.time,
+            p1: p1.price,
+            rsi1: p1.rsi,
+            t2: p2.time,
+            p2: p2.price,
+            rsi2: p2.rsi,
+            label: `Bull Div (${Math.round(p1.rsi)}→${Math.round(p2.rsi)})`,
+            sortIdx: p2.idx,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  results.sort((a, b) => a.sortIdx - b.sortIdx);
+  return results.slice(-6).map(({ sortIdx: _sortIdx, ...rest }) => rest);
+}
+
 
 
 

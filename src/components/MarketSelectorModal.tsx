@@ -259,13 +259,107 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
       void loadQuotes();
     }, 8_000);
 
-    // Real-time Binance miniTicker WebSocket for instant sub-second Crypto ticking inside modal
+    // Real-time Binance miniTicker WS with automatic Bybit spot WS failover
     let ws: WebSocket | null = null;
+    let bybitPingId: number | null = null;
+    let wsWatchdogId: number | null = null;
+
+    const cleanupSocket = () => {
+      if (bybitPingId !== null) {
+        window.clearInterval(bybitPingId);
+        bybitPingId = null;
+      }
+      if (wsWatchdogId !== null) {
+        window.clearTimeout(wsWatchdogId);
+        wsWatchdogId = null;
+      }
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+          // ignore close error
+        }
+        ws = null;
+      }
+    };
+
+    const connectBybitSpotQuotes = () => {
+      if (disposed) return;
+      cleanupSocket();
+      try {
+        const bws = new WebSocket('wss://stream.bybit.com/v5/public/spot');
+        ws = bws;
+        bws.onopen = () => {
+          if (disposed) {
+            bws.close();
+            return;
+          }
+          bws.send(
+            JSON.stringify({
+              op: 'subscribe',
+              args: [
+                'tickers.BTCUSDT',
+                'tickers.ETHUSDT',
+                'tickers.SOLUSDT',
+                'tickers.BNBUSDT',
+                'tickers.XRPUSDT',
+              ],
+            })
+          );
+          bybitPingId = window.setInterval(() => {
+            if (bws.readyState === WebSocket.OPEN) {
+              bws.send(JSON.stringify({ op: 'ping' }));
+            }
+          }, 18_000);
+        };
+        bws.onmessage = (evt) => {
+          if (disposed) return;
+          try {
+            const msg = JSON.parse(evt.data as string) as {
+              topic?: string;
+              data?: { symbol?: string; lastPrice?: string; price24hPcnt?: string };
+            };
+            const d = msg?.data;
+            if (!msg.topic?.startsWith('tickers.') || !d?.symbol || !d.lastPrice) return;
+            const sym = d.symbol.toUpperCase() as SmcSymbol;
+            const close = Number.parseFloat(d.lastPrice);
+            const pcntRaw = d.price24hPcnt ? Number.parseFloat(d.price24hPcnt) * 100 : NaN;
+            if (!Number.isFinite(close) || close <= 0) return;
+            setWsQuotes((prev) => ({
+              ...prev,
+              [sym]: {
+                price: close,
+                changePct24h: Number.isFinite(pcntRaw) ? Number(pcntRaw.toFixed(2)) : prev[sym]?.changePct24h ?? null,
+              },
+            }));
+          } catch {
+            // ignore malformed Bybit frame
+          }
+        };
+        bws.onerror = () => {
+          try {
+            bws.close();
+          } catch {
+            // ignore
+          }
+        };
+      } catch {
+        // polling remains active
+      }
+    };
+
     try {
-      ws = new WebSocket(
+      let receivedBinance = false;
+      const bStream = new WebSocket(
         'wss://stream.binance.com:9443/stream?streams=btcusdt@miniTicker/ethusdt@miniTicker/solusdt@miniTicker/bnbusdt@miniTicker/xrpusdt@miniTicker'
       );
-      ws.onmessage = (evt) => {
+      ws = bStream;
+      wsWatchdogId = window.setTimeout(() => {
+        if (!disposed && !receivedBinance) {
+          connectBybitSpotQuotes();
+        }
+      }, 3500);
+      bStream.onmessage = (evt) => {
         if (disposed) return;
         try {
           const msg = JSON.parse(evt.data as string) as {
@@ -273,6 +367,7 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
           };
           const d = msg?.data;
           if (!d?.s || !d.c) return;
+          receivedBinance = true;
           const sym = d.s.toUpperCase() as SmcSymbol;
           const close = Number.parseFloat(d.c);
           const open24 = d.o ? Number.parseFloat(d.o) : NaN;
@@ -289,18 +384,24 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
           // ignore malformed WS frame
         }
       };
+      bStream.onerror = () => {
+        if (!disposed && !receivedBinance) {
+          connectBybitSpotQuotes();
+        }
+      };
+      bStream.onclose = () => {
+        if (!disposed && !receivedBinance) {
+          connectBybitSpotQuotes();
+        }
+      };
     } catch {
-      // fallback polling already active
+      connectBybitSpotQuotes();
     }
 
     return () => {
       disposed = true;
       window.clearInterval(pollId);
-      try {
-        ws?.close();
-      } catch {
-        // ignore close error
-      }
+      cleanupSocket();
     };
   }, [open]);
 

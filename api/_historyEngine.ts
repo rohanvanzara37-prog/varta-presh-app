@@ -9,7 +9,6 @@ export interface OhlcBar {
   volume?: number;
 }
 
-export const FRIDAY_REAL_CLOSE_GOLD = 3794.76;
 let lastKnownGoldSpotPrice: { price: number; updatedAt: number } | null = null;
 
 export function recordKnownGoldSpotPrice(price: number | null | undefined): void {
@@ -32,120 +31,49 @@ export function isServerXauMarketOpen(nowMs = Date.now()): boolean {
   return true;
 }
 
-function shiftBarsUniformly(bars: OhlcBar[], offset: number, precision = 2): OhlcBar[] {
-  if (!Number.isFinite(offset) || Math.abs(offset) <= 0.0001) return bars;
-  return bars.map((bar) => ({
-    ...bar,
-    open: Number((bar.open + offset).toFixed(precision)),
-    high: Number((bar.high + offset).toFixed(precision)),
-    low: Number((bar.low + offset).toFixed(precision)),
-    close: Number((bar.close + offset).toFixed(precision)),
-  }));
-}
+export const FRIDAY_REAL_CLOSE_GOLD = 3729.28;
 
 export interface KlineSymbolSpec {
-  source: 'binance' | 'yahoo' | 'spot-cfd';
+  source: 'binance' | 'primexbt' | 'yahoo';
   ticker: string;
+  primeTicker?: string;
+  yahooTicker?: string;
   dailyTicker?: string;
-  spotAnchor?: 'XAU' | 'EURUSD' | 'XAG' | 'US500' | 'US30';
-  defaultAnchor?: number;
+  category: 'Metals' | 'Forex' | 'Crypto' | 'Indices' | 'Commodities' | 'US Stocks' | 'Indian Stocks';
   precision: number;
   inceptionLabel: string;
 }
 
 export const KLINE_SYMBOL_MAP: Record<string, KlineSymbolSpec> = {
-  XAUUSD: {
-    source: 'spot-cfd',
-    ticker: 'XAU/USD',
-    dailyTicker: 'GC=F',
-    spotAnchor: 'XAU',
-    defaultAnchor: 3650.0,
-    precision: 2,
-    inceptionLabel: 'Aug 2000',
-  },
-  EURUSD: {
-    source: 'yahoo',
-    ticker: 'EURUSD=X',
-    spotAnchor: 'EURUSD',
-    defaultAnchor: 1.085,
-    precision: 4,
-    inceptionLabel: 'Dec 2003',
-  },
-  GBPUSD: { source: 'yahoo', ticker: 'GBPUSD=X', defaultAnchor: 1.275, precision: 4, inceptionLabel: 'Dec 2003' },
-  USDJPY: { source: 'yahoo', ticker: 'USDJPY=X', defaultAnchor: 152.5, precision: 2, inceptionLabel: 'Dec 2003' },
-  AUDUSD: { source: 'yahoo', ticker: 'AUDUSD=X', defaultAnchor: 0.655, precision: 4, inceptionLabel: 'Dec 2003' },
-  USDCAD: { source: 'yahoo', ticker: 'USDCAD=X', defaultAnchor: 1.395, precision: 4, inceptionLabel: 'Dec 2003' },
-  XAGUSD: {
-    source: 'yahoo',
-    ticker: 'SI=F',
-    spotAnchor: 'XAG',
-    defaultAnchor: 33.2,
-    precision: 2,
-    inceptionLabel: 'Aug 2000',
-  },
-  US500: {
-    source: 'yahoo',
-    ticker: 'ES=F',
-    dailyTicker: '^GSPC',
-    spotAnchor: 'US500',
-    defaultAnchor: 6010.0,
-    precision: 2,
-    inceptionLabel: 'Dec 1927',
-  },
-  US30: {
-    source: 'yahoo',
-    ticker: 'YM=F',
-    dailyTicker: '^DJI',
-    spotAnchor: 'US30',
-    defaultAnchor: 44250.0,
-    precision: 2,
-    inceptionLabel: 'Jan 1985',
-  },
-  NAS100: {
-    source: 'yahoo',
-    ticker: 'NQ=F',
-    dailyTicker: '^NDX',
-    defaultAnchor: 20950.0,
-    precision: 2,
-    inceptionLabel: 'Feb 1985',
-  },
-  NIFTY50: {
-    source: 'yahoo',
-    ticker: '^NSEI',
-    defaultAnchor: 24250.0,
-    precision: 2,
-    inceptionLabel: 'Sep 2007',
-  },
-  BANKNIFTY: {
-    source: 'yahoo',
-    ticker: '^NSEBANK',
-    defaultAnchor: 52100.0,
-    precision: 2,
-    inceptionLabel: 'Sep 2007',
-  },
-  AAPL: { source: 'yahoo', ticker: 'AAPL', defaultAnchor: 232.0, precision: 2, inceptionLabel: 'Dec 1980' },
-  TSLA: { source: 'yahoo', ticker: 'TSLA', defaultAnchor: 345.0, precision: 2, inceptionLabel: 'Jun 2010' },
-  NVDA: { source: 'yahoo', ticker: 'NVDA', defaultAnchor: 138.0, precision: 2, inceptionLabel: 'Jan 1999' },
-  MSFT: { source: 'yahoo', ticker: 'MSFT', defaultAnchor: 425.0, precision: 2, inceptionLabel: 'Mar 1986' },
-  AMZN: { source: 'yahoo', ticker: 'AMZN', defaultAnchor: 210.0, precision: 2, inceptionLabel: 'May 1997' },
-  META: { source: 'yahoo', ticker: 'META', defaultAnchor: 585.0, precision: 2, inceptionLabel: 'May 2012' },
-  RELIANCE: { source: 'yahoo', ticker: 'RELIANCE.NS', defaultAnchor: 1295.0, precision: 2, inceptionLabel: 'Jan 1996' },
-  TCS: { source: 'yahoo', ticker: 'TCS.NS', defaultAnchor: 4180.0, precision: 2, inceptionLabel: 'Aug 2004' },
-  HDFCBANK: { source: 'yahoo', ticker: 'HDFCBANK.NS', defaultAnchor: 1745.0, precision: 2, inceptionLabel: 'Jan 1996' },
-  INFY: { source: 'yahoo', ticker: 'INFY.NS', defaultAnchor: 1880.0, precision: 2, inceptionLabel: 'Jan 1996' },
-  TATAMOTORS: { source: 'yahoo', ticker: 'TATAMOTORS.NS', defaultAnchor: 815.0, precision: 2, inceptionLabel: 'Jan 1996' },
-  USOIL: {
-    source: 'yahoo',
-    ticker: 'CL=F',
-    defaultAnchor: 72.5,
-    precision: 2,
-    inceptionLabel: 'Aug 2000',
-  },
-  BTCUSDT: { source: 'binance', ticker: 'BTCUSDT', precision: 2, inceptionLabel: 'Aug 2010' },
-  ETHUSDT: { source: 'binance', ticker: 'ETHUSDT', precision: 2, inceptionLabel: 'Aug 2015' },
-  SOLUSDT: { source: 'binance', ticker: 'SOLUSDT', precision: 2, inceptionLabel: 'Aug 2020' },
-  BNBUSDT: { source: 'binance', ticker: 'BNBUSDT', precision: 2, inceptionLabel: 'Nov 2017' },
-  XRPUSDT: { source: 'binance', ticker: 'XRPUSDT', precision: 4, inceptionLabel: 'Jan 2014' },
+  XAUUSD: { source: 'primexbt', ticker: 'XAU/USD', primeTicker: 'XAU/USD', yahooTicker: 'GC=F', category: 'Metals', precision: 2, inceptionLabel: 'Aug 2000' },
+  XAGUSD: { source: 'primexbt', ticker: 'XAG/USD', primeTicker: 'XAG/USD', yahooTicker: 'SI=F', category: 'Metals', precision: 2, inceptionLabel: 'Aug 2000' },
+  USOIL: { source: 'primexbt', ticker: 'CRUDE', primeTicker: 'CRUDE', yahooTicker: 'CL=F', category: 'Commodities', precision: 2, inceptionLabel: 'Aug 2000' },
+  EURUSD: { source: 'primexbt', ticker: 'EUR/USD', primeTicker: 'EUR/USD', yahooTicker: 'EURUSD=X', category: 'Forex', precision: 4, inceptionLabel: 'Dec 2003' },
+  GBPUSD: { source: 'primexbt', ticker: 'GBP/USD', primeTicker: 'GBP/USD', yahooTicker: 'GBPUSD=X', category: 'Forex', precision: 4, inceptionLabel: 'Dec 2003' },
+  USDJPY: { source: 'primexbt', ticker: 'USD/JPY', primeTicker: 'USD/JPY', yahooTicker: 'USDJPY=X', category: 'Forex', precision: 2, inceptionLabel: 'Dec 2003' },
+  AUDUSD: { source: 'primexbt', ticker: 'AUD/USD', primeTicker: 'AUD/USD', yahooTicker: 'AUDUSD=X', category: 'Forex', precision: 4, inceptionLabel: 'Dec 2003' },
+  USDCAD: { source: 'primexbt', ticker: 'USD/CAD', primeTicker: 'USD/CAD', yahooTicker: 'USDCAD=X', category: 'Forex', precision: 4, inceptionLabel: 'Dec 2003' },
+  US500: { source: 'primexbt', ticker: 'US500', primeTicker: 'US500', yahooTicker: '^GSPC', category: 'Indices', precision: 2, inceptionLabel: 'Dec 1927' },
+  US30: { source: 'primexbt', ticker: 'US30', primeTicker: 'US30', yahooTicker: '^DJI', category: 'Indices', precision: 2, inceptionLabel: 'Jan 1985' },
+  BTCUSDT: { source: 'binance', ticker: 'BTCUSDT', primeTicker: 'BTC/USD', yahooTicker: 'BTC-USD', category: 'Crypto', precision: 2, inceptionLabel: 'Aug 2017' },
+  ETHUSDT: { source: 'binance', ticker: 'ETHUSDT', primeTicker: 'ETH/USD', yahooTicker: 'ETH-USD', category: 'Crypto', precision: 2, inceptionLabel: 'Aug 2017' },
+  SOLUSDT: { source: 'binance', ticker: 'SOLUSDT', primeTicker: 'SOL/USD', yahooTicker: 'SOL-USD', category: 'Crypto', precision: 2, inceptionLabel: 'Aug 2020' },
+  BNBUSDT: { source: 'binance', ticker: 'BNBUSDT', primeTicker: 'BNB/USD', yahooTicker: 'BNB-USD', category: 'Crypto', precision: 2, inceptionLabel: 'Nov 2017' },
+  XRPUSDT: { source: 'binance', ticker: 'XRPUSDT', primeTicker: 'XRP/USD', yahooTicker: 'XRP-USD', category: 'Crypto', precision: 4, inceptionLabel: 'May 2018' },
+  NAS100: { source: 'yahoo', ticker: 'NQ=F', dailyTicker: '^NDX', category: 'Indices', precision: 2, inceptionLabel: 'Feb 1985' },
+  NIFTY50: { source: 'yahoo', ticker: '^NSEI', category: 'Indian Stocks', precision: 2, inceptionLabel: 'Sep 2007' },
+  BANKNIFTY: { source: 'yahoo', ticker: '^NSEBANK', category: 'Indian Stocks', precision: 2, inceptionLabel: 'Sep 2007' },
+  AAPL: { source: 'yahoo', ticker: 'AAPL', category: 'US Stocks', precision: 2, inceptionLabel: 'Dec 1980' },
+  TSLA: { source: 'yahoo', ticker: 'TSLA', category: 'US Stocks', precision: 2, inceptionLabel: 'Jun 2010' },
+  NVDA: { source: 'yahoo', ticker: 'NVDA', category: 'US Stocks', precision: 2, inceptionLabel: 'Jan 1999' },
+  MSFT: { source: 'yahoo', ticker: 'MSFT', category: 'US Stocks', precision: 2, inceptionLabel: 'Mar 1986' },
+  AMZN: { source: 'yahoo', ticker: 'AMZN', category: 'US Stocks', precision: 2, inceptionLabel: 'May 1997' },
+  META: { source: 'yahoo', ticker: 'META', category: 'US Stocks', precision: 2, inceptionLabel: 'May 2012' },
+  RELIANCE: { source: 'yahoo', ticker: 'RELIANCE.NS', category: 'Indian Stocks', precision: 2, inceptionLabel: 'Jan 1996' },
+  TCS: { source: 'yahoo', ticker: 'TCS.NS', category: 'Indian Stocks', precision: 2, inceptionLabel: 'Aug 2004' },
+  HDFCBANK: { source: 'yahoo', ticker: 'HDFCBANK.NS', category: 'Indian Stocks', precision: 2, inceptionLabel: 'Jan 1996' },
+  INFY: { source: 'yahoo', ticker: 'INFY.NS', category: 'Indian Stocks', precision: 2, inceptionLabel: 'Jan 1996' },
+  TATAMOTORS: { source: 'yahoo', ticker: 'TATAMOTORS.NS', category: 'Indian Stocks', precision: 2, inceptionLabel: 'Jan 1996' },
 };
 
 export const INTERVAL_SECONDS: Record<string, number> = {
@@ -755,6 +683,258 @@ export async function fetchTradingViewGoldSpotBars(
   });
 }
 
+const PRIMEXBT_BAR_SIZE: Record<string, string> = {
+  '1m': '1M',
+  '5m': '5M',
+  '15m': '15M',
+  '30m': '30M',
+  '1h': '1H',
+  '4h': '4H',
+  '1d': '1D',
+  '1w': '1W',
+};
+
+interface PrimeXbtBarsResponse {
+  symbol?: string;
+  barSize?: string;
+  bars?: Array<{
+    time?: number;
+    open?: number;
+    high?: number;
+    low?: number;
+    close?: number;
+    volume?: number;
+  }>;
+}
+
+const BYBIT_INTERVAL_MAP: Record<string, string> = {
+  '1m': '1',
+  '5m': '5',
+  '15m': '15',
+  '30m': '30',
+  '1h': '60',
+  '4h': '240',
+  '1d': 'D',
+  '1w': 'W',
+};
+
+export async function fetchBinanceKlines(
+  symbol: string,
+  iv: string,
+  precision: number,
+  opts?: { beforeSec?: number; limit?: number }
+): Promise<OhlcBar[]> {
+  const limit = Math.min(1000, Math.max(1, opts?.limit ?? 500));
+  const endQs =
+    opts?.beforeSec && Number.isFinite(opts.beforeSec) && opts.beforeSec > 0
+      ? `&endTime=${(Math.floor(opts.beforeSec) - 1) * 1000}`
+      : '';
+  const urls = [
+    `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(iv)}&limit=${limit}${endQs}`,
+    `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(iv)}&limit=${limit}${endQs}`,
+  ];
+  for (const url of urls) {
+    const raw = await fetchJsonTimeout<Array<[number, string, string, string, string, string]>>(url, 4200);
+    if (!Array.isArray(raw) || raw.length === 0) continue;
+    const byTime = new Map<number, OhlcBar>();
+    for (const d of raw) {
+      const tSec = Math.floor(Number(d[0]) / 1000);
+      const open = Number(d[1]);
+      const high = Number(d[2]);
+      const low = Number(d[3]);
+      const close = Number(d[4]);
+      const volume = Number(d[5]);
+      if (![tSec, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+      if (opts?.beforeSec && tSec >= opts.beforeSec) continue;
+      byTime.set(tSec, {
+        time: tSec,
+        open: Number(open.toFixed(precision)),
+        high: Number(Math.max(high, open, close).toFixed(precision)),
+        low: Number(Math.min(low, open, close).toFixed(precision)),
+        close: Number(close.toFixed(precision)),
+        ...(Number.isFinite(volume) ? { volume } : {}),
+      });
+    }
+    const out = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+    if (out.length > 0) return out;
+  }
+  return [];
+}
+
+export async function fetchBybitKlines(
+  symbol: string,
+  iv: string,
+  precision: number,
+  opts?: { beforeSec?: number; limit?: number }
+): Promise<OhlcBar[]> {
+  const bybitIv = BYBIT_INTERVAL_MAP[iv];
+  if (!bybitIv) return [];
+  const limit = Math.min(1000, Math.max(1, opts?.limit ?? 500));
+  const endQs =
+    opts?.beforeSec && Number.isFinite(opts.beforeSec) && opts.beforeSec > 0
+      ? `&end=${(Math.floor(opts.beforeSec) - 1) * 1000}`
+      : '';
+  const url = `https://api.bybit.com/v5/market/kline?category=spot&symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(bybitIv)}&limit=${limit}${endQs}`;
+  const res = await fetchJsonTimeout<{
+    retCode?: number;
+    result?: { list?: Array<[string, string, string, string, string, string, string?]> };
+  }>(url, 4200);
+  const rows = res?.retCode === 0 && Array.isArray(res?.result?.list) ? res.result.list : [];
+  if (rows.length === 0) return [];
+  const byTime = new Map<number, OhlcBar>();
+  for (const r of rows) {
+    const tSec = Math.floor(Number(r[0]) / 1000);
+    const open = Number(r[1]);
+    const high = Number(r[2]);
+    const low = Number(r[3]);
+    const close = Number(r[4]);
+    const volume = Number(r[5]);
+    if (![tSec, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+    if (opts?.beforeSec && tSec >= opts.beforeSec) continue;
+    byTime.set(tSec, {
+      time: tSec,
+      open: Number(open.toFixed(precision)),
+      high: Number(Math.max(high, open, close).toFixed(precision)),
+      low: Number(Math.min(low, open, close).toFixed(precision)),
+      close: Number(close.toFixed(precision)),
+      ...(Number.isFinite(volume) ? { volume } : {}),
+    });
+  }
+  return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+}
+
+export async function fetchBinanceSpotPrice(symbol: string, precision: number): Promise<number | null> {
+  const urls = [
+    `https://api.binance.com/api/v3/ticker/bookTicker?symbol=${encodeURIComponent(symbol)}`,
+    `https://data-api.binance.vision/api/v3/ticker/bookTicker?symbol=${encodeURIComponent(symbol)}`,
+  ];
+  for (const url of urls) {
+    const data = await fetchJsonTimeout<{ bidPrice?: string; askPrice?: string }>(url, 2200);
+    const bid = Number(data?.bidPrice);
+    const ask = Number(data?.askPrice);
+    if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask >= bid) {
+      return Number((((bid + ask) * 0.5)).toFixed(precision));
+    }
+  }
+  const bybit = await fetchJsonTimeout<{
+    retCode?: number;
+    result?: { list?: Array<{ lastPrice?: string; bid1Price?: string; ask1Price?: string }> };
+  }>(`https://api.bybit.com/v5/market/tickers?category=spot&symbol=${encodeURIComponent(symbol)}`, 2200);
+  const item = bybit?.retCode === 0 ? bybit.result?.list?.[0] : undefined;
+  if (item) {
+    const bid = Number(item.bid1Price);
+    const ask = Number(item.ask1Price);
+    const last = Number(item.lastPrice);
+    const px =
+      Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask >= bid
+        ? (bid + ask) * 0.5
+        : last;
+    if (Number.isFinite(px) && px > 0) return Number(px.toFixed(precision));
+  }
+  return null;
+}
+
+export async function fetchPrimeXbtBars(
+  rawSym: string,
+  rawIv: string,
+  opts?: { beforeSec?: number; limit?: number }
+): Promise<OhlcBar[]> {
+  const sym = rawSym.trim().toUpperCase();
+  const iv = rawIv.trim().toLowerCase() === '60m' ? '1h' : rawIv.trim().toLowerCase();
+  const spec = KLINE_SYMBOL_MAP[sym];
+  const barSize = PRIMEXBT_BAR_SIZE[iv];
+  const primeSym = spec?.primeTicker ?? spec?.ticker;
+  if (!spec || !primeSym || !barSize) return [];
+
+  const desiredTotal = Math.min(2000, Math.max(1, opts?.limit ?? 500));
+  let toMs =
+    opts?.beforeSec && Number.isFinite(opts.beforeSec) && opts.beforeSec > 0
+      ? (Math.floor(opts.beforeSec) - 1) * 1000
+      : undefined;
+
+  const byTime = new Map<number, OhlcBar>();
+  const maxPages = Math.min(4, Math.ceil(desiredTotal / 500));
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const remaining = desiredTotal - byTime.size;
+    if (remaining <= 0) break;
+    const pageLimit = Math.min(500, Math.max(1, remaining));
+    const toQs = toMs !== undefined ? `&to=${toMs}` : '';
+    const url = `https://api.primexbt.com/v3/trading/bars?symbol=${encodeURIComponent(
+      primeSym
+    )}&barSize=${encodeURIComponent(barSize)}&limit=${pageLimit}${toQs}`;
+
+    const res = await fetchJsonTimeout<PrimeXbtBarsResponse>(url, 4500, {
+      Accept: 'application/json',
+    });
+    const rows = Array.isArray(res?.bars) ? res.bars : [];
+    if (rows.length === 0) break;
+
+    let earliestMs = Number.MAX_SAFE_INTEGER;
+    for (const row of rows) {
+      const tMs = Number(row?.time);
+      const open = Number(row?.open);
+      const high = Number(row?.high);
+      const low = Number(row?.low);
+      const close = Number(row?.close);
+      const volume = typeof row?.volume === 'number' && Number.isFinite(row.volume) ? row.volume : undefined;
+      if (![tMs, open, high, low, close].every(Number.isFinite) || close <= 0) continue;
+      if (tMs < earliestMs) earliestMs = tMs;
+      const tSec = Math.floor(tMs / 1000);
+      if (opts?.beforeSec && tSec >= opts.beforeSec) continue;
+      byTime.set(tSec, {
+        time: tSec,
+        open: Number(open.toFixed(spec.precision)),
+        high: Number(Math.max(high, open, close).toFixed(spec.precision)),
+        low: Number(Math.min(low, open, close).toFixed(spec.precision)),
+        close: Number(close.toFixed(spec.precision)),
+        ...(volume !== undefined ? { volume } : {}),
+      });
+    }
+
+    if (rows.length < pageLimit || earliestMs === Number.MAX_SAFE_INTEGER) break;
+    toMs = earliestMs - 1;
+  }
+
+  return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+}
+
+export async function fetchPrimeXbtQuoteWithChange(
+  rawSym: string
+): Promise<{ price: number; changePct24h: number; bar: OhlcBar } | null> {
+  const sym = rawSym.trim().toUpperCase();
+  const spec = KLINE_SYMBOL_MAP[sym];
+  if (!spec || !spec.primeTicker) return null;
+
+  const [bars1m, bars1d] = await Promise.all([
+    fetchPrimeXbtBars(sym, '1m', { limit: 2 }),
+    fetchPrimeXbtBars(sym, '1d', { limit: 2 }),
+  ]);
+
+  const latestBar = bars1m[bars1m.length - 1] ?? bars1d[bars1d.length - 1];
+  if (!latestBar || !Number.isFinite(latestBar.close) || latestBar.close <= 0) return null;
+
+  const prevClose =
+    bars1d.length >= 2 && bars1d[bars1d.length - 2].close > 0
+      ? bars1d[bars1d.length - 2].close
+      : bars1d.length >= 1 && bars1d[0].open > 0
+        ? bars1d[0].open
+        : latestBar.open;
+
+  const changePct24h =
+    prevClose > 0 ? Number((((latestBar.close - prevClose) / prevClose) * 100).toFixed(2)) : 0;
+
+  if (sym === 'XAUUSD') {
+    recordKnownGoldSpotPrice(latestBar.close);
+  }
+
+  return {
+    price: Number(latestBar.close.toFixed(spec.precision)),
+    changePct24h,
+    bar: latestBar,
+  };
+}
+
 let liveGoldSpotCache: {
   expiresAt: number;
   staleUntil: number;
@@ -777,38 +957,63 @@ export async function fetchLiveGoldCfdPriceWithProvider(): Promise<{
 
   liveGoldSpotInFlight = (async () => {
     try {
-      let resolved: { price: number; provider: string; bid?: number; ask?: number; spread?: number } | null = null;
-      const [sqRes, tvRes] = await Promise.allSettled([
-        fetchSwissquoteXauBidAsk(),
-        fetchTradingViewCfdGoldSpot(),
-      ]);
-      const sq = sqRes.status === 'fulfilled' ? sqRes.value : null;
-      const oanda = tvRes.status === 'fulfilled' ? tvRes.value : null;
-
+      const sq = await fetchSwissquoteXauBidAsk();
       if (sq && Number.isFinite(sq.mid) && sq.mid > 500) {
-        resolved = {
+        const resolved = {
           price: sq.mid,
-          provider: sq.provider,
+          provider: 'swissquote',
           bid: sq.bid,
           ask: sq.ask,
           spread: sq.spread,
         };
-      } else if (typeof oanda === 'number' && Number.isFinite(oanda) && oanda > 500) {
-        resolved = { price: oanda, provider: 'oanda' };
-      }
-
-      if (!resolved) {
-        const g = await fetchJsonTimeout<{ price?: number }>('https://api.gold-api.com/price/XAU', 2000);
-        if (typeof g?.price === 'number' && Number.isFinite(g.price) && g.price > 500) {
-          resolved = { price: Number(g.price.toFixed(2)), provider: 'gold-api' };
-        }
-      }
-      if (resolved) {
-        recordKnownGoldSpotPrice(resolved.price);
+        recordKnownGoldSpotPrice(sq.mid);
         const ts = Date.now();
-        liveGoldSpotCache = { expiresAt: ts + 150, staleUntil: ts + 15_000, value: resolved };
+        liveGoldSpotCache = { expiresAt: ts + 300, staleUntil: ts + 15_000, value: resolved };
         return resolved;
       }
+
+      const tv = await fetchTradingViewCfdGoldSpot();
+      if (tv && Number.isFinite(tv) && tv > 500) {
+        const resolved = {
+          price: tv,
+          provider: 'oanda',
+          bid: Number((tv - 0.14).toFixed(2)),
+          ask: Number((tv + 0.14).toFixed(2)),
+          spread: 0.28,
+        };
+        recordKnownGoldSpotPrice(tv);
+        const ts = Date.now();
+        liveGoldSpotCache = { expiresAt: ts + 300, staleUntil: ts + 15_000, value: resolved };
+        return resolved;
+      }
+
+      const [bars, goldApi] = await Promise.all([
+        fetchPrimeXbtBars('XAUUSD', '1m', { limit: 2 }),
+        fetchJsonTimeout<{ price?: number }>('https://api.gold-api.com/price/XAU', 2200),
+      ]);
+      const goldApiPx =
+        typeof goldApi?.price === 'number' && Number.isFinite(goldApi.price) && goldApi.price > 500
+          ? Number(goldApi.price.toFixed(2))
+          : null;
+      const primePx =
+        bars.length > 0 && Number.isFinite(bars[bars.length - 1].close) && bars[bars.length - 1].close > 500
+          ? Number(bars[bars.length - 1].close.toFixed(2))
+          : null;
+      const chosen = goldApiPx ?? primePx;
+      if (chosen !== null) {
+        const resolved = {
+          price: chosen,
+          provider: goldApiPx !== null ? 'gold-api' : 'primexbt',
+          bid: Number((chosen - 0.14).toFixed(2)),
+          ask: Number((chosen + 0.14).toFixed(2)),
+          spread: 0.28,
+        };
+        recordKnownGoldSpotPrice(chosen);
+        const ts = Date.now();
+        liveGoldSpotCache = { expiresAt: ts + 300, staleUntil: ts + 15_000, value: resolved };
+        return resolved;
+      }
+
       if (liveGoldSpotCache && liveGoldSpotCache.staleUntil > Date.now()) {
         return liveGoldSpotCache.value;
       }
@@ -822,257 +1027,64 @@ export async function fetchLiveGoldCfdPriceWithProvider(): Promise<{
 }
 
 export async function fetchSpotForKlineSymbol(rawSym: string): Promise<number | null> {
-  const spec = KLINE_SYMBOL_MAP[rawSym];
+  const sym = rawSym.trim().toUpperCase();
+  const spec = KLINE_SYMBOL_MAP[sym];
   if (!spec) return null;
-  if (spec.spotAnchor === 'XAU') {
-    const spotInfo = await fetchLiveGoldCfdPriceWithProvider();
-    return spotInfo?.price ?? null;
-  }
-  if (spec.spotAnchor === 'EURUSD') {
-    const sq = await fetchSwissquoteMidPrice('EUR', 4, 'USD');
-    if (sq) return sq;
-    return fetchYahooQuotePrice('EURUSD=X', 4);
-  }
-  if (rawSym === 'GBPUSD') {
-    const sq = await fetchSwissquoteMidPrice('GBP', 4, 'USD');
-    if (sq) return sq;
-  }
-  if (rawSym === 'USDJPY') {
-    const sq = await fetchSwissquoteMidPrice('USD', 2, 'JPY');
-    if (sq) return sq;
-  }
-  if (rawSym === 'AUDUSD') {
-    const sq = await fetchSwissquoteMidPrice('AUD', 4, 'USD');
-    if (sq) return sq;
-  }
-  if (rawSym === 'USDCAD') {
-    const sq = await fetchSwissquoteMidPrice('USD', 4, 'CAD');
-    if (sq) return sq;
-  }
-  if (spec.spotAnchor === 'XAG') {
-    const sq = await fetchSwissquoteMidPrice('XAG', 2);
-    if (sq) return sq;
-    const g = await fetchJsonTimeout<{ price?: number }>('https://api.gold-api.com/price/XAG', 2200);
-    return typeof g?.price === 'number' && g.price > 5 ? Number(g.price.toFixed(2)) : null;
-  }
-  if (spec.spotAnchor === 'US500') return fetchYahooQuotePrice('^GSPC', 2);
-  if (spec.spotAnchor === 'US30') return fetchYahooQuotePrice('^DJI', 2);
-  if (rawSym === 'USOIL') return fetchYahooQuotePrice('CL=F', 2);
+
   if (spec.source === 'binance') {
-    const urls = [
-      `https://api.binance.com/api/v3/ticker/price?symbol=${spec.ticker}`,
-      `https://data-api.binance.vision/api/v3/ticker/price?symbol=${spec.ticker}`,
-    ];
-    for (const u of urls) {
-      const res = await fetchJsonTimeout<{ price?: string }>(u, 2000);
-      const p = Number(res?.price);
-      if (Number.isFinite(p) && p > 0) return Number(p.toFixed(spec.precision));
-    }
+    const binPx = await fetchBinanceSpotPrice(spec.ticker, spec.precision);
+    if (binPx !== null) return binPx;
+    const primeBars = await fetchPrimeXbtBars(sym, '1m', { limit: 2 });
+    const latestPrime = primeBars[primeBars.length - 1];
+    return latestPrime && Number.isFinite(latestPrime.close) ? Number(latestPrime.close.toFixed(spec.precision)) : null;
   }
+
+  if (sym === 'XAUUSD') {
+    const spot = await fetchLiveGoldCfdPriceWithProvider();
+    if (spot && Number.isFinite(spot.price)) return spot.price;
+  }
+  if (sym === 'XAGUSD') {
+    const sq = await fetchSwissquoteMidPrice('XAG', spec.precision, 'USD');
+    if (sq !== null) return sq;
+  }
+  if (sym === 'EURUSD') {
+    const sq = await fetchSwissquoteMidPrice('EUR', spec.precision, 'USD');
+    if (sq !== null) return sq;
+  }
+  if (sym === 'GBPUSD') {
+    const sq = await fetchSwissquoteMidPrice('GBP', spec.precision, 'USD');
+    if (sq !== null) return sq;
+  }
+  if (sym === 'AUDUSD') {
+    const sq = await fetchSwissquoteMidPrice('AUD', spec.precision, 'USD');
+    if (sq !== null) return sq;
+  }
+  if (sym === 'USDJPY') {
+    const sq = await fetchSwissquoteMidPrice('USD', spec.precision, 'JPY');
+    if (sq !== null) return sq;
+  }
+  if (sym === 'USDCAD') {
+    const sq = await fetchSwissquoteMidPrice('USD', spec.precision, 'CAD');
+    if (sq !== null) return sq;
+  }
+
+  if (spec.source === 'primexbt') {
+    const bars = await fetchPrimeXbtBars(sym, '1m', { limit: 2 });
+    const latest = bars[bars.length - 1];
+    if (latest && Number.isFinite(latest.close) && latest.close > 0) {
+      if (sym === 'XAUUSD') recordKnownGoldSpotPrice(latest.close);
+      return Number(latest.close.toFixed(spec.precision));
+    }
+    if (spec.yahooTicker) {
+      return fetchYahooQuotePrice(spec.yahooTicker, spec.precision);
+    }
+    return null;
+  }
+
   if (spec.source === 'yahoo') {
     return fetchYahooQuotePrice(spec.dailyTicker ?? spec.ticker, spec.precision);
   }
   return null;
-}
-
-const btcArchiveCache: { expiresAt: number; bars: OhlcBar[] } = { expiresAt: 0, bars: [] };
-let btcArchiveInFlight: Promise<OhlcBar[]> | null = null;
-
-/**
- * Loads full all-time BTC/USD daily OHLC bars from Aug 2010 ($0.07) to live:
- * Blockchain.info (2010-08 -> 2011-08) + Bitstamp (2011-08 -> 2017-08) + Binance (2017-08 -> Live)
- */
-export async function getBtcAllTimeDailyArchive(): Promise<OhlcBar[]> {
-  if (btcArchiveCache.bars.length > 0 && btcArchiveCache.expiresAt > Date.now()) {
-    return btcArchiveCache.bars;
-  }
-  if (btcArchiveInFlight) return btcArchiveInFlight;
-
-  btcArchiveInFlight = (async () => {
-    try {
-      const fetchBinanceDaily = async (): Promise<OhlcBar[]> => {
-        const out: OhlcBar[] = [];
-        let cursorEndMs: number | undefined;
-        for (let page = 0; page < 5; page += 1) {
-          const endQs = cursorEndMs !== undefined ? `&endTime=${cursorEndMs}` : '';
-          const urls = [
-            `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000${endQs}`,
-            `https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000${endQs}`,
-          ];
-          let rows: Array<[number, string, string, string, string, string?]> | null = null;
-          for (const u of urls) {
-            rows = await fetchJsonTimeout<Array<[number, string, string, string, string, string?]>>(u, 5500);
-            if (Array.isArray(rows) && rows.length > 0) break;
-          }
-          if (!Array.isArray(rows) || rows.length === 0) break;
-          for (const d of rows) {
-            const t = Math.floor(Number(d[0]) / 86_400_000) * 86400;
-            const open = Number(d[1]);
-            const high = Number(d[2]);
-            const low = Number(d[3]);
-            const close = Number(d[4]);
-            const volume = d[5] !== undefined ? Number(d[5]) : undefined;
-            if ([t, open, high, low, close].every(Number.isFinite) && close > 0) {
-              out.push({ time: t, open, high, low, close, volume });
-            }
-          }
-          if (rows.length < 1000) break;
-          cursorEndMs = Number(rows[0][0]) - 1;
-        }
-        return out;
-      };
-
-      const fetchBitstampDaily = async (endSec: number): Promise<OhlcBar[]> => {
-        const out: OhlcBar[] = [];
-        let cursorEnd = endSec;
-        for (let page = 0; page < 3; page += 1) {
-          const res = await fetchJsonTimeout<{
-            data?: {
-              ohlc?: Array<{
-                timestamp?: string;
-                open?: string;
-                high?: string;
-                low?: string;
-                close?: string;
-                volume?: string;
-              }>;
-            };
-          }>(`https://www.bitstamp.net/api/v2/ohlc/btcusd/?step=86400&limit=1000&end=${cursorEnd}`, 5500);
-          const rows = res?.data?.ohlc;
-          if (!Array.isArray(rows) || rows.length === 0) break;
-          let earliest = Number.MAX_SAFE_INTEGER;
-          for (const row of rows) {
-            const t = Math.floor(Number(row.timestamp) / 86400) * 86400;
-            const open = Number(row.open);
-            const high = Number(row.high);
-            const low = Number(row.low);
-            const close = Number(row.close);
-            const volume = Number(row.volume);
-            if ([t, open, high, low, close].every(Number.isFinite) && close > 0) {
-              out.push({
-                time: t,
-                open: Number(open.toFixed(2)),
-                high: Number(Math.max(high, open, close).toFixed(2)),
-                low: Number(Math.min(low, open, close).toFixed(2)),
-                close: Number(close.toFixed(2)),
-                ...(Number.isFinite(volume) ? { volume } : {}),
-              });
-              if (t < earliest) earliest = t;
-            }
-          }
-          if (rows.length < 950 || earliest <= 1313625600) break;
-          cursorEnd = earliest - 1;
-        }
-        return out;
-      };
-
-      const [binanceBars, bitstampBars, blockchainJson] = await Promise.all([
-        fetchBinanceDaily(),
-        fetchBitstampDaily(1503100800),
-        fetchJsonTimeout<{ values?: Array<{ x?: number; y?: number }> }>(
-          'https://api.blockchain.info/charts/market-price?timespan=all&sampled=false&format=json',
-          6500
-        ),
-      ]);
-
-      const byDay = new Map<number, OhlcBar>();
-      const bcValues = Array.isArray(blockchainJson?.values) ? blockchainJson.values : [];
-      let prevClose: number | null = null;
-      for (const pt of bcValues) {
-        const tRaw = Number(pt.x);
-        const price = Number(pt.y);
-        if (!Number.isFinite(tRaw) || !Number.isFinite(price) || price <= 0) continue;
-        const dayT = Math.floor(tRaw / 86400) * 86400;
-        const open = prevClose ?? price;
-        byDay.set(dayT, {
-          time: dayT,
-          open: Number(open.toFixed(4)),
-          high: Number(Math.max(open, price).toFixed(4)),
-          low: Number(Math.min(open, price).toFixed(4)),
-          close: Number(price.toFixed(4)),
-        });
-        prevClose = price;
-      }
-
-      for (const b of bitstampBars) byDay.set(b.time, b);
-      for (const b of binanceBars) byDay.set(b.time, b);
-
-      const merged = Array.from(byDay.values()).sort((a, b) => a.time - b.time);
-      if (merged.length > 0) {
-        btcArchiveCache.bars = merged;
-        btcArchiveCache.expiresAt = Date.now() + 180_000;
-      }
-      return merged;
-    } finally {
-      btcArchiveInFlight = null;
-    }
-  })();
-
-  return btcArchiveInFlight;
-}
-
-const cryptoArchiveCache = new Map<string, { expiresAt: number; bars: OhlcBar[] }>();
-const cryptoArchiveInFlight = new Map<string, Promise<OhlcBar[]>>();
-
-export async function getCryptoAllTimeDailyArchive(ticker: string): Promise<OhlcBar[]> {
-  if (ticker === 'BTCUSDT') return getBtcAllTimeDailyArchive();
-  const cached = cryptoArchiveCache.get(ticker);
-  if (cached && cached.expiresAt > Date.now()) return cached.bars;
-  const inflight = cryptoArchiveInFlight.get(ticker);
-  if (inflight) return inflight;
-
-  const task = (async () => {
-    try {
-      const byDay = new Map<number, OhlcBar>();
-      let cursorEndMs: number | undefined;
-      for (let page = 0; page < 5; page += 1) {
-        const endQs = cursorEndMs !== undefined ? `&endTime=${cursorEndMs}` : '';
-        const urls = [
-          `https://api.binance.com/api/v3/klines?symbol=${ticker}&interval=1d&limit=1000${endQs}`,
-          `https://data-api.binance.vision/api/v3/klines?symbol=${ticker}&interval=1d&limit=1000${endQs}`,
-        ];
-        let rows: Array<[number, string, string, string, string, string?]> | null = null;
-        for (const u of urls) {
-          rows = await fetchJsonTimeout<Array<[number, string, string, string, string, string?]>>(u, 5500);
-          if (Array.isArray(rows) && rows.length > 0) break;
-        }
-        if (!Array.isArray(rows) || rows.length === 0) break;
-        for (const d of rows) {
-          const t = Math.floor(Number(d[0]) / 86_400_000) * 86400;
-          const open = Number(d[1]);
-          const high = Number(d[2]);
-          const low = Number(d[3]);
-          const close = Number(d[4]);
-          const volume = d[5] !== undefined ? Number(d[5]) : undefined;
-          if ([t, open, high, low, close].every(Number.isFinite) && close > 0) {
-            byDay.set(t, { time: t, open, high, low, close, volume });
-          }
-        }
-        if (rows.length < 1000) break;
-        cursorEndMs = Number(rows[0][0]) - 1;
-      }
-
-      const yahooSym = ticker.replace('USDT', '-USD');
-      const earliestBinance = byDay.size > 0 ? Math.min(...byDay.keys()) : Number.MAX_SAFE_INTEGER;
-      const yahooBars = await fetchYahooBars(yahooSym, '1d', ticker === 'XRPUSDT' ? 4 : 2, { inception: true });
-      for (const yb of yahooBars) {
-        if (yb.time < earliestBinance) {
-          byDay.set(yb.time, yb);
-        }
-      }
-
-      const merged = Array.from(byDay.values()).sort((a, b) => a.time - b.time);
-      if (merged.length > 0) {
-        cryptoArchiveCache.set(ticker, { expiresAt: Date.now() + 180_000, bars: merged });
-      }
-      return merged;
-    } finally {
-      cryptoArchiveInFlight.delete(ticker);
-    }
-  })();
-
-  cryptoArchiveInFlight.set(ticker, task);
-  return task;
 }
 
 const yahooDailyArchiveCache = new Map<string, { expiresAt: number; bars: OhlcBar[] }>();
@@ -1101,95 +1113,16 @@ export async function getYahooAllTimeDailyArchive(ticker: string, precision: num
   return task;
 }
 
-function normalizeUtcGoldBars(rawBars: OhlcBar[], intervalSec: number, maxBars = 5000): OhlcBar[] {
-  const sortedRaw = rawBars
-    .filter(
-      (b) =>
-        Number.isFinite(b.time) &&
-        b.time > 0 &&
-        Number.isFinite(b.open) &&
-        Number.isFinite(b.high) &&
-        Number.isFinite(b.low) &&
-        Number.isFinite(b.close) &&
-        b.open > 0 &&
-        b.high > 0 &&
-        b.low > 0 &&
-        b.close > 0 &&
-        Math.abs(b.high - b.low) <= b.close * 0.08
-    )
-    .sort((a, b) => a.time - b.time);
-
-  const byBucket = new Map<number, OhlcBar>();
-  for (const bar of sortedRaw) {
-    const bucketTime = Math.floor(bar.time / intervalSec) * intervalSec;
-    const clampedHigh = Math.max(bar.high, bar.open, bar.close);
-    const clampedLow = Math.min(bar.low, bar.open, bar.close);
-    const existing = byBucket.get(bucketTime);
-    if (!existing) {
-      byBucket.set(bucketTime, {
-        time: bucketTime,
-        open: Number(bar.open.toFixed(2)),
-        high: Number(clampedHigh.toFixed(2)),
-        low: Number(clampedLow.toFixed(2)),
-        close: Number(bar.close.toFixed(2)),
-        ...(typeof bar.volume === 'number' && Number.isFinite(bar.volume)
-          ? { volume: Number(bar.volume.toFixed(2)) }
-          : {}),
-      });
-    } else {
-      existing.high = Number(Math.max(existing.high, clampedHigh).toFixed(2));
-      existing.low = Number(Math.min(existing.low, clampedLow).toFixed(2));
-      existing.close = Number(bar.close.toFixed(2));
-      if (typeof bar.volume === 'number' && Number.isFinite(bar.volume)) {
-        existing.volume = Number(((existing.volume ?? 0) + bar.volume).toFixed(2));
-      }
-    }
-  }
-
-  const out = Array.from(byBucket.values()).sort((a, b) => a.time - b.time);
-  for (let i = 1; i < out.length; i += 1) {
-    const prev = out[i - 1];
-    const curr = out[i];
-    const gap = Math.abs(curr.open - prev.close);
-    if (
-      curr.open !== prev.close &&
-      curr.time - prev.time <= intervalSec * 2 &&
-      gap <= curr.close * 0.0025
-    ) {
-      curr.open = prev.close;
-      curr.high = Number(Math.max(curr.high, curr.open, curr.close).toFixed(2));
-      curr.low = Number(Math.min(curr.low, curr.open, curr.close).toFixed(2));
-    }
-  }
-  return out.length > maxBars ? out.slice(-maxBars) : out;
-}
-
-const GOLD_INTERVAL_SPEC: Record<
-  string,
-  { sec: number; bybitInterval: string; binanceInterval: string }
-> = {
-  '1m': { sec: 60, bybitInterval: '1', binanceInterval: '1m' },
-  '5m': { sec: 300, bybitInterval: '5', binanceInterval: '5m' },
-  '15m': { sec: 900, bybitInterval: '15', binanceInterval: '15m' },
-  '30m': { sec: 1800, bybitInterval: '30', binanceInterval: '30m' },
-  '1h': { sec: 3600, bybitInterval: '60', binanceInterval: '1h' },
-  '4h': { sec: 14400, bybitInterval: '240', binanceInterval: '4h' },
-  '1d': { sec: 86400, bybitInterval: 'D', binanceInterval: '1d' },
-  '1w': { sec: 604800, bybitInterval: 'W', binanceInterval: '1w' },
-};
-
 const paginatedKlineCache = new Map<
   string,
-  { expiresAt: number; source: string; candles: OhlcBar[]; hasMore: boolean; inceptionDate?: string; paxgBasis?: number }
+  { expiresAt: number; source: string; candles: OhlcBar[]; hasMore: boolean; inceptionDate?: string }
 >();
-
-let lastPaxgSpotBasisCache: { offset: number; updatedAt: number } = { offset: 0, updatedAt: 0 };
 
 export async function fetchAllTimePaginatedKlines(
   rawSym: string,
   rawIv: string,
   opts?: { before?: number; limit?: number }
-): Promise<{ source: string; candles: OhlcBar[]; hasMore: boolean; inceptionDate?: string; paxgBasis?: number }> {
+): Promise<{ source: string; candles: OhlcBar[]; hasMore: boolean; inceptionDate?: string }> {
   const sym = rawSym.trim().toUpperCase();
   const iv = rawIv.trim().toLowerCase() === '60m' ? '1h' : rawIv.trim().toLowerCase();
   const spec = KLINE_SYMBOL_MAP[sym];
@@ -1198,8 +1131,7 @@ export async function fetchAllTimePaginatedKlines(
   }
 
   const before = opts?.before && Number.isFinite(opts.before) && opts.before > 0 ? Math.floor(opts.before) : undefined;
-  const limit = Math.min(5500, Math.max(20, opts?.limit ?? 360));
-  const tfSec = INTERVAL_SECONDS[iv] ?? 900;
+  const limit = Math.min(2000, Math.max(1, opts?.limit ?? 500));
   const cacheKey = `${sym}:${iv}:${before ?? 'latest'}:${limit}`;
   const cached = paginatedKlineCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
@@ -1208,7 +1140,6 @@ export async function fetchAllTimePaginatedKlines(
       candles: cached.candles,
       hasMore: cached.hasMore,
       inceptionDate: cached.inceptionDate,
-      ...(cached.paxgBasis !== undefined ? { paxgBasis: cached.paxgBasis } : {}),
     };
   }
 
@@ -1217,11 +1148,10 @@ export async function fetchAllTimePaginatedKlines(
     candles: OhlcBar[];
     hasMore: boolean;
     inceptionDate?: string;
-    paxgBasis?: number;
   }) => {
     if (result.candles.length > 0) {
       paginatedKlineCache.set(cacheKey, {
-        expiresAt: Date.now() + (before ? 300_000 : 3500),
+        expiresAt: Date.now() + (before ? 300_000 : 800),
         ...result,
       });
     }
@@ -1229,406 +1159,117 @@ export async function fetchAllTimePaginatedKlines(
   };
 
   // =========================================================================
-  // 1. XAU/USD (Spot Gold CFD): Aug 2000 -> Live across ALL timeframes
-  // =========================================================================
-  if (spec.source === 'spot-cfd') {
-    const goldSpec = GOLD_INTERVAL_SPEC[iv];
-    if (!goldSpec) return { source: 'spot-cfd', candles: [], hasMore: false };
-    const xauOpen = isServerXauMarketOpen();
-
-    if (iv === '1d' || iv === '1w') {
-      const [dailyArchive, tvSpotDaily, spotInfo] = await Promise.all([
-        getYahooAllTimeDailyArchive('GC=F', 2),
-        !before ? fetchTradingViewGoldSpotBars(iv, 320) : Promise.resolve(null),
-        !before && xauOpen ? fetchLiveGoldCfdPriceWithProvider() : Promise.resolve(null),
-      ]);
-
-      if (dailyArchive.length > 0 || (tvSpotDaily && tvSpotDaily.length > 0)) {
-        let seriesBars =
-          dailyArchive.length > 0
-            ? iv === '1w'
-              ? aggregateDailyToWeekly(dailyArchive, 2)
-              : dailyArchive.map((b) => ({ ...b }))
-            : [];
-        if (tvSpotDaily && tvSpotDaily.length > 0) {
-          const tvEarliest = tvSpotDaily[0].time;
-          const olderArchive = seriesBars.filter((b) => b.time < tvEarliest);
-          if (olderArchive.length > 0) {
-            const seamDelta = Number((tvSpotDaily[0].open - olderArchive[olderArchive.length - 1].close).toFixed(2));
-            const alignedOlder =
-              Math.abs(seamDelta) > 0.01 && Math.abs(seamDelta) < tvSpotDaily[0].open * 0.25
-                ? shiftBarsUniformly(olderArchive, seamDelta, 2)
-                : olderArchive;
-            seriesBars = [...alignedOlder, ...tvSpotDaily];
-          } else {
-            seriesBars = tvSpotDaily.map((b) => ({ ...b }));
-          }
-          recordKnownGoldSpotPrice(seriesBars[seriesBars.length - 1]?.close);
-        } else if (!before && seriesBars.length > 0) {
-          const targetPrice = xauOpen
-            ? spotInfo?.price ?? null
-            : getKnownGoldSpotCloseFallback() ?? FRIDAY_REAL_CLOSE_GOLD;
-          if (targetPrice !== null) {
-            const last = seriesBars[seriesBars.length - 1];
-            const delta = Number((targetPrice - last.close).toFixed(2));
-            if (Math.abs(delta) > 0.005 && Math.abs(delta) < targetPrice * 0.15) {
-              seriesBars = shiftBarsUniformly(seriesBars, delta, 2);
-            }
-          }
-        }
-        const eligible = before ? seriesBars.filter((c) => c.time < before) : seriesBars;
-        const startIdx = Math.max(0, eligible.length - limit);
-        return storeAndReturn({
-          source:
-            tvSpotDaily && tvSpotDaily.length > 0
-              ? 'oanda-xauusd-spot'
-              : !xauOpen
-                ? 'yahoo-gcf-fri-close'
-                : spotInfo
-                  ? `yahoo-gcf+${spotInfo.provider}`
-                  : 'yahoo-gcf-inception',
-          candles: eligible.slice(startIdx),
-          hasMore: startIdx > 0,
-          inceptionDate: spec.inceptionLabel,
-        });
-      }
-    }
-
-    if (before) {
-      // First try recent real OANDA:XAUUSD Spot bars when paginating within recent intraday window
-      const recentWindowCutoffSec = Math.floor(Date.now() / 1000) - tfSec * 2200;
-      if (before >= recentWindowCutoffSec) {
-        const tvOlder = await fetchTradingViewGoldSpotBars(iv, Math.min(1200, limit), before);
-        if (tvOlder && tvOlder.length >= 10) {
-          return storeAndReturn({
-            source: 'oanda-xauusd-spot',
-            candles: tvOlder,
-            hasMore: true,
-            inceptionDate: spec.inceptionLabel,
-          });
-        }
-      }
-
-      // Try continuous PAXG/USDT Binance exchange archive (Aug 27, 2020 -> Live) calibrated to Spot Gold
-      const PAXG_LAUNCH_SEC = 1598486400;
-      if (before > PAXG_LAUNCH_SEC + tfSec) {
-        const endMs = (before - 1) * 1000;
-        const binanceHistLimit = Math.min(1000, limit);
-        const binanceHistUrls = [
-          `https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=${encodeURIComponent(
-            goldSpec.binanceInterval
-          )}&limit=${binanceHistLimit}&endTime=${endMs}`,
-          `https://data-api.binance.vision/api/v3/klines?symbol=PAXGUSDT&interval=${encodeURIComponent(
-            goldSpec.binanceInterval
-          )}&limit=${binanceHistLimit}&endTime=${endMs}`,
-        ];
-        for (const u of binanceHistUrls) {
-          const rows = await fetchJsonTimeout<Array<[number, string, string, string, string, string?]>>(u, 5500);
-          if (Array.isArray(rows) && rows.length > 0) {
-            const rawBars: OhlcBar[] = [];
-            for (const row of rows) {
-              const tSec = Math.floor(Number(row[0]) / 1000);
-              const open = Number(row[1]);
-              const high = Number(row[2]);
-              const low = Number(row[3]);
-              const close = Number(row[4]);
-              const volume = row[5] !== undefined ? Number(row[5]) : undefined;
-              if (tSec < before && [tSec, open, high, low, close].every(Number.isFinite)) {
-                rawBars.push({ time: tSec, open, high, low, close, volume });
-              }
-            }
-            let candles = normalizeUtcGoldBars(rawBars, goldSpec.sec, limit);
-            if (candles.length > 0) {
-              let shift =
-                lastPaxgSpotBasisCache.updatedAt > Date.now() - 300_000
-                  ? lastPaxgSpotBasisCache.offset
-                  : 0;
-              if (Math.abs(shift) <= 0.01) {
-                const latestPaxgRows = await fetchJsonTimeout<Array<[number, string, string, string, string]>>(
-                  'https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=5m&limit=2',
-                  3200
-                );
-                const latestPaxgClose =
-                  Array.isArray(latestPaxgRows) && latestPaxgRows.length > 0
-                    ? Number(latestPaxgRows[latestPaxgRows.length - 1][4])
-                    : NaN;
-                const spotTarget = xauOpen
-                  ? (await fetchLiveGoldCfdPriceWithProvider())?.price ?? null
-                  : getKnownGoldSpotCloseFallback() ?? FRIDAY_REAL_CLOSE_GOLD;
-                if (spotTarget !== null && Number.isFinite(latestPaxgClose) && latestPaxgClose > 0) {
-                  const calibrated = Number((spotTarget - latestPaxgClose).toFixed(2));
-                  if (Math.abs(calibrated) > 0.01 && Math.abs(calibrated) < spotTarget * 0.25) {
-                    shift = calibrated;
-                    lastPaxgSpotBasisCache = { offset: shift, updatedAt: Date.now() };
-                  }
-                }
-              }
-              if (Math.abs(shift) > 0.01) {
-                candles = shiftBarsUniformly(candles, shift, 2);
-              }
-              return storeAndReturn({
-                source: 'paxg-gold-archive',
-                candles,
-                hasMore: true, // Pre-Aug 2020 seamlessly continues via GC=F Aug 2000 archive
-                inceptionDate: spec.inceptionLabel,
-                paxgBasis: shift,
-              });
-            }
-          }
-        }
-      }
-
-      const tdOlder = await fetchTwelveDataBars('XAUUSD', iv, 2, limit, before);
-      if (tdOlder && tdOlder.length > 0) {
-        return storeAndReturn({
-          source: 'twelvedata-xauusd',
-          candles: tdOlder,
-          hasMore: true,
-          inceptionDate: spec.inceptionLabel,
-        });
-      }
-      const fhOlder = await fetchFinnhubForexBars('XAUUSD', iv, 2, before);
-      if (fhOlder && fhOlder.length > 0) {
-        return storeAndReturn({
-          source: 'finnhub-oanda-xauusd',
-          candles: fhOlder,
-          hasMore: true,
-          inceptionDate: spec.inceptionLabel,
-        });
-      }
-
-      return { source: 'spot-cfd', candles: [], hasMore: false, inceptionDate: spec.inceptionLabel };
-    }
-
-    // Check TwelveData / Finnhub real XAU/USD OHLC feeds first when API keys are configured
-    const tdLive = await fetchTwelveDataBars('XAUUSD', iv, 2, limit);
-    if (tdLive && tdLive.length >= 10) {
-      const alignedTd = tdLive.slice(-limit);
-      recordKnownGoldSpotPrice(alignedTd[alignedTd.length - 1]?.close);
-      return storeAndReturn({
-        source: 'twelvedata-xauusd',
-        candles: alignedTd,
-        hasMore: true,
-        inceptionDate: spec.inceptionLabel,
-      });
-    }
-    const fhLive = await fetchFinnhubForexBars('XAUUSD', iv, 2);
-    if (fhLive && fhLive.length >= 10) {
-      const alignedFh = fhLive.slice(-limit);
-      recordKnownGoldSpotPrice(alignedFh[alignedFh.length - 1]?.close);
-      return storeAndReturn({
-        source: 'finnhub-oanda-xauusd',
-        candles: alignedFh,
-        hasMore: true,
-        inceptionDate: spec.inceptionLabel,
-      });
-    }
-
-    // Primary keyless live Spot XAU/USD OHLC feed: OANDA:XAUUSD (authentic spot prices & wicks)
-    const [tvSpotBars, spotInfo] = await Promise.all([
-      fetchTradingViewGoldSpotBars(iv, Math.min(1200, Math.max(limit, 360))),
-      xauOpen ? fetchLiveGoldCfdPriceWithProvider() : Promise.resolve(null),
-    ]);
-
-    if (tvSpotBars && tvSpotBars.length >= 15) {
-      const candles = tvSpotBars.slice(-limit);
-      const lastSpotBar = candles[candles.length - 1];
-      if (lastSpotBar) {
-        recordKnownGoldSpotPrice(lastSpotBar.close);
-      }
-      return storeAndReturn({
-        source: xauOpen ? 'oanda-xauusd-spot' : 'oanda-xauusd-fri-close',
-        candles,
-        hasMore: true,
-        inceptionDate: spec.inceptionLabel,
-      });
-    }
-
-    // Fallback intraday chunk for XAUUSD: PAXGUSDT / Bybit XAUTUSDT / GC=F calibrated to live Spot FX quote
-    const fetchLimit = Math.min(1000, Math.max(limit + 30, 380));
-    const fetchPaxgLatest = async (): Promise<Array<[number, string, string, string, string, string?]> | null> => {
-      const paxgUrls = [
-        `https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=${encodeURIComponent(
-          goldSpec.binanceInterval
-        )}&limit=${fetchLimit}`,
-        `https://data-api.binance.vision/api/v3/klines?symbol=PAXGUSDT&interval=${encodeURIComponent(
-          goldSpec.binanceInterval
-        )}&limit=${fetchLimit}`,
-      ];
-      for (const u of paxgUrls) {
-        const rows = await fetchJsonTimeout<Array<[number, string, string, string, string, string?]>>(u, 5200);
-        if (Array.isArray(rows) && rows.length >= 10) return rows;
-      }
-      return null;
-    };
-
-    const paxgRes = await fetchPaxgLatest();
-    const bybitRes =
-      !paxgRes
-        ? await fetchJsonTimeout<{
-            retCode?: number;
-            result?: { list?: Array<[string, string, string, string, string, string?]> };
-          }>(
-            `https://api.bybit.com/v5/market/kline?category=spot&symbol=XAUTUSDT&interval=${encodeURIComponent(
-              goldSpec.bybitInterval
-            )}&limit=${fetchLimit}`,
-            4200
-          )
-        : null;
-
-    const rawBars: OhlcBar[] = [];
-    let usedPaxg = false;
-    if (Array.isArray(paxgRes) && paxgRes.length >= 10) {
-      usedPaxg = true;
-      for (const row of paxgRes) {
-        const tMs = Number(row[0]);
-        const open = Number(row[1]);
-        const high = Number(row[2]);
-        const low = Number(row[3]);
-        const close = Number(row[4]);
-        const volume = row[5] !== undefined ? Number(row[5]) : undefined;
-        if ([tMs, open, high, low, close].every(Number.isFinite)) {
-          rawBars.push({ time: Math.floor(tMs / 1000), open, high, low, close, volume });
-        }
-      }
-    } else if (bybitRes?.retCode === 0 && Array.isArray(bybitRes.result?.list) && bybitRes.result.list.length >= 10) {
-      for (const row of bybitRes.result.list) {
-        const tMs = Number(row[0]);
-        const open = Number(row[1]);
-        const high = Number(row[2]);
-        const low = Number(row[3]);
-        const close = Number(row[4]);
-        const volume = row[5] !== undefined ? Number(row[5]) : undefined;
-        if ([tMs, open, high, low, close].every(Number.isFinite)) {
-          rawBars.push({ time: Math.floor(tMs / 1000), open, high, low, close, volume });
-        }
-      }
-    }
-
-    let candles = normalizeUtcGoldBars(rawBars, goldSpec.sec, limit);
-    const rawLatestClose = candles.length > 0 ? candles[candles.length - 1].close : null;
-    if (candles.length === 0) {
-      const yahooFallback = await fetchYahooBars('GC=F', iv, 2);
-      candles = yahooFallback.slice(-limit);
-    }
-    if (candles.length === 0) {
-      return { source: 'spot-cfd', candles: [], hasMore: false, inceptionDate: spec.inceptionLabel };
-    }
-
-    const targetClose = xauOpen
-      ? spotInfo?.price ?? null
-      : getKnownGoldSpotCloseFallback() ?? FRIDAY_REAL_CLOSE_GOLD;
-    if (targetClose !== null && candles.length > 0) {
-      const latest = candles[candles.length - 1];
-      const basis = Number((targetClose - latest.close).toFixed(2));
-      if (Math.abs(basis) > 0.005 && Math.abs(basis) < targetClose * 0.25) {
-        candles = shiftBarsUniformly(candles, basis, 2);
-      }
-    }
-
-    const paxgBasis =
-      usedPaxg && rawLatestClose !== null && candles.length > 0
-        ? Number((candles[candles.length - 1].close - rawLatestClose).toFixed(2))
-        : undefined;
-    if (paxgBasis !== undefined) {
-      lastPaxgSpotBasisCache = { offset: paxgBasis, updatedAt: Date.now() };
-    }
-
-    return storeAndReturn({
-      source: !xauOpen ? 'binance-paxg-fri-close' : spotInfo ? `${spotInfo.provider}-cfd-utc` : 'paxg-spot-utc',
-      candles,
-      hasMore: true,
-      inceptionDate: spec.inceptionLabel,
-      ...(paxgBasis !== undefined ? { paxgBasis } : {}),
-    });
-  }
-
-  // =========================================================================
-  // 2. Crypto (BTC back to Aug 2010, ETH 2015, XRP 2014, SOL 2020, BNB 2017)
+  // 1. Direct Binance Spot + Bybit Spot Fallback for 24/7 Crypto Pairs
   // =========================================================================
   if (spec.source === 'binance') {
-    if (iv === '1d' || iv === '1w') {
-      const dailyArchive = await getCryptoAllTimeDailyArchive(spec.ticker);
-      if (dailyArchive.length > 0) {
-        const seriesBars =
-          iv === '1w' ? aggregateDailyToWeekly(dailyArchive, spec.precision) : dailyArchive.map((b) => ({ ...b }));
-        if (!before) {
-          const liveSpot = await fetchSpotForKlineSymbol(sym);
-          if (typeof liveSpot === 'number' && seriesBars.length > 0) {
-            const last = seriesBars[seriesBars.length - 1];
-            if (Math.abs(liveSpot - last.close) < liveSpot * 0.08) {
-              last.close = liveSpot;
-              last.high = Number(Math.max(last.high, liveSpot).toFixed(spec.precision));
-              last.low = Number(Math.min(last.low, liveSpot).toFixed(spec.precision));
-            }
-          }
-        }
-        const eligible = before ? seriesBars.filter((b) => b.time < before) : seriesBars;
-        const startIdx = Math.max(0, eligible.length - limit);
+    const binanceBars = await fetchBinanceKlines(spec.ticker, iv, spec.precision, {
+      beforeSec: before,
+      limit,
+    });
+    if (binanceBars.length > 0) {
+      return storeAndReturn({
+        source: 'binance',
+        candles: binanceBars,
+        hasMore: binanceBars.length >= Math.min(20, limit),
+        inceptionDate: spec.inceptionLabel,
+      });
+    }
+    const bybitBars = await fetchBybitKlines(spec.ticker, iv, spec.precision, {
+      beforeSec: before,
+      limit,
+    });
+    if (bybitBars.length > 0) {
+      return storeAndReturn({
+        source: 'bybit',
+        candles: bybitBars,
+        hasMore: bybitBars.length >= Math.min(20, limit),
+        inceptionDate: spec.inceptionLabel,
+      });
+    }
+    const primeFallback = await fetchPrimeXbtBars(sym, iv, { beforeSec: before, limit });
+    if (primeFallback.length > 0) {
+      return storeAndReturn({
+        source: 'primexbt',
+        candles: primeFallback,
+        hasMore: primeFallback.length >= Math.min(20, limit),
+        inceptionDate: spec.inceptionLabel,
+      });
+    }
+  }
+
+  // =========================================================================
+  // 2. Spot Metals, Forex, Commodities & Major Indices
+  //    Finnhub/TwelveData (when keys set) -> TradingView OANDA -> PrimeXBT -> Yahoo
+  // =========================================================================
+  if (spec.source === 'primexbt') {
+    if (TD_SYMBOL_MAP[sym] || FH_SYMBOL_MAP[sym]) {
+      const tdForex = await fetchTwelveDataBars(sym, iv, spec.precision, limit, before);
+      if (tdForex && tdForex.length >= 10) {
+        if (sym === 'XAUUSD' && !before) recordKnownGoldSpotPrice(tdForex[tdForex.length - 1].close);
         return storeAndReturn({
-          source: sym === 'BTCUSDT' ? 'btc-alltime-archive' : 'crypto-alltime-archive',
-          candles: eligible.slice(startIdx),
-          hasMore: startIdx > 0,
+          source: 'twelvedata-fx',
+          candles: tdForex.slice(-limit),
+          hasMore: true,
+          inceptionDate: spec.inceptionLabel,
+        });
+      }
+      const fhForex = await fetchFinnhubForexBars(sym, iv, spec.precision, before);
+      if (fhForex && fhForex.length >= 10) {
+        if (sym === 'XAUUSD' && !before) recordKnownGoldSpotPrice(fhForex[fhForex.length - 1].close);
+        return storeAndReturn({
+          source: 'finnhub-oanda-fx',
+          candles: fhForex.slice(-limit),
+          hasMore: true,
           inceptionDate: spec.inceptionLabel,
         });
       }
     }
 
-    const fetchBinancePage = async (endTimeMs?: number): Promise<OhlcBar[]> => {
-      const endQs = endTimeMs !== undefined ? `&endTime=${endTimeMs}` : '';
-      const binanceReqLimit = Math.min(1000, limit);
-      const urls = [
-        `https://api.binance.com/api/v3/klines?symbol=${spec.ticker}&interval=${iv}&limit=${binanceReqLimit}${endQs}`,
-        `https://data-api.binance.vision/api/v3/klines?symbol=${spec.ticker}&interval=${iv}&limit=${binanceReqLimit}${endQs}`,
-      ];
-      for (const u of urls) {
-        const rows = await fetchJsonTimeout<Array<[number, string, string, string, string, string?]>>(u, 5500);
-        if (Array.isArray(rows)) {
-          const parsed: OhlcBar[] = [];
-          for (const d of rows) {
-            const t = Math.floor(Number(d[0]) / 1000);
-            const open = Number(d[1]);
-            const high = Number(d[2]);
-            const low = Number(d[3]);
-            const close = Number(d[4]);
-            const volume = d[5] !== undefined ? Number(d[5]) : undefined;
-            if ((!before || t < before) && [t, open, high, low, close].every(Number.isFinite)) {
-              parsed.push({
-                time: t,
-                open,
-                high,
-                low,
-                close,
-                ...(volume !== undefined && Number.isFinite(volume) ? { volume } : {}),
-              });
+    if (sym === 'XAUUSD' && iv !== '1d' && iv !== '1w') {
+      const tvXau = await fetchTradingViewGoldSpotBars(iv, limit, before, 'OANDA:XAUUSD');
+      if (tvXau && tvXau.length >= 20) {
+        if (!before) {
+          const sq = await fetchSwissquoteXauBidAsk();
+          if (sq && Number.isFinite(sq.mid) && sq.mid > 500) {
+            const last = tvXau[tvXau.length - 1];
+            if (Math.abs(sq.mid - last.close) < sq.mid * 0.02) {
+              last.close = sq.mid;
+              last.high = Number(Math.max(last.high, sq.mid).toFixed(2));
+              last.low = Number(Math.min(last.low, sq.mid).toFixed(2));
             }
           }
-          return parsed;
+          recordKnownGoldSpotPrice(tvXau[tvXau.length - 1].close);
         }
+        return storeAndReturn({
+          source: 'oanda-ws',
+          candles: tvXau.slice(-limit),
+          hasMore: true,
+          inceptionDate: spec.inceptionLabel,
+        });
       }
-      return [];
-    };
+    }
 
-    const endMs = before ? (before - 1) * 1000 : undefined;
-    const binanceBatch = await fetchBinancePage(endMs);
-    if (binanceBatch.length > 0) {
-      const hasPreBinanceHistory =
-        sym === 'BTCUSDT' || sym === 'ETHUSDT' || sym === 'XRPUSDT';
+    const primeBars = await fetchPrimeXbtBars(sym, iv, {
+      beforeSec: before,
+      limit,
+    });
+    if (primeBars.length > 0) {
+      if (sym === 'XAUUSD' && !before) {
+        recordKnownGoldSpotPrice(primeBars[primeBars.length - 1].close);
+      }
       return storeAndReturn({
-        source: 'binance',
-        candles: binanceBatch,
-        hasMore: binanceBatch.length >= Math.min(1000, limit) || hasPreBinanceHistory,
+        source: 'primexbt',
+        candles: primeBars,
+        hasMore: primeBars.length >= Math.min(20, limit),
         inceptionDate: spec.inceptionLabel,
       });
     }
-
-    return { source: 'binance', candles: [], hasMore: false, inceptionDate: spec.inceptionLabel };
   }
 
   // =========================================================================
-  // 3. Yahoo Stocks / Indices / Forex / Silver / Crude Oil
+  // 3. Yahoo Stocks / Additional Indices / Last-Resort Spot-Calibrated Fallback
   // =========================================================================
-  const dailyTicker = spec.dailyTicker ?? spec.ticker;
+  const dailyTicker = spec.dailyTicker ?? spec.yahooTicker ?? spec.ticker;
   if (iv === '1d' || iv === '1w') {
     const [dailyArchive, liveSpot] = await Promise.all([
       getYahooAllTimeDailyArchive(dailyTicker, spec.precision),
@@ -1684,7 +1325,7 @@ export async function fetchAllTimePaginatedKlines(
   let cachedIntraday = paginatedKlineCache.get(fullIntradayKey);
   if (!cachedIntraday || cachedIntraday.expiresAt <= Date.now()) {
     const [rawBars, liveSpot] = await Promise.all([
-      fetchYahooBars(spec.ticker, iv, spec.precision),
+      fetchYahooBars(spec.yahooTicker ?? spec.ticker, iv, spec.precision),
       fetchSpotForKlineSymbol(sym),
     ]);
     let bars = rawBars;

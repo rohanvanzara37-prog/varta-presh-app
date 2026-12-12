@@ -3713,7 +3713,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               ) : !vipSignal.actionable ? (
                 <>
                   <Lock className="h-3.5 w-3.5 text-white shrink-0" />
-                  <span className="font-medium truncate max-w-[240px] sm:max-w-none">
+                  <span className="font-medium truncate max-w-full">
                     WAIT FOR 5/8 TREND ({vipSignal.confluenceCount}/8)
                   </span>
                 </>

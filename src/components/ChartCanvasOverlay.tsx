@@ -9,6 +9,7 @@ import {
   calcLiquidityMagnetZones,
   calcLuxAlgoEngine,
   calcOrbAndExhaustion,
+  calcRsiDivergenceEngine,
   calcSupertrendSeries,
   calcVwapBandsSeries,
   computeVisibleVolumeProfile,
@@ -20,6 +21,7 @@ import {
   type LiveTickDeltaEntry,
   type LuxAlgoEngineOutput,
   type OrbExhaustionOutput,
+  type RsiDivergenceItem,
   type SupertrendPoint,
   type TerminalCandle,
   type VolumeProfileBucket,
@@ -104,6 +106,8 @@ interface ChartCanvasOverlayProps {
   showLiquidityHeatmap?: boolean;
   showHtfZones?: boolean;
   showOrbExhaustion?: boolean;
+  showSmcLite?: boolean;
+  showRsiDivergence?: boolean;
   liveDeltaMap?: Map<number, LiveTickDeltaEntry>;
   liveDeltaVersion?: number;
   focusMode?: boolean;
@@ -170,6 +174,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
   const magnetCacheRef = useRef<{ key: string; data: LiquidityMagnetPool[] } | null>(null);
   const htfZoneCacheRef = useRef<{ key: string; data: HtfKeyZoneItem[] } | null>(null);
   const orbCacheRef = useRef<{ key: string; data: OrbExhaustionOutput } | null>(null);
+  const rsiDivCacheRef = useRef<{ key: string; data: RsiDivergenceItem[] } | null>(null);
   const textWidthCacheRef = useRef<Map<string, number>>(new Map());
   const cachedFontKeyRef = useRef<string>('');
 
@@ -208,6 +213,8 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       showLiquidityHeatmap = false,
       showHtfZones = false,
       showOrbExhaustion = false,
+      showSmcLite = false,
+      showRsiDivergence = false,
       liveDeltaMap,
       liveDeltaVersion = 0,
       focusMode = false,
@@ -290,7 +297,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       return;
     }
     const isLight = themeMode === 'light';
-    const plotRight = Math.max(40, width - 2);
+    const plotRight = Math.max(40, width);
     const placedBoxes: PlacedBox[] = [];
     const usedRightYs: number[] = [];
     let aiEntryHitBox: PlacedBox | null = null;
@@ -335,14 +342,53 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       return Number(y);
     };
 
+    const visLogicalRange = ts.getVisibleLogicalRange();
     const toX = (time: UTCTimestamp): number | null => {
       const x = ts.timeToCoordinate(time);
       if (x !== null && Number.isFinite(Number(x))) return Number(x);
       if (candles.length > 0) {
-        const lastBar = candles[candles.length - 1];
-        const logical = candles.length - 1 + (Number(time) - Number(lastBar.time)) / stepSec;
+        const target = Number(time);
+        let logical: number;
+        const firstT = Number(candles[0].time);
+        const lastIdx = candles.length - 1;
+        const lastT = Number(candles[lastIdx].time);
+        if (target <= firstT) {
+          logical = (target - firstT) / stepSec;
+        } else if (target >= lastT) {
+          logical = lastIdx + (target - lastT) / stepSec;
+        } else {
+          let lo = 0;
+          let hi = lastIdx;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            const mt = Number(candles[mid].time);
+            if (mt === target) {
+              lo = mid;
+              hi = mid;
+              break;
+            }
+            if (mt < target) lo = mid + 1;
+            else hi = mid - 1;
+          }
+          if (lo === hi) {
+            logical = lo;
+          } else {
+            const i0 = Math.max(0, hi);
+            const i1 = Math.min(lastIdx, lo);
+            const t0 = Number(candles[i0].time);
+            const t1 = Number(candles[i1].time);
+            const frac = t1 > t0 ? (target - t0) / (t1 - t0) : 0;
+            logical = i0 + frac;
+          }
+        }
         const lx = ts.logicalToCoordinate(logical as never);
         if (lx !== null && Number.isFinite(Number(lx))) return Number(lx);
+        if (visLogicalRange) {
+          const span = visLogicalRange.to - visLogicalRange.from;
+          if (span > 1e-6) {
+            return ((logical - visLogicalRange.from) / span) * width;
+          }
+        }
       }
       return null;
     };
@@ -439,7 +485,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       const latestCandle = candles.length > 0 ? candles[candles.length - 1] : null;
       const seriesCacheKey = `${symbol}:${timeframe}:${candles.length}:${latestCandle?.time ?? 0}:${latestCandle?.high ?? 0}:${latestCandle?.low ?? 0}:${latestCandle?.close ?? 0}`;
 
-      // 0. Trading Sessions / Killzones (Asian, London, New York boxes)
+      // 0. ICT Killzones & Previous Session High/Low (Asian 00-05, London 08-11, NY 13-16 UTC)
       if (showKillzones && candles.length >= 6 && timeframe !== '1d' && timeframe !== '1w') {
         const range = ts.getVisibleLogicalRange();
         const fromIdx = range ? Math.max(0, Math.floor(range.from) - 10) : Math.max(0, candles.length - 180);
@@ -447,6 +493,8 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
 
         interface KillzoneBucket {
           id: string;
+          kind: 'asia' | 'ldn' | 'ny';
+          shortName: string;
           label: string;
           color: string;
           bg: string;
@@ -454,32 +502,48 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           endT: UTCTimestamp;
           high: number;
           low: number;
+          inVisibleRange: boolean;
         }
         const kzMap = new Map<string, KillzoneBucket>();
-        for (let i = fromIdx; i <= toIdx; i += 1) {
+        const kzOrder: KillzoneBucket[] = [];
+
+        for (let i = 0; i < candles.length; i += 1) {
           const bar = candles[i];
           const dt = new Date(Number(bar.time) * 1000);
           const dayKey = dt.toISOString().slice(0, 10);
           const utcH = dt.getUTCHours();
 
-          let kzSpec: { key: string; label: string; color: string; bg: string } | null = null;
+          let kzSpec: {
+            key: string;
+            kind: 'asia' | 'ldn' | 'ny';
+            shortName: string;
+            label: string;
+            color: string;
+            bg: string;
+          } | null = null;
           if (utcH >= 0 && utcH < 5) {
             kzSpec = {
               key: `asia:${dayKey}`,
+              kind: 'asia',
+              shortName: 'Asia',
               label: 'ASIA KZ',
               color: '#F59E0B',
               bg: isLight ? 'rgba(245, 158, 11, 0.08)' : 'rgba(245, 158, 11, 0.10)',
             };
-          } else if (utcH >= 7 && utcH < 10) {
+          } else if (utcH >= 8 && utcH < 11) {
             kzSpec = {
               key: `ldn:${dayKey}`,
+              kind: 'ldn',
+              shortName: 'LDN',
               label: 'LDN KZ',
               color: '#0284C7',
               bg: isLight ? 'rgba(2, 132, 199, 0.08)' : 'rgba(56, 189, 248, 0.10)',
             };
-          } else if (utcH >= 12 && utcH < 16) {
+          } else if (utcH >= 13 && utcH < 16) {
             kzSpec = {
               key: `ny:${dayKey}`,
+              kind: 'ny',
+              shortName: 'NY',
               label: 'NY KZ',
               color: '#10B981',
               bg: isLight ? 'rgba(16, 185, 129, 0.08)' : 'rgba(16, 185, 129, 0.10)',
@@ -487,10 +551,13 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           }
           if (!kzSpec) continue;
 
+          const isVis = i >= fromIdx && i <= toIdx;
           const existing = kzMap.get(kzSpec.key);
           if (!existing) {
-            kzMap.set(kzSpec.key, {
+            const bucket: KillzoneBucket = {
               id: kzSpec.key,
+              kind: kzSpec.kind,
+              shortName: kzSpec.shortName,
               label: kzSpec.label,
               color: kzSpec.color,
               bg: kzSpec.bg,
@@ -498,15 +565,20 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
               endT: bar.time,
               high: bar.high,
               low: bar.low,
-            });
+              inVisibleRange: isVis,
+            };
+            kzMap.set(kzSpec.key, bucket);
+            kzOrder.push(bucket);
           } else {
             existing.endT = bar.time;
             if (bar.high > existing.high) existing.high = bar.high;
             if (bar.low < existing.low) existing.low = bar.low;
+            if (isVis) existing.inVisibleRange = true;
           }
         }
 
-        for (const kz of kzMap.values()) {
+        for (const kz of kzOrder) {
+          if (!kz.inVisibleRange) continue;
           const x1 = toX(kz.startT);
           const x2Raw = toX(kz.endT);
           const y1 = toY(kz.high);
@@ -539,6 +611,59 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
               kz.color,
               { fontSize: 7.5, checkCollision: false }
             );
+          }
+        }
+
+        // Previous completed session High / Low horizontal reference lines
+        const latestBar = candles[candles.length - 1];
+        const latestUtcH = latestBar ? new Date(Number(latestBar.time) * 1000).getUTCHours() : -1;
+        const latestDayKey = latestBar ? new Date(Number(latestBar.time) * 1000).toISOString().slice(0, 10) : '';
+        const sessionKinds: Array<{ kind: 'asia' | 'ldn' | 'ny'; activeNow: boolean }> = [
+          { kind: 'asia', activeNow: latestUtcH >= 0 && latestUtcH < 5 },
+          { kind: 'ldn', activeNow: latestUtcH >= 8 && latestUtcH < 11 },
+          { kind: 'ny', activeNow: latestUtcH >= 13 && latestUtcH < 16 },
+        ];
+
+        for (const sk of sessionKinds) {
+          const matches = kzOrder.filter((k) => k.kind === sk.kind);
+          if (matches.length === 0) continue;
+          let prevSession = matches[matches.length - 1];
+          if (sk.activeNow && prevSession.id === `${sk.kind}:${latestDayKey}`) {
+            if (matches.length < 2) continue;
+            prevSession = matches[matches.length - 2];
+          }
+          const xStartRaw = toX(prevSession.endT);
+          const xStart = xStartRaw !== null ? Math.max(0, Math.min(plotRight - 40, xStartRaw)) : 0;
+          const levels = [
+            { tag: `Prev ${prevSession.shortName} H`, price: prevSession.high, color: prevSession.color },
+            { tag: `Prev ${prevSession.shortName} L`, price: prevSession.low, color: prevSession.color },
+          ];
+          for (const lv of levels) {
+            const py = toY(lv.price);
+            if (py === null || py < 10 || py > height - 10) continue;
+            ctx.save();
+            ctx.strokeStyle = lv.color;
+            ctx.globalAlpha = 0.78;
+            ctx.lineWidth = 1.05;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(xStart, py);
+            ctx.lineTo(plotRight, py);
+            ctx.stroke();
+            ctx.restore();
+
+            if (canPlaceRightTag(py, 15)) {
+              usedRightYs.push(py);
+              drawPillLabel(
+                `${lv.tag} ${lv.price.toFixed(precision)}`,
+                plotRight - 6,
+                py,
+                isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,22,38,0.92)',
+                lv.color,
+                lv.color,
+                { align: 'right', fontSize: 7.5 }
+              );
+            }
           }
         }
       }
@@ -638,7 +763,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           for (let i = start; i <= end; i += 1) {
             const pt = pts[i];
             const x = toX(pt.time);
-            if (x === null || x < -20 || x > plotRight + 20) continue;
+            if (x === null || x < -40 || x > plotRight + 40) continue;
             const yV = toY(pt.vwap);
             const yU1 = toY(pt.sd1Upper);
             const yL1 = toY(pt.sd1Lower);
@@ -821,7 +946,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             const x1 = toX(p1.time);
             const y1 = toY(p1.value);
             if (x0 === null || y0 === null || x1 === null || y1 === null) continue;
-            if (x1 < -15 || x0 > plotRight + 15) continue;
+            if (x1 < -40 || x0 > plotRight + 40) continue;
             ctx.strokeStyle = p1.trend === 1 ? '#10B981' : '#F43F5E';
             ctx.beginPath();
             if (p0.trend === p1.trend) {
@@ -835,19 +960,31 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           }
           ctx.restore();
 
-          // Render Buy / Sell reversal badges
+          // Render Buy / Sell reversal flip dots & badges
           for (let i = 0; i < pts.length; i += 1) {
             const p = pts[i];
             if (!p.signal) continue;
             const x = toX(p.time);
             if (x === null || x < 12 || x > plotRight - 14) continue;
+            const isBuy = p.signal === 'BUY';
+            const yBand = toY(p.value);
+            if (yBand !== null && yBand >= 8 && yBand <= height - 8) {
+              ctx.save();
+              ctx.fillStyle = isBuy ? '#10B981' : '#F43F5E';
+              ctx.strokeStyle = isLight ? '#FFFFFF' : '#0F172A';
+              ctx.lineWidth = 1.4;
+              ctx.beginPath();
+              ctx.arc(x, yBand, 3.2, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+              ctx.restore();
+            }
             const bar = candleMap.get(Number(p.time));
-            const anchorPrice = bar ? (p.signal === 'BUY' ? bar.low : bar.high) : p.value;
+            const anchorPrice = bar ? (isBuy ? bar.low : bar.high) : p.value;
             const y = toY(anchorPrice);
             if (y === null || y < 14 || y > height - 14) continue;
-            const isBuy = p.signal === 'BUY';
             drawPillLabel(
-              isBuy ? '▲ BUY' : '▼ SELL',
+              isBuy ? 'BUY' : 'SELL',
               x,
               isBuy ? y + 14 : y - 14,
               isBuy ? '#10B981' : '#F43F5E',
@@ -875,7 +1012,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             const p1 = cloud[i];
             const x0 = toX(p0.time);
             const x1 = toX(p1.time);
-            if (x0 === null || x1 === null || x1 < -20 || x0 > plotRight + 20) continue;
+            if (x0 === null || x1 === null || x1 < -40 || x0 > plotRight + 40) continue;
             const yU0 = toY(p0.upper);
             const yL0 = toY(p0.lower);
             const yU1 = toY(p1.upper);
@@ -953,7 +1090,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           // Draw auto Entry / SL / TP1 / TP2 levels for latest confirmed signal
           if (activeLevels) {
             const xStartRaw = toX(activeLevels.signalTime);
-            const xStart = xStartRaw !== null ? Math.max(8, Math.min(plotRight - 40, xStartRaw)) : Math.max(8, plotRight * 0.45);
+            const xStart = xStartRaw !== null ? Math.max(0, Math.min(plotRight - 40, xStartRaw)) : Math.max(0, plotRight * 0.45);
             const levelRows = [
               { label: 'ENTRY', price: activeLevels.entry, color: '#0284C7', dashed: false },
               { label: 'SL', price: activeLevels.sl, color: '#F43F5E', dashed: true },
@@ -1050,7 +1187,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           htfZoneCacheRef.current = htfCache;
         }
         for (const z of htfCache.data) {
-          const xStart = Math.max(8, Math.min(plotRight - 48, toX(z.startTime) ?? 8));
+          const xStart = Math.max(0, Math.min(plotRight - 48, toX(z.startTime) ?? 0));
           if (z.kind === 'EQ') {
             const yEq = toY(z.mid);
             if (yEq === null || yEq < 10 || yEq > height - 10) continue;
@@ -1123,7 +1260,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           const yTrapLow = toY(m.trapLow);
           const yTrapHigh = toY(m.trapHigh);
           if (yLine === null || yLine < 8 || yLine > height - 8) continue;
-          const xStart = Math.max(12, Math.min(plotRight - 56, toX(m.startTime) ?? 12));
+          const xStart = Math.max(0, Math.min(plotRight - 56, toX(m.startTime) ?? 0));
           const isBsl = m.kind === 'BSL';
           const accent = isBsl ? '#D97706' : '#0284C7';
           // Probable stop-hunt / reversal trap zone shaded band beyond the magnet pool
@@ -1181,7 +1318,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         }
         const orb = orbCache.data;
         if (orb.orbHigh !== null && orb.orbLow !== null) {
-          const xStart = Math.max(8, Math.min(plotRight - 42, (orb.sessionStartTime ? toX(orb.sessionStartTime) : null) ?? Math.max(8, plotRight - 140)));
+          const xStart = Math.max(0, Math.min(plotRight - 42, (orb.sessionStartTime ? toX(orb.sessionStartTime) : null) ?? Math.max(0, plotRight - 140)));
           const yH = toY(orb.orbHigh);
           const yL = toY(orb.orbLow);
           if (yH !== null && yL !== null) {
@@ -1245,7 +1382,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         }
       }
 
-      // 2. Visible Range Volume Profile (VPVR + Golden POC (Point of Control))
+      // 2. Visible Range Volume Profile (VPVR: 24-bucket blue/yellow bars, solid red POC, dashed VAH/VAL)
       if (showVolumeProfile && candles.length > 0) {
         const range = ts.getVisibleLogicalRange();
         const fromIdx = range ? Math.max(0, Math.floor(range.from)) : 0;
@@ -1286,55 +1423,63 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
 
             if (bearW > 0) {
               ctx.fillStyle = b.isPoc
-                ? 'rgba(245, 158, 11, 0.60)'
+                ? isLight ? 'rgba(234, 179, 8, 0.65)' : 'rgba(250, 204, 21, 0.62)'
                 : inValueArea
-                  ? 'rgba(244, 63, 94, 0.34)'
-                  : 'rgba(244, 63, 94, 0.16)';
+                  ? isLight ? 'rgba(234, 179, 8, 0.42)' : 'rgba(250, 204, 21, 0.40)'
+                  : isLight ? 'rgba(234, 179, 8, 0.22)' : 'rgba(250, 204, 21, 0.20)';
               ctx.fillRect(plotRight - bullW - bearW, y, bearW, h);
             }
             if (bullW > 0) {
               ctx.fillStyle = b.isPoc
-                ? 'rgba(245, 158, 11, 0.78)'
+                ? isLight ? 'rgba(37, 99, 235, 0.65)' : 'rgba(59, 130, 246, 0.65)'
                 : inValueArea
-                  ? 'rgba(16, 185, 129, 0.42)'
-                  : 'rgba(16, 185, 129, 0.20)';
+                  ? isLight ? 'rgba(37, 99, 235, 0.42)' : 'rgba(59, 130, 246, 0.42)'
+                  : isLight ? 'rgba(37, 99, 235, 0.22)' : 'rgba(59, 130, 246, 0.22)';
               ctx.fillRect(plotRight - bullW, y, bullW, h);
             }
           }
         }
 
         const vpMarkers = [
-          { label: 'POC', price: vp.pocPrice, color: '#F59E0B' },
-          { label: 'VAH', price: vp.vahPrice, color: '#0284C7' },
-          { label: 'VAL', price: vp.valPrice, color: '#0284C7' },
+          { label: 'POC', price: vp.pocPrice, color: '#EF4444' },
+          { label: 'VAH', price: vp.vahPrice, color: isLight ? '#2563EB' : '#60A5FA' },
+          { label: 'VAL', price: vp.valPrice, color: isLight ? '#2563EB' : '#60A5FA' },
         ];
         for (const m of vpMarkers) {
           if (m.price === null) continue;
           const py = toY(m.price);
           if (py !== null && py >= 6 && py <= height - 6) {
             ctx.save();
-            ctx.setLineDash(m.label === 'POC' ? [6, 4] : [3, 3]);
+            ctx.setLineDash(m.label === 'POC' ? [] : [4, 3]);
             ctx.strokeStyle = m.color;
-            ctx.lineWidth = m.label === 'POC' ? 1.5 : 0.85;
+            ctx.lineWidth = m.label === 'POC' ? 1.65 : 1.05;
             ctx.beginPath();
             ctx.moveTo(0, py);
             ctx.lineTo(plotRight, py);
             ctx.stroke();
             ctx.restore();
 
-            if (m.label === 'POC' && canPlaceRightTag(py, 18)) {
+            if (m.label === 'POC' && canPlaceRightTag(py, 16)) {
               usedRightYs.push(py);
-              const pocText = isCompactMobile
-                ? `POC (Point of Control) ${m.price.toFixed(precision)}`
-                : `POC (Point of Control) • ${m.price.toFixed(precision)}`;
               drawPillLabel(
-                pocText,
+                `POC ${m.price.toFixed(precision)}`,
                 plotRight - 6,
                 py - 10,
-                isLight ? 'rgba(255,251,235,0.98)' : 'rgba(17,22,33,0.94)',
-                '#F59E0B',
-                '#D97706',
+                isLight ? 'rgba(254,242,242,0.96)' : 'rgba(17,22,33,0.94)',
+                '#EF4444',
+                '#DC2626',
                 { align: 'right', fontSize: 8.5, checkCollision: false }
+              );
+            } else if ((m.label === 'VAH' || m.label === 'VAL') && canPlaceRightTag(py, 15)) {
+              usedRightYs.push(py);
+              drawPillLabel(
+                `${m.label} ${m.price.toFixed(precision)}`,
+                plotRight - 6,
+                py,
+                isLight ? 'rgba(239,246,255,0.95)' : 'rgba(15,22,38,0.92)',
+                m.color,
+                m.color,
+                { align: 'right', fontSize: 7.5 }
               );
             }
           }
@@ -1468,7 +1613,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           ctx.lineWidth = 2;
           ctx.setLineDash(isGolden ? [] : [8, 4]);
           ctx.beginPath();
-          ctx.moveTo(10, Math.round(y) + 0.5);
+          ctx.moveTo(0, Math.round(y) + 0.5);
           ctx.lineTo(plotRight, Math.round(y) + 0.5);
           ctx.stroke();
           ctx.restore();
@@ -1654,7 +1799,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
               ctx.lineWidth = isSelected ? 2.2 : 1.5;
               if (item.dashed) ctx.setLineDash([5, 4]);
               ctx.beginPath();
-              ctx.moveTo(8, y);
+              ctx.moveTo(0, y);
               ctx.lineTo(plotRight, y);
               ctx.stroke();
               ctx.restore();
@@ -1695,8 +1840,8 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             const ay2 = toY(item.p2);
             const fibStartX =
               ax1 !== null && ax2 !== null
-                ? Math.max(10, Math.min(ax1, ax2) - 10)
-                : Math.max(10, plotRight * 0.25);
+                ? Math.max(0, Math.min(ax1, ax2) - 10)
+                : Math.max(0, plotRight * 0.25);
 
             if (ax1 !== null && ay1 !== null && ax2 !== null && ay2 !== null) {
               ctx.save();
@@ -1803,7 +1948,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             if (x1 !== null && x2 !== null && y !== null && x2 >= 0 && x1 <= plotRight && y >= 6 && y <= height - 6) {
               const clampedX1 = Math.max(0, x1);
               const clampedX2 = Math.min(plotRight, x2);
-              if (clampedX2 - clampedX1 >= 10) {
+              if (clampedX2 - clampedX1 >= 4) {
                 ctx.save();
                 ctx.strokeStyle = isSelected ? '#F59E0B' : item.color;
                 ctx.lineWidth = isSelected ? 2.2 : item.label === 'CHoCH' ? 1.6 : 1.15;
@@ -1898,16 +2043,20 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         }
       }
 
-      // 3B. Legacy Non-Interactive Structure Rendering (used when autoDrawings prop is omitted)
+      // 3B. Structure Rendering (SMC Lite or Legacy when autoDrawings prop is omitted)
       if (structure) {
-        if (!hasUnifiedAutoDrawings && showBosChoch) {
+        if (showSmcLite || (!hasUnifiedAutoDrawings && showBosChoch)) {
           const obMitMap = new Map<number, ZoneMitigationItem>();
           for (const zm of zoneMitigations) {
             obMitMap.set(zm.tStart, zm);
           }
 
-          for (let i = 0; i < structure.orderBlocks.length; i += 1) {
-            const ob = structure.orderBlocks[i];
+          const obList = showSmcLite
+            ? structure.orderBlocks.filter((ob) => !ob.mitigated && !obMitMap.get(ob.startTime)?.mitigated).slice(-4)
+            : structure.orderBlocks;
+
+          for (let i = 0; i < obList.length; i += 1) {
+            const ob = obList[i];
             const mit = obMitMap.get(ob.startTime);
             const isMitigated = ob.mitigated || Boolean(mit?.mitigated);
             const x1 = toX(ob.startTime) ?? 0;
@@ -1923,33 +2072,39 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             ctx.fillStyle = isMitigated
               ? 'rgba(148, 163, 184, 0.06)'
               : isBull
-                ? 'rgba(5, 150, 105, 0.11)'
-                : 'rgba(220, 38, 38, 0.11)';
+                ? 'rgba(5, 150, 105, 0.12)'
+                : 'rgba(220, 38, 38, 0.12)';
             ctx.strokeStyle = isMitigated
               ? 'rgba(148, 163, 184, 0.25)'
               : isBull
-                ? 'rgba(5, 150, 105, 0.40)'
-                : 'rgba(220, 38, 38, 0.40)';
+                ? 'rgba(5, 150, 105, 0.45)'
+                : 'rgba(220, 38, 38, 0.45)';
             ctx.lineWidth = 1;
             ctx.fillRect(drawX1, drawY, Math.max(8, x2 - drawX1), drawH);
             ctx.strokeRect(drawX1, drawY, Math.max(8, x2 - drawX1), drawH);
 
             if (!isMitigated) {
-              const fillTag = mit && mit.fillPct > 0 ? `OB ${mit.fillPct}%` : 'OB';
+              const fillTag = showSmcLite
+                ? (isBull ? 'Bull OB' : 'Bear OB')
+                : (mit && mit.fillPct > 0 ? `OB ${mit.fillPct}%` : 'OB');
               drawPillLabel(
                 fillTag,
-                Math.min(plotRight - 36, drawX1 + 14),
+                Math.min(plotRight - 42, drawX1 + 10),
                 drawY + drawH / 2,
                 isLight ? 'rgba(255,255,255,0.94)' : 'rgba(13,17,23,0.88)',
                 isBull ? 'rgba(5, 150, 105, 0.65)' : 'rgba(220, 38, 38, 0.65)',
                 isBull ? '#089981' : '#F23645',
-                { align: 'left', fontSize: 8.5 }
+                { align: 'left', fontSize: 8 }
               );
             }
           }
 
-          for (let i = 0; i < structure.fvgs.length; i += 1) {
-            const fvg = structure.fvgs[i];
+          const fvgList = showSmcLite
+            ? structure.fvgs.filter((f) => !f.mitigated && !obMitMap.get(f.startTime)?.mitigated).slice(-4)
+            : structure.fvgs;
+
+          for (let i = 0; i < fvgList.length; i += 1) {
+            const fvg = fvgList[i];
             const mit = obMitMap.get(fvg.startTime);
             const isMitigated = fvg.mitigated || Boolean(mit?.mitigated);
             const x1 = toX(fvg.startTime) ?? 0;
@@ -1966,20 +2121,20 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             ctx.fillStyle = isMitigated
               ? 'rgba(148, 163, 184, 0.05)'
               : isBull
-                ? 'rgba(8, 153, 129, 0.09)'
-                : 'rgba(242, 54, 69, 0.09)';
+                ? 'rgba(8, 153, 129, 0.10)'
+                : 'rgba(242, 54, 69, 0.10)';
             ctx.fillRect(drawX1, drawY, drawW, drawH);
 
-            if (!isMitigated && drawH >= 9 && drawW >= 22) {
-              const fillTag = mit && mit.fillPct > 0 ? `FVG ${mit.fillPct}%` : 'FVG';
+            if (!isMitigated && drawH >= 7 && drawW >= 20) {
+              const fillTag = showSmcLite ? 'FVG' : (mit && mit.fillPct > 0 ? `FVG ${mit.fillPct}%` : 'FVG');
               drawPillLabel(
                 fillTag,
-                Math.min(plotRight - 36, drawX1 + 14),
+                Math.min(plotRight - 36, drawX1 + 10),
                 drawY + drawH / 2,
                 isLight ? 'rgba(255,255,255,0.92)' : 'rgba(13,17,23,0.88)',
                 isBull ? 'rgba(8, 153, 129, 0.55)' : 'rgba(242, 54, 69, 0.55)',
                 isBull ? '#089981' : '#F23645',
-                { align: 'left', fontSize: 8 }
+                { align: 'left', fontSize: 7.5 }
               );
             }
           }
@@ -1998,7 +2153,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             ctx.strokeStyle = lineColor;
             ctx.lineWidth = 1.5;
             ctx.beginPath();
-            ctx.moveTo(8, y);
+            ctx.moveTo(0, y);
             ctx.lineTo(plotRight, y);
             ctx.stroke();
             ctx.restore();
@@ -2171,9 +2326,10 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           }
         }
 
-        // 6. BOS / CHoCH Break Segments & Labels (legacy path)
-        if (!hasUnifiedAutoDrawings && showBosChoch) {
-          const breakStart = isCompactMobile ? Math.max(0, structure.breaks.length - 2) : 0;
+        // 6. BOS / CHoCH Break Segments & Labels (SMC Lite or legacy path)
+        if (showSmcLite || (!hasUnifiedAutoDrawings && showBosChoch)) {
+          const maxBreaks = showSmcLite ? (isCompactMobile ? 4 : 6) : (isCompactMobile ? 2 : structure.breaks.length);
+          const breakStart = Math.max(0, structure.breaks.length - maxBreaks);
           for (let i = breakStart; i < structure.breaks.length; i += 1) {
             const seg = structure.breaks[i];
             const x1 = toX(seg.t1);
@@ -2183,11 +2339,11 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             if (x2 < 0 || x1 > plotRight || y < 6 || y > height - 6) continue;
             const clampedX1 = Math.max(0, x1);
             const clampedX2 = Math.min(plotRight, x2);
-            if (clampedX2 - clampedX1 < 10) continue;
+            if (clampedX2 - clampedX1 < 4) continue;
 
             ctx.save();
             ctx.strokeStyle = seg.color;
-            ctx.lineWidth = seg.kind === 'CHoCH' ? 1.6 : 1.1;
+            ctx.lineWidth = seg.kind === 'CHoCH' ? 1.6 : 1.15;
             if (seg.kind !== 'CHoCH') ctx.setLineDash([4, 3]);
             ctx.beginPath();
             ctx.moveTo(clampedX1, y);
@@ -2223,6 +2379,66 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
               sw.color,
               sw.color,
               { fontSize: 8.5 }
+            );
+          }
+        }
+      }
+
+      // 7B. Auto RSI Divergence Trendlines (Thin 1.5px Dashed Lines + Semi-Transparent Bull/Bear Badges)
+      if (showRsiDivergence && candles.length >= 24) {
+        let divCache = rsiDivCacheRef.current;
+        if (!divCache || divCache.key !== seriesCacheKey) {
+          divCache = { key: seriesCacheKey, data: calcRsiDivergenceEngine(candles, 14, 4) };
+          rsiDivCacheRef.current = divCache;
+        }
+        for (const div of divCache.data) {
+          const x1 = toX(div.t1);
+          const y1 = toY(div.p1);
+          const x2 = toX(div.t2);
+          const y2 = toY(div.p2);
+          if (x1 === null || y1 === null || x2 === null || y2 === null) continue;
+          if ((x1 < -400 && x2 < -400) || (x1 > plotRight + 400 && x2 > plotRight + 400)) continue;
+
+          const isBull = div.kind === 'BULLISH';
+          const color = isBull ? '#10B981' : '#F43F5E';
+
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([4, 3]);
+          ctx.globalAlpha = 0.85;
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 0.9;
+          ctx.fillStyle = color;
+          ctx.strokeStyle = isLight ? '#FFFFFF' : '#0F172A';
+          ctx.lineWidth = 1.25;
+          for (const pt of [
+            { x: x1, y: y1 },
+            { x: x2, y: y2 },
+          ]) {
+            if (pt.x >= 0 && pt.x <= plotRight && pt.y >= 4 && pt.y <= height - 4) {
+              ctx.beginPath();
+              ctx.arc(pt.x, pt.y, 2.8, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+
+          if (x2 >= 8 && x2 <= plotRight - 8 && y2 >= 10 && y2 <= height - 10) {
+            drawPillLabel(
+              isBull ? 'Bull' : 'Bear',
+              Math.min(plotRight - 22, Math.max(22, x2)),
+              isBull ? Math.min(height - 10, y2 + 16) : Math.max(10, y2 - 16),
+              isBull ? 'rgba(16, 185, 129, 0.16)' : 'rgba(244, 63, 94, 0.16)',
+              isBull ? 'rgba(16, 185, 129, 0.45)' : 'rgba(244, 63, 94, 0.45)',
+              isBull ? (isLight ? '#059669' : '#34D399') : (isLight ? '#E11D48' : '#FB7185'),
+              { fontSize: 8 }
             );
           }
         }
@@ -2911,6 +3127,8 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     props.showLiquidityHeatmap,
     props.showHtfZones,
     props.showOrbExhaustion,
+    props.showSmcLite,
+    props.showRsiDivergence,
     props.liveDeltaVersion,
     props.focusMode,
     props.keyLevels,

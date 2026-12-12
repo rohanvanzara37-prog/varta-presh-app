@@ -7,7 +7,7 @@ export interface XauSpotResult {
   updatedAt: string;
 }
 
-const FALLBACK_XAU_USD = 2664.8;
+const FALLBACK_XAU_USD = 3729.28;
 
 /**
  * Fetches real live XAU/USD spot gold price from public CORS-friendly APIs.
@@ -153,10 +153,10 @@ export interface BtcSpotResult {
   updatedAt: string;
 }
 
-const FALLBACK_BTC_USD = 91850;
+const FALLBACK_BTC_USD = 47768;
 
 /**
- * Fetches live BTC/USD spot price from public CORS-friendly APIs with a safe fallback.
+ * Fetches live BTC/USD spot price from Binance/Bybit/Coinbase with safe fallback.
  */
 export async function fetchRealBtcPrice(): Promise<BtcSpotResult> {
   const nowLabel = new Date().toLocaleTimeString([], {
@@ -165,7 +165,71 @@ export async function fetchRealBtcPrice(): Promise<BtcSpotResult> {
     second: '2-digit',
   });
 
-  // Primary: Coinbase public spot endpoint
+  // Primary: Binance Spot bookTicker
+  for (const url of [
+    'https://api.binance.com/api/v3/ticker/bookTicker?symbol=BTCUSDT',
+    'https://data-api.binance.vision/api/v3/ticker/bookTicker?symbol=BTCUSDT',
+  ]) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3200);
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (res.ok) {
+        const json = (await res.json()) as { bidPrice?: string; askPrice?: string };
+        const bid = Number(json?.bidPrice);
+        const ask = Number(json?.askPrice);
+        if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 100 && ask >= bid) {
+          return {
+            priceUsd: Number(((bid + ask) * 0.5).toFixed(2)),
+            source: 'live',
+            provider: 'Binance Spot',
+            updatedAt: nowLabel,
+          };
+        }
+      }
+    } catch {
+      // try next
+    }
+  }
+
+  // Secondary: Bybit Spot v5 Ticker
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3200);
+    const res = await fetch('https://api.bybit.com/v5/market/tickers?category=spot&symbol=BTCUSDT', {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const json = (await res.json()) as {
+        retCode?: number;
+        result?: { list?: Array<{ lastPrice?: string; bid1Price?: string; ask1Price?: string }> };
+      };
+      const row = json?.retCode === 0 ? json.result?.list?.[0] : undefined;
+      if (row) {
+        const bid = Number(row.bid1Price);
+        const ask = Number(row.ask1Price);
+        const last = Number(row.lastPrice);
+        const px =
+          Number.isFinite(bid) && Number.isFinite(ask) && bid > 100 && ask >= bid
+            ? (bid + ask) * 0.5
+            : last;
+        if (Number.isFinite(px) && px > 100) {
+          return {
+            priceUsd: Number(px.toFixed(2)),
+            source: 'live',
+            provider: 'Bybit Spot',
+            updatedAt: nowLabel,
+          };
+        }
+      }
+    }
+  } catch {
+    // try Coinbase
+  }
+
+  // Tertiary: Coinbase public spot endpoint
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
@@ -177,7 +241,7 @@ export async function fetchRealBtcPrice(): Promise<BtcSpotResult> {
     if (res.ok) {
       const json = (await res.json()) as { data?: { amount?: string } };
       const parsed = Number(json?.data?.amount);
-      if (Number.isFinite(parsed) && parsed > 1000) {
+      if (Number.isFinite(parsed) && parsed > 100) {
         return {
           priceUsd: Number(parsed.toFixed(2)),
           source: 'live',
@@ -243,8 +307,18 @@ const TV_TO_BINANCE_INTERVAL: Record<string, string> = {
   W: '1w',
 };
 
+const TV_TO_BYBIT_INTERVAL: Record<string, string> = {
+  '1': '1',
+  '5': '5',
+  '15': '15',
+  '60': '60',
+  '240': '240',
+  D: 'D',
+  W: 'W',
+};
+
 /**
- * Fetches live OHLCV candlesticks from Binance public REST API for any BINANCE:* pair.
+ * Fetches live OHLCV candlesticks from Binance public REST API (with Bybit Spot fallback) for any BINANCE:* pair.
  */
 export async function fetchBinanceKlines(
   tvSymbol: string,
@@ -255,28 +329,54 @@ export async function fetchBinanceKlines(
   const pair = tvSymbol.replace('BINANCE:', '').trim().toUpperCase();
   const binanceInterval = TV_TO_BINANCE_INTERVAL[tvInterval] ?? '15m';
 
+  for (const endpoint of [
+    `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(pair)}&interval=${binanceInterval}&limit=${limit}`,
+    `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(pair)}&interval=${binanceInterval}&limit=${limit}`,
+  ]) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      const res = await fetch(endpoint, { signal: controller.signal });
+      clearTimeout(timer);
+
+      if (!res.ok) continue;
+      const raw = (await res.json()) as [number, string, string, string, string, string][];
+      if (!Array.isArray(raw) || raw.length < 15) continue;
+
+      return raw.map((row) => ({
+        timeLabel: new Date(row[0]).toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+        open: Number(row[1]),
+        high: Number(row[2]),
+        low: Number(row[3]),
+        close: Number(row[4]),
+        vol: Math.max(10, Math.min(100, Number(row[5]) * 4)),
+      }));
+    } catch {
+      // try next
+    }
+  }
+
+  const bybitIv = TV_TO_BYBIT_INTERVAL[tvInterval] ?? '15';
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4500);
     const res = await fetch(
-      `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(pair)}&interval=${binanceInterval}&limit=${limit}`,
+      `https://api.bybit.com/v5/market/kline?category=spot&symbol=${encodeURIComponent(pair)}&interval=${bybitIv}&limit=${limit}`,
       { signal: controller.signal }
     );
     clearTimeout(timer);
-
     if (!res.ok) return null;
-    const raw = (await res.json()) as [
-      number,
-      string,
-      string,
-      string,
-      string,
-      string,
-    ][];
-    if (!Array.isArray(raw) || raw.length < 15) return null;
-
-    return raw.map((row) => ({
-      timeLabel: new Date(row[0]).toLocaleTimeString([], {
+    const json = (await res.json()) as {
+      retCode?: number;
+      result?: { list?: Array<[string, string, string, string, string, string]> };
+    };
+    const rows = json?.retCode === 0 && Array.isArray(json.result?.list) ? [...json.result.list].reverse() : [];
+    if (rows.length < 15) return null;
+    return rows.map((row) => ({
+      timeLabel: new Date(Number(row[0])).toLocaleTimeString([], {
         hour: '2-digit',
         minute: '2-digit',
       }),

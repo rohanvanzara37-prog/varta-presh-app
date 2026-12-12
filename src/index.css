@@ -256,7 +256,7 @@
   .smc-chart-host {
     max-width: 100%;
     overflow: clip;
-    overscroll-behavior: none;
+    overscroll-behavior: contain;
     touch-action: none;
     background-color: var(--vp-canvas);
     user-select: none;
@@ -269,6 +269,7 @@
   .smc-chart-host canvas,
   .tv-lightweight-charts canvas {
     touch-action: none;
+    overscroll-behavior: contain;
   }
 }
 
