@@ -75,6 +75,7 @@ interface YahooChartResponse {
         regularMarketPrice?: number;
         chartPreviousClose?: number;
         previousClose?: number;
+        regularMarketVolume?: number;
       };
       timestamp?: number[];
       indicators?: {
@@ -90,18 +91,31 @@ interface YahooChartResponse {
   };
 }
 
-async function fetchYahooQuote(yahooSymbol: string, precision = 2): Promise<{ price: number; changePct: number } | null> {
+async function fetchYahooQuote(
+  yahooSymbol: string,
+  precision = 2
+): Promise<{ price: number; changePct: number; changePts?: number; volume?: number } | null> {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}?interval=1d&range=2d`;
   const data = await fetchJsonWithTimeout<YahooChartResponse>(url, 4500, {
     'User-Agent': 'Mozilla/5.0',
   });
-  const meta = data?.chart?.result?.[0]?.meta;
+  const result = data?.chart?.result?.[0];
+  const meta = result?.meta;
   const price = meta?.regularMarketPrice;
   const prev = meta?.chartPreviousClose ?? meta?.previousClose;
   if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) return null;
   const changePct =
     typeof prev === 'number' && prev > 0 ? Number((((price - prev) / prev) * 100).toFixed(2)) : 0;
-  return { price: Number(price.toFixed(precision)), changePct };
+  const changePts =
+    typeof prev === 'number' && prev > 0 ? Number((price - prev).toFixed(precision)) : undefined;
+  const quoteVols = result?.indicators?.quote?.[0]?.volume ?? [];
+  const lastBarVol = [...quoteVols].reverse().find((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  const metaVol =
+    typeof meta?.regularMarketVolume === 'number' && Number.isFinite(meta.regularMarketVolume) && meta.regularMarketVolume > 0
+      ? meta.regularMarketVolume
+      : undefined;
+  const volume = metaVol ?? lastBarVol;
+  return { price: Number(price.toFixed(precision)), changePct, changePts, volume };
 }
 
 async function fetchSwissquoteMid(instrument: 'XAU' | 'XAG' | 'EUR', precision = 2): Promise<number | null> {
@@ -1428,7 +1442,7 @@ async function startServer() {
 
   let allQuotesCache: {
     expiresAt: number;
-    quotes: Record<string, { price: number; changePct24h: number }>;
+    quotes: Record<string, { price: number; changePct24h: number; changePts24h?: number; volume24h?: number }>;
     updatedAt: string;
   } | null = null;
 
@@ -1439,7 +1453,7 @@ async function startServer() {
       return;
     }
 
-    const quotes: Record<string, { price: number; changePct24h: number }> = {};
+    const quotes: Record<string, { price: number; changePct24h: number; changePts24h?: number; volume24h?: number }> = {};
 
     const livePayload = await getLiveMarketsPayload();
     const idToSmc: Record<string, string> = {
@@ -1458,9 +1472,16 @@ async function startServer() {
     for (const ast of livePayload.assets) {
       const sym = idToSmc[ast.id];
       if (sym && Number.isFinite(ast.livePrice) && ast.livePrice > 0) {
+        const pct = Number.isFinite(ast.changePct24h) ? ast.changePct24h : 0;
+        const prec = KLINE_SYMBOL_MAP[sym]?.precision ?? 2;
+        const derivedPts =
+          pct !== 0 && 100 + pct !== 0
+            ? Number((ast.livePrice * (pct / (100 + pct))).toFixed(prec))
+            : 0;
         quotes[sym] = {
           price: ast.livePrice,
-          changePct24h: Number.isFinite(ast.changePct24h) ? ast.changePct24h : 0,
+          changePct24h: pct,
+          changePts24h: derivedPts,
         };
       }
     }
@@ -1476,25 +1497,35 @@ async function startServer() {
         );
         const param = encodeURIComponent(JSON.stringify(symsToFetch));
         const urls = [
-          `https://api.binance.com/api/v3/ticker/24hr?symbols=${param}`,
           `https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${param}`,
+          `https://api.binance.com/api/v3/ticker/24hr?symbols=${param}`,
         ];
         let loaded = false;
         for (const u of urls) {
-          const rows = await fetchJsonWithTimeout<Array<{ symbol?: string; lastPrice?: string; priceChangePercent?: string }>>(
-            u,
-            3200
-          );
+          const rows = await fetchJsonWithTimeout<
+            Array<{
+              symbol?: string;
+              lastPrice?: string;
+              priceChange?: string;
+              priceChangePercent?: string;
+              quoteVolume?: string;
+              volume?: string;
+            }>
+          >(u, 3200);
           if (Array.isArray(rows) && rows.length > 0) {
             for (const row of rows) {
               const s = row.symbol;
               const px = Number(row.lastPrice);
+              const pts = Number(row.priceChange);
               const pct = Number(row.priceChangePercent);
+              const vol = Number(row.quoteVolume ?? row.volume);
               if (s && Number.isFinite(px) && px > 0) {
                 const prec = KLINE_SYMBOL_MAP[s]?.precision ?? 2;
                 quotes[s] = {
                   price: Number(px.toFixed(prec)),
                   changePct24h: Number.isFinite(pct) ? Number(pct.toFixed(2)) : 0,
+                  changePts24h: Number.isFinite(pts) ? Number(pts.toFixed(prec)) : undefined,
+                  volume24h: Number.isFinite(vol) && vol > 0 ? vol : undefined,
                 };
               }
             }
@@ -1505,7 +1536,15 @@ async function startServer() {
         if (!loaded) {
           const bybit = await fetchJsonWithTimeout<{
             retCode?: number;
-            result?: { list?: Array<{ symbol?: string; lastPrice?: string; price24hPcnt?: string }> };
+            result?: {
+              list?: Array<{
+                symbol?: string;
+                lastPrice?: string;
+                price24hPcnt?: string;
+                turnover24h?: string;
+                volume24h?: string;
+              }>;
+            };
           }>('https://api.bybit.com/v5/market/tickers?category=spot', 3200);
           if (bybit?.retCode === 0 && Array.isArray(bybit.result?.list)) {
             const set = new Set(symsToFetch);
@@ -1513,11 +1552,18 @@ async function startServer() {
               if (!row.symbol || !set.has(row.symbol)) continue;
               const px = Number(row.lastPrice);
               const pct = Number(row.price24hPcnt) * 100;
+              const vol = Number(row.turnover24h ?? row.volume24h);
               if (Number.isFinite(px) && px > 0) {
                 const prec = KLINE_SYMBOL_MAP[row.symbol]?.precision ?? 2;
+                const pts =
+                  Number.isFinite(pct) && 100 + pct !== 0
+                    ? Number((px * (pct / (100 + pct))).toFixed(prec))
+                    : undefined;
                 quotes[row.symbol] = {
                   price: Number(px.toFixed(prec)),
                   changePct24h: Number.isFinite(pct) ? Number(pct.toFixed(2)) : 0,
+                  changePts24h: pts,
+                  volume24h: Number.isFinite(vol) && vol > 0 ? vol : undefined,
                 };
               }
             }
@@ -1530,7 +1576,12 @@ async function startServer() {
         const ticker = spec.dailyTicker ?? spec.yahooTicker ?? spec.ticker;
         const q = await fetchYahooQuote(ticker, spec.precision);
         if (q) {
-          quotes[sym] = { price: q.price, changePct24h: q.changePct };
+          quotes[sym] = {
+            price: q.price,
+            changePct24h: q.changePct,
+            ...(q.changePts !== undefined ? { changePts24h: q.changePts } : {}),
+            ...(q.volume !== undefined ? { volume24h: q.volume } : {}),
+          };
         }
       }),
     ]);
@@ -1557,9 +1608,17 @@ async function startServer() {
     };
 
     if (!isServerMarketOpen('XAUUSD')) {
+      const closedGoldPx = getKnownGoldSpotCloseFallback() ?? quotes['XAUUSD']?.price ?? FRIDAY_REAL_CLOSE_GOLD;
+      const closedGoldPct = quotes['XAUUSD']?.changePct24h ?? 0;
       quotes['XAUUSD'] = {
-        price: getKnownGoldSpotCloseFallback() ?? quotes['XAUUSD']?.price ?? FRIDAY_REAL_CLOSE_GOLD,
-        changePct24h: quotes['XAUUSD']?.changePct24h ?? 0,
+        price: closedGoldPx,
+        changePct24h: closedGoldPct,
+        changePts24h:
+          quotes['XAUUSD']?.changePts24h ??
+          (closedGoldPct !== 0 && 100 + closedGoldPct !== 0
+            ? Number((closedGoldPx * (closedGoldPct / (100 + closedGoldPct))).toFixed(2))
+            : 0),
+        volume24h: quotes['XAUUSD']?.volume24h,
       };
     }
 
