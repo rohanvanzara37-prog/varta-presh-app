@@ -1754,20 +1754,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
     };
 
+    let lastRenderedCoordSig = '';
+
     const syncAllOverlaysImmediate = () => {
       if (chartDisposed || chartApiRef.current !== chart) return;
       overlayRedrawRef.current?.();
       countdownSyncRef.current?.();
       tradeOverlaySyncRef.current?.();
       domSyncRef.current?.();
-      lastCoordSig = getCoordSignature();
+      const sig = getCoordSignature();
+      lastCoordSig = sig;
+      lastRenderedCoordSig = sig;
     };
 
     const stepCoordWatcher = () => {
       coordWatchRafId = null;
       if (chartDisposed || chartApiRef.current !== chart) return;
       const sig = getCoordSignature();
-      if (sig !== lastCoordSig) {
+      if (sig !== lastCoordSig || sig !== lastRenderedCoordSig) {
         syncAllOverlaysImmediate();
       }
       if (isChartInteracting || performance.now() < coordWatchUntil) {
@@ -1785,7 +1789,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     const scheduleOverlayTick = () => {
       if (chartDisposed || chartApiRef.current !== chart) return;
-      syncAllOverlaysImmediate();
       if (rafId !== null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
@@ -1826,6 +1829,40 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     let cachedDragRect: DOMRect | null = null;
     let isCrosshairTouchDragging = false;
     let isCrosshairMouseDragging = false;
+    let isVertTouchPanning = false;
+    let isVertMousePanning = false;
+    let panStartClientY = 0;
+    let panLastClientY = 0;
+    let panVertUnlocked = false;
+
+    const applyVerticalPricePan = (deltaY: number) => {
+      if (chartDisposed || chartApiRef.current !== chart || Math.abs(deltaY) < 0.25) return;
+      const pane = chart.paneSize(0);
+      const paneH = pane?.height || el.clientHeight;
+      if (!paneH || paneH <= 20) return;
+      const activeSeries =
+        chartVisualModeRef.current === 'line' ? lineModeSeriesRef.current : candleSeriesRef.current;
+      if (!activeSeries) return;
+      const ps = chart.priceScale('right');
+      const vr = ps.getVisibleRange();
+      if (!vr || !Number.isFinite(vr.from) || !Number.isFinite(vr.to) || vr.to <= vr.from) return;
+
+      const pTop = activeSeries.coordinateToPrice(0);
+      const pBot = activeSeries.coordinateToPrice(paneH);
+      let pricePerPx = (vr.to - vr.from) / paneH;
+      if (pTop !== null && pBot !== null && Number.isFinite(Number(pTop)) && Number.isFinite(Number(pBot))) {
+        const span = Number(pTop) - Number(pBot);
+        if (Number.isFinite(span) && Math.abs(span) > 0) {
+          pricePerPx = span / paneH;
+        }
+      }
+      const deltaP = deltaY * pricePerPx;
+      if (!Number.isFinite(deltaP) || deltaP === 0) return;
+      ps.setVisibleRange({
+        from: vr.from + deltaP,
+        to: vr.to + deltaP,
+      });
+    };
 
     const resolveChartPoint = (
       clientX: number,
@@ -1936,13 +1973,35 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       cachedDragRect = null;
       isCrosshairTouchDragging = false;
       isCrosshairMouseDragging = false;
+      isVertTouchPanning = false;
+      isVertMousePanning = false;
     };
 
     const handleCrosshairTouchStart = (e: TouchEvent) => {
       hasUserInteractedRef.current = true;
       isChartInteracting = true;
       kickCoordWatcher(500);
-      if (!crosshairEnabledRef.current || activeDrawToolRef.current !== 'none') return;
+      if (!crosshairEnabledRef.current || activeDrawToolRef.current !== 'none') {
+        if (e.touches.length === 1 && activeDrawToolRef.current === 'none') {
+          const rect = el.getBoundingClientRect();
+          const pane = chart.paneSize(0);
+          const paneW = pane?.width || Math.max(120, rect.width - 74);
+          const paneH = pane?.height || rect.height;
+          const lx = e.touches[0].clientX - rect.left;
+          const ly = e.touches[0].clientY - rect.top;
+          if (lx >= 0 && lx < paneW && ly >= 0 && ly < paneH) {
+            isVertTouchPanning = true;
+            panStartClientY = e.touches[0].clientY;
+            panLastClientY = e.touches[0].clientY;
+            panVertUnlocked = !chart.priceScale('right').options().autoScale;
+          } else {
+            isVertTouchPanning = false;
+          }
+        } else {
+          isVertTouchPanning = false;
+        }
+        return;
+      }
       if (e.touches.length !== 1) {
         isCrosshairTouchDragging = false;
         return;
@@ -1956,9 +2015,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
 
     const handleCrosshairTouchMove = (e: TouchEvent) => {
-      syncAllOverlaysImmediate();
-      kickCoordWatcher(500);
-      if (!isCrosshairTouchDragging) return;
+      if (!isCrosshairTouchDragging) {
+        if (e.touches.length !== 1 || crosshairEnabledRef.current || activeDrawToolRef.current !== 'none') {
+          isVertTouchPanning = false;
+        } else if (isVertTouchPanning) {
+          const cy = e.touches[0].clientY;
+          const dy = cy - panLastClientY;
+          panLastClientY = cy;
+          if (!panVertUnlocked && Math.abs(cy - panStartClientY) >= 6) {
+            panVertUnlocked = true;
+          }
+          if (panVertUnlocked) {
+            applyVerticalPricePan(dy);
+          }
+        }
+        scheduleOverlayTick();
+        kickCoordWatcher(450);
+        return;
+      }
       if (!crosshairEnabledRef.current || activeDrawToolRef.current !== 'none' || e.touches.length !== 1) {
         isCrosshairTouchDragging = false;
         cachedDragRect = null;
@@ -1972,6 +2046,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     const handleCrosshairTouchEnd = (e: TouchEvent) => {
       isChartInteracting = false;
+      isVertTouchPanning = false;
       kickCoordWatcher(450);
       if (!isCrosshairTouchDragging) {
         scheduleOverlayTick();
@@ -2003,13 +2078,39 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         isCrosshairMouseDragging = true;
         cachedDragRect = el.getBoundingClientRect();
         moveCrosshairAtClientPoint(e.clientX, e.clientY);
+        return;
+      }
+      if (e.pointerType === 'mouse' && e.button === 0 && !crosshairEnabledRef.current && activeDrawToolRef.current === 'none') {
+        const rect = el.getBoundingClientRect();
+        const pane = chart.paneSize(0);
+        const paneW = pane?.width || Math.max(120, rect.width - 74);
+        const paneH = pane?.height || rect.height;
+        const lx = e.clientX - rect.left;
+        const ly = e.clientY - rect.top;
+        if (lx >= 0 && lx < paneW && ly >= 0 && ly < paneH) {
+          isVertMousePanning = true;
+          panStartClientY = e.clientY;
+          panLastClientY = e.clientY;
+          panVertUnlocked = !chart.priceScale('right').options().autoScale;
+        }
       }
     };
 
     const handlePointerMove = (e: PointerEvent) => {
+      if (isVertMousePanning && e.pointerType === 'mouse' && !crosshairEnabledRef.current && activeDrawToolRef.current === 'none') {
+        const cy = e.clientY;
+        const dy = cy - panLastClientY;
+        panLastClientY = cy;
+        if (!panVertUnlocked && Math.abs(cy - panStartClientY) >= 5) {
+          panVertUnlocked = true;
+        }
+        if (panVertUnlocked) {
+          applyVerticalPricePan(dy);
+        }
+      }
       if (isChartInteracting) {
-        syncAllOverlaysImmediate();
-        kickCoordWatcher(500);
+        scheduleOverlayTick();
+        kickCoordWatcher(450);
       }
       if (!isCrosshairMouseDragging) return;
       if (!crosshairEnabledRef.current || activeDrawToolRef.current !== 'none') {
@@ -2024,6 +2125,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     const handlePointerUp = () => {
       isChartInteracting = false;
+      isVertMousePanning = false;
       kickCoordWatcher(450);
       if (isCrosshairMouseDragging) {
         if (hasPendingDragPoint) {
@@ -2076,7 +2178,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     chart.timeScale().subscribeVisibleLogicalRangeChange((logicalRange) => {
       if (chartDisposed || chartApiRef.current !== chart) return;
-      scheduleOverlayTick();
+      syncAllOverlaysImmediate();
       if (
         logicalRange &&
         logicalRange.from < 80 &&
@@ -5879,267 +5981,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 : 'flex-1 min-h-0 flex flex-col rounded-xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] shadow-[var(--vp-card-shadow)] overflow-clip w-full max-w-full min-w-0'
           }
         >
-          {/* Dedicated Responsive Full-Screen Header Bar */}
-          {isFullScreen && (
-            <div className="shrink-0 w-full max-w-full border-b border-[var(--vp-border)] bg-[var(--vp-surface)] px-1.5 sm:px-2.5 py-1.5 space-y-1.5">
-              <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-x-1.5 gap-y-1.5 min-w-0 w-full">
-                {/* Row 1 Left: Market + Live Price + Candle Countdown */}
-                <div className="order-1 flex flex-nowrap items-center gap-1 sm:gap-2 min-w-0 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setMarketPickerOpen(true)}
-                    aria-label="Select trading market"
-                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:border-[#10B981] px-1.5 sm:px-2 font-medium text-[11px] sm:text-xs text-[var(--vp-text)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                  >
-                    <span className={`h-2 w-2 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#059669]' : 'bg-slate-400'}`} />
-                    <span className="font-medium">{symbolMeta.shortLabel}</span>
-                    <ChevronDown className="h-3.5 w-3.5 text-[var(--vp-muted)] shrink-0" />
-                  </button>
-                  <span
-                    ref={fsHdrPriceRef}
-                    className="font-mono-tabular text-[11.5px] sm:text-sm font-medium whitespace-nowrap shrink-0 px-0.5 sm:px-1.5 py-0.5"
-                    style={{ color: isBullTick ? '#059669' : '#E11D48' }}
-                  >
-                    ${formatTerminalPrice(livePrice, symbolMeta.precision)}
-                  </span>
-                  <HeaderCountdownChip
-                    syncRef={headerCountdownSyncRef}
-                    symbol={symbol}
-                    timeframe={timeframe}
-                    latestBarTime={latestBarTime}
-                    latestBarRef={latestBarRef}
-                    currentTfLabel={currentTfLabel}
-                    isBullTick={isBullTick}
-                    isBullTickRef={isBullTickRef}
-                  />
-                </div>
-
-                {/* Wide Desktop inline timeframes (moved to third row below 1280px so mobile/landscape never clip) */}
-                <div
-                  role="group"
-                  aria-label="Full screen timeframe selector"
-                  className="hidden xl:inline-flex xl:order-2 items-center gap-1 shrink-0"
-                >
-                  {COMPACT_TIMEFRAMES.map((tf) => {
-                    const active = timeframe === tf.value;
-                    return (
-                      <button
-                        key={`in-chart-fs-xl-${tf.value}`}
-                        type="button"
-                        onClick={() => setTimeframe(tf.value)}
-                        aria-pressed={active}
-                        className={`rounded-lg px-2.5 py-1 min-h-[30px] text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                          active
-                            ? 'bg-slate-900 dark:bg-blue-600 text-white'
-                            : 'bg-slate-100 dark:bg-[#1E293B] border border-transparent dark:border-[#334155] text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-200 dark:hover:bg-[#334155] dark:hover:text-white'
-                        }`}
-                      >
-                        {tf.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Row 1 Right (next to 00:45 countdown on mobile/tablet, far right on xl): Settings + Exit Fullscreen */}
-                <div className="order-2 xl:order-4 flex items-center gap-1 sm:gap-1.5 shrink-0 ml-auto xl:ml-0">
-                  <button
-                    type="button"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setLayersOpen(false);
-                      setFxMenuOpen(false);
-                      setSettingsOpen(true);
-                    }}
-                    aria-label="Chart Settings"
-                    title="Chart Settings"
-                    className="inline-flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-lg sm:rounded-xl border border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#1E293B] text-slate-700 dark:text-white hover:bg-slate-100 dark:hover:bg-[#334155] cursor-pointer shrink-0"
-                  >
-                    <Settings className="h-3.5 sm:h-4 w-3.5 sm:w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={toggleFullScreen}
-                    aria-label="Exit Fullscreen"
-                    title="Exit Fullscreen"
-                    className="inline-flex h-7 w-7 sm:h-8 sm:w-auto sm:px-2.5 items-center justify-center gap-1 rounded-lg sm:rounded-xl border border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#1E293B] text-[11px] sm:text-xs font-medium text-slate-700 dark:text-white cursor-pointer shrink-0 whitespace-nowrap hover:bg-slate-100 dark:hover:bg-[#334155]"
-                  >
-                    <Minimize2 className="h-3.5 w-3.5 text-slate-700 dark:text-white shrink-0" />
-                    <span className="hidden sm:inline">Exit</span>
-                  </button>
-                </div>
-
-                {/* Row 2 on Mobile/Tablet (full width), inline on xl: Lot, SELL, BUY, fx, Tools, + */}
-                <div className="order-3 xl:order-3 w-full basis-full xl:w-auto xl:basis-auto flex items-center justify-between xl:justify-end gap-[3px] min-[380px]:gap-1 sm:gap-1.5 min-w-0">
-                  {!isDepleted && (
-                    <div className="flex items-center gap-[3px] min-[380px]:gap-1 sm:gap-1.5 min-w-0 shrink">
-                      <div className="inline-flex h-7 items-center rounded-lg border border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#1E293B] shrink-0 overflow-hidden">
-                        <button
-                          type="button"
-                          aria-label="Decrease lot size"
-                          onClick={() => handleStepCornerLot(-0.01)}
-                          className="h-7 w-4 min-[380px]:w-5 sm:w-6 flex items-center justify-center text-[11px] sm:text-xs font-medium text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer shrink-0"
-                        >
-                          −
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Select Lot Size"
-                          onClick={() => setLotPopupOpen(true)}
-                          className="inline-flex h-7 min-w-0 sm:min-w-[64px] items-center justify-center gap-0.5 sm:gap-1 bg-white dark:bg-[#1E293B] px-1 min-[380px]:px-1.5 sm:px-2 text-[10px] sm:text-[11px] font-mono-tabular font-medium text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                        >
-                          <span className="hidden md:inline text-[10px] font-normal text-slate-500 dark:text-slate-300">Lot</span>
-                          <span>
-                            {demoDefaultLot >= 1000
-                              ? demoDefaultLot.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-                              : demoDefaultLot.toFixed(2)}
-                          </span>
-                          <ChevronDown className="h-2.5 w-2.5 sm:h-3 sm:w-3 text-slate-400 dark:text-slate-300 shrink-0" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Increase lot size"
-                          onClick={() => handleStepCornerLot(0.01)}
-                          className="h-7 w-4 min-[380px]:w-5 sm:w-6 flex items-center justify-center text-[11px] sm:text-xs font-medium text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer shrink-0"
-                        >
-                          +
-                        </button>
-                      </div>
-
-                      <div className="inline-flex items-center gap-[3px] min-[380px]:gap-1 shrink-0">
-                        <button
-                          ref={fsSellBtnRef}
-                          type="button"
-                          disabled={!marketStatus.isOpen || livePrice === null}
-                          onClick={() => handleQuickDemoOrder('SELL')}
-                          title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Sell @ $${formatTerminalPrice(livePrice, symbolMeta.precision)}`}
-                          className="h-7 px-1 min-[380px]:px-1.5 sm:px-3 py-1 rounded-lg bg-[#E11D48] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed flex items-center gap-0.5 sm:gap-1 text-[9.5px] min-[380px]:text-[10.5px] sm:text-xs font-medium leading-none whitespace-nowrap shrink-0"
-                        >
-                          <span>SELL</span>
-                          <span
-                            ref={fsSellPriceSpanRef}
-                            className="font-mono-tabular text-[9px] min-[380px]:text-[10px] sm:text-[11px] font-normal tracking-tight sm:tracking-normal opacity-95"
-                          >
-                            {formatTerminalPrice(livePrice, symbolMeta.precision)}
-                          </span>
-                        </button>
-                        <button
-                          ref={fsBuyBtnRef}
-                          type="button"
-                          disabled={!marketStatus.isOpen || livePrice === null}
-                          onClick={() => handleQuickDemoOrder('BUY')}
-                          title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Buy @ $${formatTerminalPrice(livePrice, symbolMeta.precision)}`}
-                          className="h-7 px-1 min-[380px]:px-1.5 sm:px-3 py-1 rounded-lg bg-[#059669] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed flex items-center gap-0.5 sm:gap-1 text-[9.5px] min-[380px]:text-[10.5px] sm:text-xs font-medium leading-none whitespace-nowrap shrink-0"
-                        >
-                          <span>BUY</span>
-                          <span
-                            ref={fsBuyPriceSpanRef}
-                            className="font-mono-tabular text-[9px] min-[380px]:text-[10px] sm:text-[11px] font-normal tracking-tight sm:tracking-normal opacity-95"
-                          >
-                            {formatTerminalPrice(livePrice, symbolMeta.precision)}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="flex items-center gap-[3px] min-[380px]:gap-1 sm:gap-1.5 shrink-0 ml-auto xl:ml-0">
-                    <button
-                      ref={isFullScreen ? fxBtnRef : undefined}
-                      type="button"
-                      aria-expanded={fxMenuOpen}
-                      aria-label="fx Indicators"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setLayersOpen(false);
-                        setFxMenuOpen((o) => !o);
-                      }}
-                      className={`inline-flex h-7 sm:h-8 items-center gap-0.5 sm:gap-1 rounded-lg sm:rounded-xl border px-1 min-[380px]:px-1.5 sm:px-2.5 text-[10px] min-[380px]:text-[10.5px] sm:text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                        fxMenuOpen || activeFxCount > 0
-                          ? 'border-emerald-200 dark:border-emerald-500/40 bg-emerald-50 dark:bg-[#1E293B] text-[#059669] dark:text-emerald-400'
-                          : 'border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#1E293B] text-slate-700 dark:text-white hover:bg-slate-100 dark:hover:bg-[#334155]'
-                      }`}
-                    >
-                      <span className="font-serif italic font-semibold text-[11px] sm:text-xs leading-none">fx</span>
-                      <span className="hidden 2xl:inline">Indicators</span>
-                      {activeFxCount > 0 && (
-                        <span className="rounded-full bg-[#059669] px-1 sm:px-1.5 py-0.2 font-mono-tabular text-[9px] sm:text-[10px] font-medium text-white leading-none">
-                          {activeFxCount}
-                        </span>
-                      )}
-                      <ChevronDown className="h-2.5 w-2.5 sm:h-3.5 sm:w-3.5 shrink-0" />
-                    </button>
-                    <button
-                      ref={isFullScreen ? layersBtnRef : undefined}
-                      type="button"
-                      aria-expanded={layersOpen}
-                      aria-label="Chart Tools & Layers"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setFxMenuOpen(false);
-                        setLayersOpen((o) => !o);
-                      }}
-                      className={`inline-flex h-7 sm:h-8 items-center gap-0.5 sm:gap-1 rounded-lg sm:rounded-xl border px-1 min-[380px]:px-1.5 sm:px-2.5 text-[10px] min-[380px]:text-[10.5px] sm:text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                        layersOpen || activeDrawTool !== 'none'
-                          ? 'border-slate-900 dark:border-blue-500 bg-slate-900 dark:bg-blue-600 text-white'
-                          : 'border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#1E293B] text-slate-700 dark:text-white hover:bg-slate-100 dark:hover:bg-[#334155]'
-                      }`}
-                    >
-                      <Layers className="h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0" />
-                      <span>Tools</span>
-                      <ChevronDown className="h-2.5 w-2.5 sm:h-3.5 sm:w-3.5 shrink-0" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={crosshairEnabled}
-                      aria-label="Toggle Crosshair"
-                      title="Crosshair (MT5)"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleCrosshairMode();
-                      }}
-                      className={`inline-flex h-7 w-[26px] min-[380px]:w-7 sm:h-8 sm:w-8 items-center justify-center rounded-lg sm:rounded-xl border shrink-0 cursor-pointer transition-colors ${
-                        crosshairEnabled
-                          ? 'border-[#0F172A] bg-[#0F172A] text-white dark:border-slate-300 dark:bg-[#0F172A] dark:text-white'
-                          : 'border-slate-200 dark:border-[#334155] bg-slate-50 dark:bg-[#1E293B] text-slate-700 dark:text-white hover:bg-slate-100 dark:hover:bg-[#334155]'
-                      }`}
-                    >
-                      <Plus className="h-3.5 sm:h-4 w-3.5 sm:w-4 stroke-[2.25]" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Mobile / Tablet / Landscape Compact Timeframe Selector Bar */}
-              <div
-                role="group"
-                aria-label="Landscape full screen timeframe selector"
-                className="flex xl:hidden items-center gap-1 overflow-x-auto no-scrollbar min-w-0"
-              >
-                {COMPACT_TIMEFRAMES.map((tf) => {
-                  const active = timeframe === tf.value;
-                  return (
-                    <button
-                      key={`in-chart-fs-sm-${tf.value}`}
-                      type="button"
-                      onClick={() => setTimeframe(tf.value)}
-                      aria-pressed={active}
-                      className={`rounded-lg px-2.5 py-1 min-h-[28px] text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-slate-900 dark:bg-blue-600 text-white'
-                          : 'bg-slate-100 dark:bg-[#1E293B] border border-transparent dark:border-[#334155] text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-200 dark:hover:bg-[#334155] dark:hover:text-white'
-                      }`}
-                    >
-                      {tf.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+          {/* Full-screen controls now float directly inside the top corners of the chart canvas below */}
 
           {/* Clean Everyday App Top Header: Market + Live Price + Actions + Timeframes Row */}
           {!isFullScreen && !compactMode && (
@@ -6389,27 +6231,281 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               className="smc-chart-host touch-none overscroll-contain select-none absolute inset-0 w-full h-full z-[1] bg-[var(--vp-canvas)] overflow-clip"
             />
 
-            {/* Crisp Top-Left Chart Live Candle Pip/Point Pill */}
-            <div className="pointer-events-none absolute top-2 left-2.5 z-[32] inline-flex items-center rounded-md bg-white/90 dark:bg-[#060911]/90 border border-slate-200/80 dark:border-slate-700/80 px-2 py-0.5 text-[11px] font-bold tracking-wide text-[#334155] dark:text-slate-200 shadow-2xs">
-              <span
-                ref={chartTopCandlePillRef}
-                className="font-mono-tabular text-[10px] font-semibold"
-                style={{
-                  color: (() => {
-                    const last = latestCandlesRef.current[latestCandlesRef.current.length - 1];
-                    return !last || last.close >= last.open ? '#059669' : '#E11D48';
-                  })(),
-                }}
+            {/* Fullscreen Edge-to-Edge Translucent Floating Corner Pills */}
+            {isFullScreen && (
+              <div
+                aria-label="Fullscreen floating chart controls"
+                className="pointer-events-none absolute top-1.5 left-1.5 right-[68px] sm:right-[78px] z-[35] flex flex-wrap items-start justify-between gap-1"
               >
-                {(() => {
-                  const last = latestCandlesRef.current[latestCandlesRef.current.length - 1];
-                  if (!last) return `+${(0).toFixed(symbolMeta.precision)} pts`;
-                  const diff = last.close - last.open;
-                  const sign = diff >= 0 ? '+' : '';
-                  return `${sign}${diff.toFixed(symbolMeta.precision)} pts`;
-                })()}
-              </span>
-            </div>
+                {/* Top-Left Corner: Pair + Live Price + Countdown + Timeframes */}
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
+                  className="pointer-events-auto flex flex-wrap items-center gap-1 max-w-full"
+                >
+                  <div className="inline-flex h-7 items-center gap-1 rounded-xl border border-slate-200/75 dark:border-slate-700/75 bg-white/80 dark:bg-[#0F172A]/80 backdrop-blur-md px-1.5 shadow-sm">
+                    <button
+                      type="button"
+                      onClick={() => setMarketPickerOpen(true)}
+                      aria-label="Select trading market"
+                      className="inline-flex h-5 items-center gap-1 rounded-md hover:bg-slate-200/60 dark:hover:bg-slate-700/60 px-1 font-semibold text-[11px] text-[#0F172A] dark:text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                    >
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#059669]' : 'bg-slate-400'}`} />
+                      <span>{symbolMeta.shortLabel}</span>
+                      <ChevronDown className="h-3 w-3 text-slate-500 dark:text-slate-300 shrink-0" />
+                    </button>
+                    <span
+                      ref={fsHdrPriceRef}
+                      className="font-mono-tabular text-[11px] font-bold whitespace-nowrap shrink-0 px-0.5"
+                      style={{ color: isBullTick ? '#059669' : '#E11D48' }}
+                    >
+                      ${formatTerminalPrice(livePrice, symbolMeta.precision)}
+                    </span>
+                    <HeaderCountdownChip
+                      syncRef={headerCountdownSyncRef}
+                      symbol={symbol}
+                      timeframe={timeframe}
+                      latestBarTime={latestBarTime}
+                      latestBarRef={latestBarRef}
+                      currentTfLabel={currentTfLabel}
+                      isBullTick={isBullTick}
+                      isBullTickRef={isBullTickRef}
+                    />
+                    <span
+                      ref={chartTopCandlePillRef}
+                      className="hidden sm:inline-block font-mono-tabular text-[9.5px] font-semibold whitespace-nowrap shrink-0 pl-1 border-l border-slate-200/70 dark:border-slate-700/70"
+                      style={{
+                        color: (() => {
+                          const last = latestCandlesRef.current[latestCandlesRef.current.length - 1];
+                          return !last || last.close >= last.open ? '#059669' : '#E11D48';
+                        })(),
+                      }}
+                    >
+                      {(() => {
+                        const last = latestCandlesRef.current[latestCandlesRef.current.length - 1];
+                        if (!last) return `+${(0).toFixed(symbolMeta.precision)} pts`;
+                        const diff = last.close - last.open;
+                        const sign = diff >= 0 ? '+' : '';
+                        return `${sign}${diff.toFixed(symbolMeta.precision)} pts`;
+                      })()}
+                    </span>
+                  </div>
+
+                  <div
+                    role="group"
+                    aria-label="Full screen timeframe selector"
+                    className="inline-flex h-7 items-center gap-0.5 rounded-xl border border-slate-200/75 dark:border-slate-700/75 bg-white/80 dark:bg-[#0F172A]/80 backdrop-blur-md px-1 shadow-sm overflow-x-auto no-scrollbar max-w-full"
+                  >
+                    {COMPACT_TIMEFRAMES.map((tf) => {
+                      const active = timeframe === tf.value;
+                      return (
+                        <button
+                          key={`in-chart-fs-${tf.value}`}
+                          type="button"
+                          onClick={() => setTimeframe(tf.value)}
+                          aria-pressed={active}
+                          className={`rounded-lg px-1.5 sm:px-2 py-0.5 h-5 text-[10px] sm:text-[10.5px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#0F172A] dark:bg-blue-600 text-white'
+                              : 'text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-200/70 dark:hover:bg-[#334155] hover:text-[#0F172A] dark:hover:text-white'
+                          }`}
+                        >
+                          {tf.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Top-Right Corner: Lot + SELL/BUY + fx + Tools + (+) + Settings + Exit */}
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
+                  className="pointer-events-auto flex flex-wrap items-center justify-end gap-1 ml-auto"
+                >
+                  {!isDepleted && (
+                    <div className="inline-flex h-7 items-center gap-1 rounded-xl border border-slate-200/75 dark:border-slate-700/75 bg-white/80 dark:bg-[#0F172A]/80 backdrop-blur-md px-1 shadow-sm">
+                      <div className="inline-flex h-5 items-center rounded-md border border-slate-200/80 dark:border-[#334155] bg-slate-50/80 dark:bg-[#1E293B]/80 shrink-0 overflow-hidden">
+                        <button
+                          type="button"
+                          aria-label="Decrease lot size"
+                          onClick={() => handleStepCornerLot(-0.01)}
+                          className="h-5 w-4 flex items-center justify-center text-[10.5px] font-semibold text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer shrink-0"
+                        >
+                          −
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Select Lot Size"
+                          onClick={() => setLotPopupOpen(true)}
+                          className="inline-flex h-5 items-center justify-center gap-0.5 bg-white/80 dark:bg-[#1E293B] px-1 text-[10px] font-mono-tabular font-semibold text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <span>
+                            {demoDefaultLot >= 1000
+                              ? demoDefaultLot.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                              : demoDefaultLot.toFixed(2)}
+                          </span>
+                          <ChevronDown className="h-2.5 w-2.5 text-slate-400 dark:text-slate-300 shrink-0" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Increase lot size"
+                          onClick={() => handleStepCornerLot(0.01)}
+                          className="h-5 w-4 flex items-center justify-center text-[10.5px] font-semibold text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer shrink-0"
+                        >
+                          +
+                        </button>
+                      </div>
+
+                      <button
+                        ref={fsSellBtnRef}
+                        type="button"
+                        disabled={!marketStatus.isOpen || livePrice === null}
+                        onClick={() => handleQuickDemoOrder('SELL')}
+                        title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Sell @ $${formatTerminalPrice(livePrice, symbolMeta.precision)}`}
+                        className="h-5 px-1.5 sm:px-2 rounded-md bg-[#E11D48] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 text-[9.5px] sm:text-[10px] font-semibold leading-none whitespace-nowrap shrink-0"
+                      >
+                        <span>SELL</span>
+                        <span
+                          ref={fsSellPriceSpanRef}
+                          className="font-mono-tabular text-[9px] sm:text-[9.5px] font-normal opacity-95"
+                        >
+                          {formatTerminalPrice(livePrice, symbolMeta.precision)}
+                        </span>
+                      </button>
+                      <button
+                        ref={fsBuyBtnRef}
+                        type="button"
+                        disabled={!marketStatus.isOpen || livePrice === null}
+                        onClick={() => handleQuickDemoOrder('BUY')}
+                        title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Buy @ $${formatTerminalPrice(livePrice, symbolMeta.precision)}`}
+                        className="h-5 px-1.5 sm:px-2 rounded-md bg-[#059669] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 text-[9.5px] sm:text-[10px] font-semibold leading-none whitespace-nowrap shrink-0"
+                      >
+                        <span>BUY</span>
+                        <span
+                          ref={fsBuyPriceSpanRef}
+                          className="font-mono-tabular text-[9px] sm:text-[9.5px] font-normal opacity-95"
+                        >
+                          {formatTerminalPrice(livePrice, symbolMeta.precision)}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="inline-flex h-7 items-center gap-1 rounded-xl border border-slate-200/75 dark:border-slate-700/75 bg-white/80 dark:bg-[#0F172A]/80 backdrop-blur-md px-1 shadow-sm">
+                    <button
+                      ref={fxBtnRef}
+                      type="button"
+                      aria-expanded={fxMenuOpen}
+                      aria-label="fx Indicators"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setLayersOpen(false);
+                        setFxMenuOpen((o) => !o);
+                      }}
+                      className={`inline-flex h-5 items-center gap-0.5 rounded-md px-1.5 text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        fxMenuOpen || activeFxCount > 0
+                          ? 'bg-emerald-500/15 text-[#059669] dark:text-emerald-400'
+                          : 'text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155]'
+                      }`}
+                    >
+                      <span className="font-serif italic font-bold text-[11px] leading-none">fx</span>
+                      {activeFxCount > 0 && (
+                        <span className="rounded-full bg-[#059669] px-1 font-mono-tabular text-[8.5px] font-bold text-white leading-tight">
+                          {activeFxCount}
+                        </span>
+                      )}
+                      <ChevronDown className="h-2.5 w-2.5 shrink-0" />
+                    </button>
+                    <button
+                      ref={layersBtnRef}
+                      type="button"
+                      aria-expanded={layersOpen}
+                      aria-label="Chart Tools & Layers"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setFxMenuOpen(false);
+                        setLayersOpen((o) => !o);
+                      }}
+                      className={`inline-flex h-5 items-center gap-0.5 rounded-md px-1.5 text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        layersOpen || activeDrawTool !== 'none'
+                          ? 'bg-[#0F172A] dark:bg-blue-600 text-white'
+                          : 'text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155]'
+                      }`}
+                    >
+                      <Layers className="h-3 w-3 shrink-0" />
+                      <span>Tools</span>
+                      <ChevronDown className="h-2.5 w-2.5 shrink-0" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={crosshairEnabled}
+                      aria-label="Toggle Crosshair"
+                      title="Crosshair (MT5)"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleCrosshairMode();
+                      }}
+                      className={`inline-flex h-5 w-5 items-center justify-center rounded-md shrink-0 cursor-pointer transition-colors ${
+                        crosshairEnabled
+                          ? 'bg-[#0F172A] text-white dark:bg-blue-600'
+                          : 'text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155]'
+                      }`}
+                    >
+                      <Plus className="h-3.5 w-3.5 stroke-[2.25]" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setLayersOpen(false);
+                        setFxMenuOpen(false);
+                        setSettingsOpen(true);
+                      }}
+                      aria-label="Chart Settings"
+                      title="Chart Settings"
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer shrink-0"
+                    >
+                      <Settings className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleFullScreen}
+                      aria-label="Exit Fullscreen"
+                      title="Exit Fullscreen"
+                      className="inline-flex h-5 items-center justify-center gap-0.5 rounded-md bg-slate-900/90 dark:bg-white/15 px-1.5 text-[10px] font-semibold text-white cursor-pointer shrink-0 whitespace-nowrap hover:bg-slate-900"
+                    >
+                      <Minimize2 className="h-2.5 w-2.5 shrink-0" />
+                      <span>Exit</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Crisp Top-Left Chart Live Candle Pip/Point Pill (Normal Mode) */}
+            {!isFullScreen && (
+              <div className="pointer-events-none absolute top-2 left-2.5 z-[32] inline-flex items-center rounded-md bg-white/90 dark:bg-[#060911]/90 border border-slate-200/80 dark:border-slate-700/80 px-2 py-0.5 text-[11px] font-bold tracking-wide text-[#334155] dark:text-slate-200 shadow-2xs">
+                <span
+                  ref={chartTopCandlePillRef}
+                  className="font-mono-tabular text-[10px] font-semibold"
+                  style={{
+                    color: (() => {
+                      const last = latestCandlesRef.current[latestCandlesRef.current.length - 1];
+                      return !last || last.close >= last.open ? '#059669' : '#E11D48';
+                    })(),
+                  }}
+                >
+                  {(() => {
+                    const last = latestCandlesRef.current[latestCandlesRef.current.length - 1];
+                    if (!last) return `+${(0).toFixed(symbolMeta.precision)} pts`;
+                    const diff = last.close - last.open;
+                    const sign = diff >= 0 ? '+' : '';
+                    return `${sign}${diff.toFixed(symbolMeta.precision)} pts`;
+                  })()}
+                </span>
+              </div>
+            )}
 
             {/* Interactive Drawing Suite Tap Layer */}
             {activeDrawTool !== 'none' && (
@@ -6475,7 +6571,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
                 onTouchStart={(e) => e.stopPropagation()}
-                className="absolute top-1.5 right-2 z-[45] w-[286px] max-w-[calc(100vw-1rem)] max-h-[74vh] overflow-y-auto no-scrollbar rounded-xl border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#0F172A] p-2.5 shadow-2xl space-y-2.5 text-[#0F172A] dark:text-slate-100"
+                className={`absolute ${
+                  isFullScreen ? 'top-10 right-[72px] sm:right-[78px]' : 'top-1.5 right-2'
+                } z-[45] w-[286px] max-w-[calc(100vw-1rem)] max-h-[74vh] overflow-y-auto no-scrollbar rounded-xl border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#0F172A] p-2.5 shadow-2xl space-y-2.5 text-[#0F172A] dark:text-slate-100`}
               >
                 {/* Popover Header + Clear All */}
                 <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E2E8F0] dark:border-[#334155]">
@@ -7136,7 +7234,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
                 onTouchStart={(e) => e.stopPropagation()}
-                className="absolute top-1.5 right-2 z-[46] w-[294px] max-w-[calc(100vw-1rem)] max-h-[74vh] overflow-y-auto no-scrollbar rounded-xl border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#0F172A] p-2.5 shadow-2xl space-y-2 text-[#0F172A] dark:text-slate-100"
+                className={`absolute ${
+                  isFullScreen ? 'top-10 right-[72px] sm:right-[78px]' : 'top-1.5 right-2'
+                } z-[46] w-[294px] max-w-[calc(100vw-1rem)] max-h-[74vh] overflow-y-auto no-scrollbar rounded-xl border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#0F172A] p-2.5 shadow-2xl space-y-2 text-[#0F172A] dark:text-slate-100`}
               >
                 <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E2E8F0] dark:border-[#334155]">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -7443,7 +7543,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               (showCvdFootprint && cvdSummary) ||
               (showMarketCipher && cipherSnapshot)
             ) && (
-              <div className="pointer-events-none absolute top-10 left-1.5 z-[26] flex flex-col items-start gap-1 max-w-[calc(100%-96px)]">
+              <div
+                className={`pointer-events-none absolute ${
+                  isFullScreen ? 'top-14 sm:top-10' : 'top-10'
+                } left-1.5 z-[26] flex flex-col items-start gap-1 max-w-[calc(100%-96px)]`}
+              >
                 {showAiSignals && aiAnalysis && (
                   <div
                     className="inline-flex items-center gap-1 rounded border border-[var(--vp-border)] bg-[var(--vp-surface)]/92 px-1.5 py-0.5 font-mono-tabular text-[9px] font-bold shadow-sm"
@@ -8841,6 +8945,12 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
     const entryAxisBadgeRefs = useRef<Map<string, HTMLDivElement>>(new Map());
     const entryPillBoxRefs = useRef<Map<string, HTMLDivElement>>(new Map());
     const entryPillPnlRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
+    const lineElRefs = useRef<Map<string, SVGLineElement>>(new Map());
+    const stemElRefs = useRef<Map<string, SVGLineElement>>(new Map());
+    const axisBadgeWrapRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+    const plotHandleWrapRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+    const lastStructSigRef = useRef<string>('');
+    const lastAxisSyncMsRef = useRef<number>(0);
     const [layoutState, setLayoutState] = useState<{
       paneWidth: number;
       paneHeight: number;
@@ -8920,6 +9030,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
           axisBadgeYsRef.current = [];
           syncAxisLayout?.();
         }
+        lastStructSigRef.current = '';
         setLayoutState((prev) =>
           prev.axisBadges.length === 0 && prev.plotHandles.length === 0
             ? prev
@@ -8942,32 +9053,30 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
         const pnl = calcPositionPnl(pos, mark, sm);
         if (entryYRaw !== null && Number.isFinite(Number(entryYRaw))) {
           const rawY = Number(entryYRaw);
-          if (rawY >= -2 && rawY <= pane.height + 2) {
-            rawAxisBadges.push({
-              key: `entry-${pos.id}`,
-              positionId: pos.id,
-              kind: 'entry',
-              price: pos.entryPrice,
-              rawY,
-              y: rawY,
-              bg: pos.side === 'BUY' ? '#10B981' : '#EF4444',
-              label: pos.entryPrice.toFixed(prec),
-            });
-            const clampedEntryY = Math.max(8, Math.min(pane.height - 9, rawY));
-            entryPlotHandles.push({
-              key: `pill-entry-${pos.id}`,
-              positionId: pos.id,
-              kind: 'entry',
-              rawY: clampedEntryY,
-              y: clampedEntryY,
-              lineY: rawY,
-              offsetX: 4,
-              price: pos.entryPrice,
-              pnl,
-              side: pos.side,
-              lots: pos.lots,
-            });
-          }
+          rawAxisBadges.push({
+            key: `entry-${pos.id}`,
+            positionId: pos.id,
+            kind: 'entry',
+            price: pos.entryPrice,
+            rawY,
+            y: rawY,
+            bg: pos.side === 'BUY' ? '#10B981' : '#EF4444',
+            label: pos.entryPrice.toFixed(prec),
+          });
+          const clampedEntryY = Math.max(8, Math.min(pane.height - 9, rawY));
+          entryPlotHandles.push({
+            key: `pill-entry-${pos.id}`,
+            positionId: pos.id,
+            kind: 'entry',
+            rawY: clampedEntryY,
+            y: clampedEntryY,
+            lineY: rawY,
+            offsetX: 4,
+            price: pos.entryPrice,
+            pnl,
+            side: pos.side,
+            lots: pos.lots,
+          });
         }
 
         const activeTp =
@@ -8977,31 +9086,29 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
           if (tpYRaw !== null && Number.isFinite(Number(tpYRaw))) {
             const rawY = Number(tpYRaw);
             const clampedY = Math.max(8, Math.min(pane.height - 9, rawY));
-            if (rawY >= -2 && rawY <= pane.height + 2) {
-              rawAxisBadges.push({
-                key: `tp-${pos.id}`,
-                positionId: pos.id,
-                kind: 'tp',
-                price: activeTp,
-                rawY,
-                y: clampedY,
-                bg: '#10B981',
-                label: activeTp.toFixed(prec),
-              });
-              targetPlotHandles.push({
-                key: `pill-tp-${pos.id}`,
-                positionId: pos.id,
-                kind: 'tp',
-                rawY: clampedY,
-                y: clampedY,
-                lineY: rawY,
-                offsetX: 0,
-                price: activeTp,
-                pnl: calcPositionPnl(pos, activeTp, sm),
-                side: pos.side,
-                lots: pos.lots,
-              });
-            }
+            rawAxisBadges.push({
+              key: `tp-${pos.id}`,
+              positionId: pos.id,
+              kind: 'tp',
+              price: activeTp,
+              rawY,
+              y: clampedY,
+              bg: '#10B981',
+              label: activeTp.toFixed(prec),
+            });
+            targetPlotHandles.push({
+              key: `pill-tp-${pos.id}`,
+              positionId: pos.id,
+              kind: 'tp',
+              rawY: clampedY,
+              y: clampedY,
+              lineY: rawY,
+              offsetX: 0,
+              price: activeTp,
+              pnl: calcPositionPnl(pos, activeTp, sm),
+              side: pos.side,
+              lots: pos.lots,
+            });
           }
         }
 
@@ -9012,43 +9119,42 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
           if (slYRaw !== null && Number.isFinite(Number(slYRaw))) {
             const rawY = Number(slYRaw);
             const clampedY = Math.max(8, Math.min(pane.height - 9, rawY));
-            if (rawY >= -2 && rawY <= pane.height + 2) {
-              rawAxisBadges.push({
-                key: `sl-${pos.id}`,
-                positionId: pos.id,
-                kind: 'sl',
-                price: activeSl,
-                rawY,
-                y: clampedY,
-                bg: '#EF4444',
-                label: activeSl.toFixed(prec),
-              });
-              targetPlotHandles.push({
-                key: `pill-sl-${pos.id}`,
-                positionId: pos.id,
-                kind: 'sl',
-                rawY: clampedY,
-                y: clampedY,
-                lineY: rawY,
-                offsetX: 0,
-                price: activeSl,
-                pnl: calcPositionPnl(pos, activeSl, sm),
-                side: pos.side,
-                lots: pos.lots,
-              });
-            }
+            rawAxisBadges.push({
+              key: `sl-${pos.id}`,
+              positionId: pos.id,
+              kind: 'sl',
+              price: activeSl,
+              rawY,
+              y: clampedY,
+              bg: '#EF4444',
+              label: activeSl.toFixed(prec),
+            });
+            targetPlotHandles.push({
+              key: `pill-sl-${pos.id}`,
+              positionId: pos.id,
+              kind: 'sl',
+              rawY: clampedY,
+              y: clampedY,
+              lineY: rawY,
+              offsetX: 0,
+              price: activeSl,
+              pnl: calcPositionPnl(pos, activeSl, sm),
+              side: pos.side,
+              lots: pos.lots,
+            });
           }
         }
       }
 
       // 2D collision-free offset for multiple open order badges (horizontal first, then clean vertical step)
-      entryPlotHandles.sort((a, b) => a.rawY - b.rawY);
+      const visibleEntryHandles = entryPlotHandles.filter((h) => h.lineY >= -2 && h.lineY <= pane.height + 2);
+      visibleEntryHandles.sort((a, b) => a.rawY - b.rawY);
       const placedEntryTags: Array<{ y: number; left: number; right: number }> = [];
       const minPillY = 10;
       const maxPillY = Math.max(minPillY, pane.height - 10);
       const verticalOffsets = [0, -19, 19, -38, 38, -57, 57, -76, 76, -95, 95];
 
-      for (const h of entryPlotHandles) {
+      for (const h of visibleEntryHandles) {
         const pnlTextLen = formatUsd(h.pnl, true).length;
         const lotTextLen = h.lots.toFixed(2).length;
         const estWidth = Math.max(96, 32 + (h.side.length + lotTextLen + pnlTextLen) * 5.4);
@@ -9092,9 +9198,10 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
       }
 
       // 2D collision-free offset for right-edge TP/SL tags so labels never stack
-      targetPlotHandles.sort((a, b) => a.rawY - b.rawY);
+      const visibleTargetHandles = targetPlotHandles.filter((h) => h.lineY >= -2 && h.lineY <= pane.height + 2);
+      visibleTargetHandles.sort((a, b) => a.rawY - b.rawY);
       const placedTargetTags: Array<{ y: number; rightOffset: number; width: number }> = [];
-      for (const h of targetPlotHandles) {
+      for (const h of visibleTargetHandles) {
         const pnlTextLen = formatUsd(h.pnl, true).length;
         const estWidth = Math.max(70, 30 + (2 + pnlTextLen) * 5.4);
         const maxRightOffset = Math.max(0, pane.width - estWidth - 20);
@@ -9162,9 +9269,10 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
         }
       }
 
-      rawAxisBadges.sort((a, b) => a.rawY - b.rawY);
+      const visibleAxisBadges = rawAxisBadges.filter((b) => b.rawY >= -2 && b.rawY <= pane.height + 2);
+      visibleAxisBadges.sort((a, b) => a.rawY - b.rawY);
       const filteredAxisBadges: AxisPriceBadgeItem[] = [];
-      for (const b of rawAxisBadges) {
+      for (const b of visibleAxisBadges) {
         const duplicateSamePrice = filteredAxisBadges.some(
           (prev) => prev.kind === b.kind && Math.abs(prev.rawY - b.rawY) < 4
         );
@@ -9201,19 +9309,31 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
         }
       }
 
-      const resolvedAxisBadges = filteredAxisBadges.map((b, idx) => ({
-        ...b,
-        y: Math.max(minTop, Math.min(maxTop, placedYs[idx] ?? b.y)),
-      }));
+      const resolvedVisibleMap = new Map<string, number>();
+      for (let i = 0; i < filteredAxisBadges.length; i++) {
+        resolvedVisibleMap.set(
+          filteredAxisBadges[i].key,
+          Math.max(minTop, Math.min(maxTop, placedYs[i] ?? filteredAxisBadges[i].y))
+        );
+      }
+      const resolvedAxisBadges = rawAxisBadges.map((b) => {
+        const mappedY = resolvedVisibleMap.get(b.key);
+        return {
+          ...b,
+          y: mappedY !== undefined ? mappedY : -9999,
+        };
+      });
 
       if (axisBadgeYsRef) {
-        const nextBadgeYs = resolvedAxisBadges.map((b) => b.y);
+        const nextBadgeYs = placedYs.map((y) => Math.max(minTop, Math.min(maxTop, y)));
         const prevYs = axisBadgeYsRef.current;
         const changed =
           prevYs.length !== nextBadgeYs.length ||
-          nextBadgeYs.some((y, idx) => Math.abs(y - (prevYs[idx] ?? -9999)) >= 2);
+          nextBadgeYs.some((y, idx) => Math.abs(y - (prevYs[idx] ?? -9999)) >= 4);
         axisBadgeYsRef.current = nextBadgeYs;
-        if (changed) {
+        const nowMs = performance.now();
+        if (changed && nowMs - lastAxisSyncMsRef.current >= 120) {
+          lastAxisSyncMsRef.current = nowMs;
           syncAxisLayout?.();
         }
       }
@@ -9223,39 +9343,85 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
       const nextScaleW = Math.floor(scaleWidth);
       const nextPlotHandles = [...entryPlotHandles, ...targetPlotHandles];
 
-      setLayoutState((prev) => {
-        if (
-          prev.paneWidth === nextPaneW &&
-          prev.paneHeight === nextPaneH &&
-          prev.scaleWidth === nextScaleW &&
-          prev.axisBadges.length === resolvedAxisBadges.length &&
-          prev.plotHandles.length === nextPlotHandles.length &&
-          prev.axisBadges.every((b, idx) => {
-            const n = resolvedAxisBadges[idx];
-            return n && b.key === n.key && Math.abs(b.y - n.y) < 0.25 && b.label === n.label;
-          }) &&
-          prev.plotHandles.every((h, idx) => {
-            const n = nextPlotHandles[idx];
-            return (
-              n &&
-              h.key === n.key &&
-              Math.abs(h.y - n.y) < 0.25 &&
-              Math.abs(h.lineY - n.lineY) < 0.25 &&
-              Math.abs(h.offsetX - n.offsetX) < 0.5 &&
-              Math.abs(h.pnl - n.pnl) < 0.01 &&
-              h.price === n.price
-            );
-          })
-        ) {
-          return prev;
+      // Stable structural signature (pane dims + level keys + TP/SL labels/prices)
+      const structSig = [
+        nextPaneW,
+        nextPaneH,
+        nextScaleW,
+        resolvedAxisBadges.map((b) => `${b.key}:${b.label}`).join(','),
+        nextPlotHandles
+          .map((h) => (h.kind === 'entry' ? `${h.key}:${h.lots.toFixed(2)}` : `${h.key}:${h.price}:${formatUsd(h.pnl, true)}`))
+          .join(','),
+      ].join('|');
+
+      if (structSig === lastStructSigRef.current) {
+        // Direct 60 FPS GPU/SVG DOM mutation with ZERO React re-renders
+        for (const b of resolvedAxisBadges) {
+          const wrapEl = axisBadgeWrapRefs.current.get(b.key);
+          if (!wrapEl) continue;
+          if (b.y < -100) {
+            if (wrapEl.style.display !== 'none') wrapEl.style.display = 'none';
+          } else {
+            if (wrapEl.style.display !== 'flex') wrapEl.style.display = 'flex';
+            wrapEl.style.transform = `translate3d(${nextPaneW + 2}px, ${Math.round(b.y - 7)}px, 0)`;
+          }
         }
-        return {
-          paneWidth: nextPaneW,
-          paneHeight: nextPaneH,
-          scaleWidth: nextScaleW,
-          axisBadges: resolvedAxisBadges,
-          plotHandles: nextPlotHandles,
-        };
+        for (const h of nextPlotHandles) {
+          const isVisible = h.lineY >= -2 && h.lineY <= nextPaneH + 2;
+          const lineEl = lineElRefs.current.get(h.key);
+          const stemEl = stemElRefs.current.get(h.key);
+          const yPos = Math.round(h.lineY) + 0.5;
+          if (lineEl) {
+            if (!isVisible) {
+              lineEl.style.display = 'none';
+            } else {
+              if (lineEl.style.display === 'none') lineEl.style.display = '';
+              const yStr = String(yPos);
+              if (lineEl.getAttribute('y1') !== yStr) lineEl.setAttribute('y1', yStr);
+              if (lineEl.getAttribute('y2') !== yStr) lineEl.setAttribute('y2', yStr);
+            }
+          }
+          if (stemEl) {
+            const hasVerticalOffset = isVisible && Math.abs(h.y - h.lineY) > 2;
+            if (!hasVerticalOffset) {
+              stemEl.style.display = 'none';
+            } else {
+              if (stemEl.style.display === 'none') stemEl.style.display = '';
+              const stemX =
+                h.kind === 'entry'
+                  ? Math.round(h.offsetX + 12) + 0.5
+                  : Math.round(Math.max(4, nextPaneW - h.offsetX - 24)) + 0.5;
+              stemEl.setAttribute('x1', String(stemX));
+              stemEl.setAttribute('x2', String(stemX));
+              stemEl.setAttribute('y1', String(yPos));
+              stemEl.setAttribute('y2', String(Math.round(h.y) + 0.5));
+            }
+          }
+          const pillWrap = plotHandleWrapRefs.current.get(h.key);
+          if (pillWrap) {
+            if (!isVisible) {
+              if (pillWrap.style.display !== 'none') pillWrap.style.display = 'none';
+            } else {
+              if (pillWrap.style.display !== 'flex') pillWrap.style.display = 'flex';
+              if (h.kind === 'entry') {
+                pillWrap.style.transform = `translate3d(${h.offsetX}px, ${Math.round(h.y - 7.5)}px, 0)`;
+              } else {
+                pillWrap.style.transform = `translate3d(0, ${Math.round(h.y - 7.5)}px, 0)`;
+                pillWrap.style.right = `${nextScaleW + 4 + h.offsetX}px`;
+              }
+            }
+          }
+        }
+        return;
+      }
+
+      lastStructSigRef.current = structSig;
+      setLayoutState({
+        paneWidth: nextPaneW,
+        paneHeight: nextPaneH,
+        scaleWidth: nextScaleW,
+        axisBadges: resolvedAxisBadges,
+        plotHandles: nextPlotHandles,
       });
     }, [livePriceRef, axisBadgeYsRef]);
 
@@ -9461,49 +9627,56 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
             height={paneHeight}
             className="pointer-events-none absolute top-0 left-0 overflow-hidden"
           >
-            {plotHandles
-              .filter((h) => h.lineY >= -2 && h.lineY <= paneHeight + 2)
-              .map((h) => {
-                const yPos = Math.round(h.lineY) + 0.5;
-                const lineColor =
-                  h.kind === 'tp'
-                    ? '#10B981'
-                    : h.kind === 'sl'
-                      ? '#EF4444'
-                      : h.side === 'BUY'
-                        ? '#10B981'
-                        : '#EF4444';
-                const hasVerticalOffset = Math.abs(h.y - h.lineY) > 2;
-                const stemX =
-                  h.kind === 'entry'
-                    ? Math.round(h.offsetX + 12) + 0.5
-                    : Math.round(Math.max(4, paneWidth - h.offsetX - 24)) + 0.5;
-                return (
-                  <g key={`trade-line-${h.key}`}>
-                    <line
-                      x1={0}
-                      y1={yPos}
-                      x2={paneWidth}
-                      y2={yPos}
-                      stroke={lineColor}
-                      strokeWidth={1.5}
-                      strokeDasharray="6 4"
-                      strokeOpacity={0.95}
-                    />
-                    {hasVerticalOffset && (
-                      <line
-                        x1={stemX}
-                        y1={yPos}
-                        x2={stemX}
-                        y2={Math.round(h.y) + 0.5}
-                        stroke={lineColor}
-                        strokeWidth={1}
-                        strokeOpacity={0.7}
-                      />
-                    )}
-                  </g>
-                );
-              })}
+            {plotHandles.map((h) => {
+              const isVisible = h.lineY >= -2 && h.lineY <= paneHeight + 2;
+              const yPos = Math.round(h.lineY) + 0.5;
+              const lineColor =
+                h.kind === 'tp'
+                  ? '#10B981'
+                  : h.kind === 'sl'
+                    ? '#EF4444'
+                    : h.side === 'BUY'
+                      ? '#10B981'
+                      : '#EF4444';
+              const hasVerticalOffset = isVisible && Math.abs(h.y - h.lineY) > 2;
+              const stemX =
+                h.kind === 'entry'
+                  ? Math.round(h.offsetX + 12) + 0.5
+                  : Math.round(Math.max(4, paneWidth - h.offsetX - 24)) + 0.5;
+              return (
+                <g key={`trade-line-${h.key}`}>
+                  <line
+                    ref={(el) => {
+                      if (el) lineElRefs.current.set(h.key, el);
+                      else lineElRefs.current.delete(h.key);
+                    }}
+                    x1={0}
+                    y1={yPos}
+                    x2={paneWidth}
+                    y2={yPos}
+                    stroke={lineColor}
+                    strokeWidth={1.5}
+                    strokeDasharray="6 4"
+                    strokeOpacity={0.95}
+                    style={{ display: isVisible ? undefined : 'none' }}
+                  />
+                  <line
+                    ref={(el) => {
+                      if (el) stemElRefs.current.set(h.key, el);
+                      else stemElRefs.current.delete(h.key);
+                    }}
+                    x1={stemX}
+                    y1={yPos}
+                    x2={stemX}
+                    y2={Math.round(h.y) + 0.5}
+                    stroke={lineColor}
+                    strokeWidth={1}
+                    strokeOpacity={0.7}
+                    style={{ display: hasVerticalOffset ? undefined : 'none' }}
+                  />
+                </g>
+              );
+            })}
           </svg>
         )}
 
@@ -9513,6 +9686,11 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
             <div
               key={b.key}
               ref={(el) => {
+                if (el) {
+                  axisBadgeWrapRefs.current.set(b.key, el);
+                } else {
+                  axisBadgeWrapRefs.current.delete(b.key);
+                }
                 if (b.kind === 'entry') {
                   if (el) {
                     entryAxisBadgeRefs.current.set(b.positionId, el);
@@ -9522,12 +9700,13 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
                 }
               }}
               style={{
+                display: b.y < -100 ? 'none' : 'flex',
                 transform: `translate3d(${paneWidth + 2}px, ${Math.round(b.y - 7)}px, 0)`,
                 width: `${badgeWidth}px`,
                 backgroundColor: b.bg,
                 boxShadow: '0 0 0 1.5px var(--vp-canvas)',
               }}
-              className="pointer-events-none absolute top-0 left-0 flex h-[14px] items-center justify-center rounded-[3px] px-0.5 font-mono-tabular text-[8px] font-bold leading-none text-[#FFFFFF] shadow-xs truncate"
+              className="pointer-events-none absolute top-0 left-0 h-[14px] items-center justify-center rounded-[3px] px-0.5 font-mono-tabular text-[8px] font-bold leading-none text-[#FFFFFF] shadow-xs truncate will-change-transform"
             >
               {b.label}
             </div>
@@ -9538,6 +9717,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
           plotHandles.map((h) => {
             const pos = positions.find((p) => p.id === h.positionId);
             if (!pos) return null;
+            const isVisible = h.lineY >= -2 && h.lineY <= paneHeight + 2;
 
             if (h.kind === 'entry') {
               const sideColor = h.side === 'BUY' ? '#10B981' : '#EF4444';
@@ -9546,11 +9726,16 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
               return (
                 <div
                   key={h.key}
+                  ref={(el) => {
+                    if (el) plotHandleWrapRefs.current.set(h.key, el);
+                    else plotHandleWrapRefs.current.delete(h.key);
+                  }}
                   style={{
+                    display: isVisible ? 'flex' : 'none',
                     transform: `translate3d(${h.offsetX}px, ${Math.round(h.y - 7.5)}px, 0)`,
                     left: 0,
                   }}
-                  className="pointer-events-auto absolute top-0 flex items-center select-none"
+                  className="pointer-events-auto absolute top-0 items-center select-none will-change-transform"
                 >
                   <div
                     ref={(el) => {
@@ -9614,11 +9799,16 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
             return (
               <div
                 key={h.key}
+                ref={(el) => {
+                  if (el) plotHandleWrapRefs.current.set(h.key, el);
+                  else plotHandleWrapRefs.current.delete(h.key);
+                }}
                 style={{
+                  display: isVisible ? 'flex' : 'none',
                   transform: `translate3d(0, ${Math.round(h.y - 7.5)}px, 0)`,
                   right: `${scaleWidth + 4 + h.offsetX}px`,
                 }}
-                className="pointer-events-none absolute top-0 flex items-center select-none"
+                className="pointer-events-none absolute top-0 items-center select-none will-change-transform"
               >
                 {isEditingThis ? (
                   <form

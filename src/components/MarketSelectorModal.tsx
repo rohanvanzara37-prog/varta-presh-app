@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Search, Star, X } from 'lucide-react';
+import { Search, Star, X } from 'lucide-react';
 import type { MarketAsset } from '../types/news';
 import { apiUrl } from '../utils/apiConfig';
 import { DEMO_SYMBOL_SPECS } from '../utils/demoAccount';
@@ -99,81 +99,10 @@ function formatMarketPrice(price: number, symbol: SmcSymbol): string {
   return price.toFixed(prec);
 }
 
-function getAssetBadgeStyle(asset: MarketSelectorAsset): {
-  code: string;
-  bg: string;
-  text: string;
-  border: string;
-} {
-  const sym = asset.value;
-  if (sym === 'XAUUSD') {
-    return { code: 'Au', bg: 'bg-amber-50', text: 'text-amber-600', border: 'border-amber-200' };
-  }
-  if (sym === 'XAGUSD') {
-    return { code: 'Ag', bg: 'bg-slate-100', text: 'text-slate-600', border: 'border-slate-300' };
-  }
-  if (sym === 'USOIL') {
-    return { code: 'OIL', bg: 'bg-stone-100', text: 'text-stone-700', border: 'border-stone-300' };
-  }
-  if (asset.category === 'Forex') {
-    return {
-      code: sym.slice(0, 3),
-      bg: 'bg-emerald-50',
-      text: 'text-[#059669]',
-      border: 'border-emerald-200',
-    };
-  }
-  if (asset.category === 'Indices') {
-    const code = sym === 'NIFTY50' ? 'N50' : sym === 'BANKNIFTY' ? 'BNK' : sym.replace('US', '');
-    return { code, bg: 'bg-teal-50', text: 'text-teal-700', border: 'border-teal-200' };
-  }
-  if (asset.category === 'US Stocks') {
-    return {
-      code: sym.slice(0, 4),
-      bg: 'bg-sky-50',
-      text: 'text-sky-700',
-      border: 'border-sky-200',
-    };
-  }
-  if (asset.category === 'Indian Stocks') {
-    const code = sym === 'HDFCBANK' ? 'HDFC' : sym === 'TATAMOTORS' ? 'TATA' : sym.slice(0, 4);
-    return { code, bg: 'bg-indigo-50', text: 'text-indigo-700', border: 'border-indigo-200' };
-  }
-  if (sym === 'BTCUSDT') {
-    return { code: '₿', bg: 'bg-orange-50', text: 'text-orange-600', border: 'border-orange-200' };
-  }
-  if (sym === 'ETHUSDT') {
-    return { code: 'Ξ', bg: 'bg-violet-50', text: 'text-violet-700', border: 'border-violet-200' };
-  }
-  return {
-    code: sym.replace('USDT', ''),
-    bg: 'bg-emerald-50',
-    text: 'text-[#059669]',
-    border: 'border-emerald-200',
-  };
-}
-
-function getDisplaySubtitle(asset: MarketSelectorAsset): string {
-  const parts = asset.label.split('·');
-  if (parts.length > 1) {
-    return parts.slice(1).join('·').trim();
-  }
-  return asset.category;
-}
-
 function formatChangePoints(pts: number, symbol: SmcSymbol): string {
   const prec = DEMO_SYMBOL_SPECS[symbol]?.precision ?? 2;
   const sign = pts >= 0 ? '+' : '-';
   return `${sign}${Math.abs(pts).toFixed(prec)} pts`;
-}
-
-function formatCompactVolume(vol: number | null | undefined, isUsd = false): string | null {
-  if (typeof vol !== 'number' || !Number.isFinite(vol) || vol <= 0) return null;
-  const prefix = isUsd ? '$' : '';
-  if (vol >= 1_000_000_000) return `${prefix}${(vol / 1_000_000_000).toFixed(2)}B`;
-  if (vol >= 1_000_000) return `${prefix}${(vol / 1_000_000).toFixed(2)}M`;
-  if (vol >= 1_000) return `${prefix}${(vol / 1_000).toFixed(1)}K`;
-  return `${prefix}${vol.toFixed(0)}`;
 }
 
 interface LiveQuoteEntry {
@@ -224,7 +153,9 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
 
   const prevOpenRef = useRef(open);
   useEffect(() => {
-    if (open && !prevOpenRef.current) {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (open && !wasOpen) {
       setQuery('');
       setActiveTab('All');
       setNowMs(Date.now());
@@ -235,7 +166,6 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
       }, 30);
       return () => window.clearTimeout(tid);
     }
-    prevOpenRef.current = open;
   }, [open]);
 
   // Fetch real live prices & 24h % changes when modal opens + subscribe to Binance real-time miniTicker WS
@@ -679,8 +609,8 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
           </div>
         </div>
 
-        {/* Scrollable Institutional Market Cards */}
-        <div className="flex-1 overflow-y-auto p-2.5 space-y-2 bg-[#F8FAFC] dark:bg-[#0B111E] max-h-[56vh]">
+        {/* Compact Single-Tap Institutional Market Cards */}
+        <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5 bg-[#F8FAFC] dark:bg-[#0B111E] max-h-[58vh]">
           {filteredAssets.length === 0 ? (
             <div className="py-10 text-center space-y-1">
               <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
@@ -696,8 +626,6 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
             filteredAssets.map((asset) => {
               const isSelected = asset.value === selectedSymbol;
               const isFav = favoritesSet.has(asset.value);
-              const badge = getAssetBadgeStyle(asset);
-              const subtitle = getDisplaySubtitle(asset);
               const quote = mergedQuotes[asset.value];
               const rowOpen = isAssetMarketOpen(asset, nowMs);
               const pct = quote?.changePct24h ?? null;
@@ -711,10 +639,6 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                     : null;
               const hasPts = rawPts !== null && Number.isFinite(rawPts);
               const isPositive = hasPct ? pct >= 0 : (rawPts ?? 0) >= 0;
-              const volLabel = formatCompactVolume(
-                quote?.volume24h,
-                asset.category === 'Crypto'
-              );
 
               return (
                 <div
@@ -732,83 +656,56 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                       onClose();
                     }
                   }}
-                  className={`w-full flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-all cursor-pointer bg-[#FFFFFF] dark:bg-[#111827] ${
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-all cursor-pointer bg-[#FFFFFF] dark:bg-[#111827] active:scale-[0.99] ${
                     isSelected
-                      ? 'border-[#0F172A] dark:border-white ring-1 ring-[#0F172A]/12 dark:ring-white/20 shadow-[0_4px_14px_rgba(15,23,42,0.08)]'
-                      : 'border-[#E2E8F0] dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
+                      ? 'border-[#0F172A] dark:border-white ring-1 ring-[#0F172A]/12 dark:ring-white/20 shadow-[0_3px_12px_rgba(15,23,42,0.08)]'
+                      : 'border-[#E2E8F0] dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
-                  {/* Left: Icon + Pair + Vol */}
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <span
-                      className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border font-mono-tabular text-[11px] font-semibold ${badge.bg} ${badge.text} ${badge.border}`}
-                    >
-                      {badge.code}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[13px] font-bold tracking-tight text-[#0F172A] dark:text-white truncate">
-                          {asset.shortLabel}
-                        </span>
-                        <span
-                          title={rowOpen ? 'Market Open' : 'Market Closed'}
-                          className={`inline-flex h-1.5 w-1.5 shrink-0 rounded-full ${
-                            rowOpen ? 'bg-[#16A34A]' : 'bg-slate-300 dark:bg-slate-600'
-                          }`}
-                        />
-                        {isSelected && (
-                          <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A]">
-                            <Check className="h-2.5 w-2.5 stroke-[3]" />
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 text-[11px] font-normal text-slate-500 dark:text-slate-400 truncate font-mono-tabular">
-                        {volLabel ? `${asset.category} · Vol ${volLabel}` : `${subtitle} · ${asset.category}`}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Right: Bold Price + Points/% Pill + Star */}
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="text-right font-mono-tabular min-w-0">
-                      <span className="block text-[13px] font-bold tracking-tight text-[#0F172A] dark:text-white leading-tight whitespace-nowrap">
-                        {quote?.price !== undefined
-                          ? formatMarketPrice(quote.price, asset.value)
-                          : '—'}
-                      </span>
-                      {hasPct ? (
-                        <span
-                          className={`mt-1 inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none whitespace-nowrap ${
-                            isPositive
-                              ? 'border-[#16A34A]/25 bg-[#16A34A]/10 text-[#16A34A]'
-                              : 'border-[#DC2626]/25 bg-[#DC2626]/10 text-[#DC2626]'
-                          }`}
-                        >
-                          {hasPts ? `${formatChangePoints(rawPts, asset.value)} (` : ''}
-                          {isPositive ? '+' : ''}
-                          {pct.toFixed(2)}%
-                          {hasPts ? ')' : ''}
-                        </span>
-                      ) : (
-                        <span className="mt-1 inline-block text-[10px] font-medium text-slate-400 whitespace-nowrap">
-                          {rowOpen ? 'LIVE' : 'CLOSED'}
-                        </span>
-                      )}
-                    </div>
-
+                  {/* Left: Clean Single-Tap Pair Name */}
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
                     <button
                       type="button"
                       onClick={(e) => toggleFavorite(asset.value, e)}
                       aria-label={isFav ? `Remove ${asset.shortLabel} from favorites` : `Add ${asset.shortLabel} to favorites`}
                       aria-pressed={isFav}
-                      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
-                        isFav
-                          ? 'border-amber-300 bg-amber-50 dark:border-amber-500/40 dark:bg-amber-500/15 text-amber-500'
-                          : 'border-[#E2E8F0] dark:border-slate-800 text-slate-300 dark:text-slate-600 hover:text-amber-500 hover:bg-slate-50 dark:hover:bg-white/10'
-                      }`}
+                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-300 dark:text-slate-600 hover:text-amber-500 cursor-pointer"
                     >
                       <Star className={`h-3.5 w-3.5 ${isFav ? 'fill-amber-400 text-amber-500' : ''}`} />
                     </button>
+                    <span className="text-[13.5px] font-bold tracking-tight text-[#0F172A] dark:text-white truncate">
+                      {asset.shortLabel}
+                    </span>
+                    {isSelected && (
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#16A34A]" />
+                    )}
+                  </div>
+
+                  {/* Right: Live Price + Points / % Pill */}
+                  <div className="flex items-center gap-2 shrink-0 font-mono-tabular">
+                    <span className="text-[13px] font-bold tracking-tight text-[#0F172A] dark:text-white whitespace-nowrap">
+                      {quote?.price !== undefined
+                        ? formatMarketPrice(quote.price, asset.value)
+                        : '—'}
+                    </span>
+                    {hasPct ? (
+                      <span
+                        className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none whitespace-nowrap ${
+                          isPositive
+                            ? 'border-[#16A34A]/25 bg-[#16A34A]/10 text-[#16A34A]'
+                            : 'border-[#DC2626]/25 bg-[#DC2626]/10 text-[#DC2626]'
+                        }`}
+                      >
+                        {hasPts ? `${formatChangePoints(rawPts, asset.value)} (` : ''}
+                        {isPositive ? '+' : ''}
+                        {pct.toFixed(2)}%
+                        {hasPts ? ')' : ''}
+                      </span>
+                    ) : (
+                      <span className="inline-block rounded-md border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 text-[10px] font-medium text-slate-400 leading-none whitespace-nowrap">
+                        {rowOpen ? 'LIVE' : 'CLOSED'}
+                      </span>
+                    )}
                   </div>
                 </div>
               );
