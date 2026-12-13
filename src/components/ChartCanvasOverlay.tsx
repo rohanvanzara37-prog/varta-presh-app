@@ -43,6 +43,20 @@ import {
   getAutoDrawingHandles,
   type AutoDrawingItem,
 } from '../utils/autoDrawingsEngine';
+import {
+  calcAnchoredVwapSeries,
+  calcLiquidityVolumeHeatmap,
+  calcMtfSmcEngine,
+  calcSmtAndMidnightOpen,
+  calcSweepAndGoldenPocket,
+  detectProChartPatterns,
+  type AnchoredVwapOutput,
+  type MtfSmcOutput,
+  type ProChartPattern,
+  type SmtAndMidnightOutput,
+  type SweepAndFibOutput,
+  type VolumeClusterBand,
+} from '../utils/proIndicatorsEngine';
 import { getBidAskPrices, type BrokerSimMode } from '../utils/demoAccount';
 import type { SmcSymbol } from './ProSmcTerminal';
 
@@ -108,6 +122,13 @@ interface ChartCanvasOverlayProps {
   showOrbExhaustion?: boolean;
   showSmcLite?: boolean;
   showRsiDivergence?: boolean;
+  showProPatterns?: boolean;
+  showAnchoredVwap?: boolean;
+  showMtfSmc?: boolean;
+  showSweepFibZone?: boolean;
+  showSmtMidnight?: boolean;
+  smtCorrCandles?: TerminalCandle[];
+  smtCorrLabel?: string;
   liveDeltaMap?: Map<number, LiveTickDeltaEntry>;
   liveDeltaVersion?: number;
   focusMode?: boolean;
@@ -175,6 +196,12 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
   const htfZoneCacheRef = useRef<{ key: string; data: HtfKeyZoneItem[] } | null>(null);
   const orbCacheRef = useRef<{ key: string; data: OrbExhaustionOutput } | null>(null);
   const rsiDivCacheRef = useRef<{ key: string; data: RsiDivergenceItem[] } | null>(null);
+  const proPatternsCacheRef = useRef<{ key: string; data: ProChartPattern[] } | null>(null);
+  const anchoredVwapCacheRef = useRef<{ key: string; data: AnchoredVwapOutput } | null>(null);
+  const mtfSmcCacheRef = useRef<{ key: string; data: MtfSmcOutput } | null>(null);
+  const sweepFibCacheRef = useRef<{ key: string; data: SweepAndFibOutput } | null>(null);
+  const volHeatCacheRef = useRef<{ key: string; data: VolumeClusterBand[] } | null>(null);
+  const smtCacheRef = useRef<{ key: string; data: SmtAndMidnightOutput } | null>(null);
   const textWidthCacheRef = useRef<Map<string, number>>(new Map());
   const cachedFontKeyRef = useRef<string>('');
 
@@ -215,6 +242,13 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       showOrbExhaustion = false,
       showSmcLite = false,
       showRsiDivergence = false,
+      showProPatterns = false,
+      showAnchoredVwap = false,
+      showMtfSmc = false,
+      showSweepFibZone = false,
+      showSmtMidnight = false,
+      smtCorrCandles = [],
+      smtCorrLabel = '',
       liveDeltaMap,
       liveDeltaVersion = 0,
       focusMode = false,
@@ -1452,7 +1486,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             ctx.save();
             ctx.setLineDash(m.label === 'POC' ? [] : [4, 3]);
             ctx.strokeStyle = m.color;
-            ctx.lineWidth = m.label === 'POC' ? 1.65 : 1.05;
+            ctx.lineWidth = 1.5;
             ctx.beginPath();
             ctx.moveTo(0, py);
             ctx.lineTo(plotRight, py);
@@ -1468,7 +1502,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
                 isLight ? 'rgba(254,242,242,0.96)' : 'rgba(17,22,33,0.94)',
                 '#EF4444',
                 '#DC2626',
-                { align: 'right', fontSize: 8.5, checkCollision: false }
+                { align: 'right', fontSize: 8.5 }
               );
             } else if ((m.label === 'VAH' || m.label === 'VAL') && canPlaceRightTag(py, 15)) {
               usedRightYs.push(py);
@@ -2502,6 +2536,422 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           ctx.restore();
         }
       }
+
+      // 7C-PRO-1. Pro Historical Chart Pattern Detector (Strict 5-bar Swing Geometry, Bounded Start->Breakout)
+      if (showProPatterns && candles.length >= 24) {
+        let patCache = proPatternsCacheRef.current;
+        if (!patCache || patCache.key !== seriesCacheKey) {
+          patCache = { key: seriesCacheKey, data: detectProChartPatterns(candles) };
+          proPatternsCacheRef.current = patCache;
+        }
+        for (const pat of patCache.data) {
+          let anyLineVisible = false;
+          for (const ln of pat.lines) {
+            const pts: Array<{ x: number; y: number }> = [];
+            for (const p of ln.points) {
+              const x = toX(p.time);
+              const y = toY(p.price);
+              if (x !== null && y !== null) pts.push({ x, y });
+            }
+            if (pts.length < 2) continue;
+            const minX = Math.min(...pts.map((p) => p.x));
+            const maxX = Math.max(...pts.map((p) => p.x));
+            if (maxX < -30 || minX > plotRight + 30) continue;
+            anyLineVisible = true;
+
+            ctx.save();
+            ctx.strokeStyle = ln.color;
+            ctx.lineWidth = 1.5;
+            ctx.lineJoin = 'round';
+            ctx.lineCap = 'round';
+            if (ln.dashed) ctx.setLineDash([5, 4]);
+            ctx.beginPath();
+            ctx.moveTo(pts[0].x, pts[0].y);
+            for (let j = 1; j < pts.length; j += 1) ctx.lineTo(pts[j].x, pts[j].y);
+            ctx.stroke();
+
+            ctx.setLineDash([]);
+            ctx.fillStyle = ln.color;
+            for (const pt of [pts[0], pts[pts.length - 1]]) {
+              if (pt.x >= 0 && pt.x <= plotRight && pt.y >= 4 && pt.y <= height - 4) {
+                ctx.beginPath();
+                ctx.arc(pt.x, pt.y, 2.5, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+            ctx.restore();
+          }
+
+          if (anyLineVisible) {
+            const bx = toX(pat.badgePoint.time);
+            const by = toY(pat.badgePoint.price);
+            if (bx !== null && by !== null && bx >= 16 && bx <= plotRight - 16) {
+              const badgeColor = pat.bias === 'Bullish' ? '#16A34A' : '#DC2626';
+              drawPillLabel(
+                pat.name,
+                bx,
+                pat.badgePoint.position === 'above' ? by - 20 : by + 20,
+                isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,23,42,0.94)',
+                badgeColor,
+                badgeColor,
+                { fontSize: 8.5 }
+              );
+            }
+          }
+        }
+      }
+
+      // 7C-PRO-2. Anchored VWAP (Major Visible Swing High & Swing Low Cumulative VWAP)
+      if (showAnchoredVwap && candles.length >= 6) {
+        const range = ts.getVisibleLogicalRange();
+        const fromIdx = range ? Math.max(0, Math.floor(range.from)) : Math.max(0, candles.length - 120);
+        const toIdx = range ? Math.min(candles.length - 1, Math.ceil(range.to)) : candles.length - 1;
+        const avKey = `${seriesCacheKey}:${fromIdx}:${toIdx}`;
+        let avCache = anchoredVwapCacheRef.current;
+        if (!avCache || avCache.key !== avKey) {
+          avCache = { key: avKey, data: calcAnchoredVwapSeries(candles, fromIdx, toIdx) };
+          anchoredVwapCacheRef.current = avCache;
+        }
+        const avLines = [avCache.data.highAnchor, avCache.data.lowAnchor];
+        for (const av of avLines) {
+          if (!av || av.points.length < 2) continue;
+          const pts: Array<{ x: number; y: number; value: number }> = [];
+          for (const p of av.points) {
+            const x = toX(p.time);
+            const y = toY(p.value);
+            if (x !== null && y !== null && x >= -40 && x <= plotRight + 40) {
+              pts.push({ x, y, value: p.value });
+            }
+          }
+          if (pts.length < 2) continue;
+          ctx.save();
+          ctx.strokeStyle = av.color;
+          ctx.lineWidth = 1.5;
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(pts[0].x, pts[0].y);
+          for (let j = 1; j < pts.length; j += 1) ctx.lineTo(pts[j].x, pts[j].y);
+          ctx.stroke();
+
+          // Anchor point marker on exact swing high/low bar
+          const ax = toX(av.anchorTime);
+          const ay = toY(av.anchorPrice);
+          if (ax !== null && ay !== null && ax >= 0 && ax <= plotRight) {
+            ctx.fillStyle = av.color;
+            ctx.strokeStyle = isLight ? '#FFFFFF' : '#0F172A';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(ax, ay, 3.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+          ctx.restore();
+
+          const lastPt = pts[pts.length - 1];
+          if (lastPt && canPlaceRightTag(lastPt.y, 16)) {
+            usedRightYs.push(lastPt.y);
+            drawPillLabel(
+              `${av.label} ${lastPt.value.toFixed(precision)}`,
+              plotRight - 6,
+              lastPt.y,
+              isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,23,42,0.92)',
+              av.color,
+              av.color,
+              { align: 'right', fontSize: 8 }
+            );
+          }
+        }
+      }
+
+      // 7C-PRO-3. Multi-Timeframe SMC (Strict Body-Close BOS/CHoCH + Mitigation-Stopped OB/FVG/IFVG)
+      if (showMtfSmc && candles.length >= 20) {
+        let smcCache = mtfSmcCacheRef.current;
+        if (!smcCache || smcCache.key !== seriesCacheKey) {
+          smcCache = { key: seriesCacheKey, data: calcMtfSmcEngine(candles, timeframe) };
+          mtfSmcCacheRef.current = smcCache;
+        }
+        const { breaks, zones } = smcCache.data;
+
+        for (const z of zones) {
+          const x1 = toX(z.startTime);
+          const x2Raw = toX(z.endTime);
+          const yTop = toY(z.high);
+          const yBot = toY(z.low);
+          if (x1 === null || x2Raw === null || yTop === null || yBot === null) continue;
+          if (x2Raw < 0 || x1 > plotRight) continue;
+          const drawX1 = Math.max(0, x1);
+          const drawX2 = Math.min(plotRight, z.mitigated ? x2Raw : Math.max(x2Raw + 18, drawX1 + 24));
+          const drawW = Math.max(6, drawX2 - drawX1);
+          const drawY = Math.min(yTop, yBot);
+          const drawH = Math.max(3, Math.abs(yBot - yTop));
+
+          const isBull = z.direction === 'Bullish';
+          const isIfvg = z.category === 'IFVG';
+          const baseColor = isIfvg
+            ? '#7C3AED'
+            : isBull
+              ? '#16A34A'
+              : '#DC2626';
+
+          ctx.save();
+          ctx.fillStyle = z.mitigated
+            ? 'rgba(148, 163, 184, 0.06)'
+            : isIfvg
+              ? 'rgba(124, 58, 237, 0.11)'
+              : isBull
+                ? 'rgba(22, 163, 74, 0.10)'
+                : 'rgba(220, 38, 38, 0.10)';
+          ctx.strokeStyle = z.mitigated ? 'rgba(148, 163, 184, 0.35)' : baseColor;
+          ctx.lineWidth = 1.5;
+          if (z.isHtf || isIfvg) ctx.setLineDash([4, 3]);
+          ctx.fillRect(drawX1, drawY, drawW, drawH);
+          ctx.strokeRect(drawX1, drawY, drawW, drawH);
+          ctx.restore();
+
+          if (!z.mitigated && drawW >= 18) {
+            drawPillLabel(
+              z.label,
+              Math.min(plotRight - 48, drawX1 + 6),
+              drawY + drawH / 2,
+              isLight ? 'rgba(255,255,255,0.94)' : 'rgba(15,23,42,0.92)',
+              baseColor,
+              baseColor,
+              { align: 'left', fontSize: 7.5 }
+            );
+          }
+        }
+
+        for (const br of breaks) {
+          const x1 = toX(br.t1);
+          const x2 = toX(br.t2);
+          const y = toY(br.price);
+          if (x1 === null || x2 === null || y === null) continue;
+          if (x2 < 0 || x1 > plotRight || y < 8 || y > height - 8) continue;
+          const cx1 = Math.max(0, x1);
+          const cx2 = Math.min(plotRight, x2);
+          if (cx2 - cx1 < 6) continue;
+          const color = br.direction === 'bull' ? '#16A34A' : '#DC2626';
+
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.5;
+          if (br.kind !== 'CHoCH') ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(cx1, y);
+          ctx.lineTo(cx2, y);
+          ctx.stroke();
+          ctx.restore();
+
+          drawPillLabel(
+            br.kind,
+            (cx1 + cx2) * 0.5,
+            br.direction === 'bull' ? y - 11 : y + 11,
+            isLight ? 'rgba(255,255,255,0.94)' : 'rgba(15,23,42,0.92)',
+            color,
+            color,
+            { fontSize: 8 }
+          );
+        }
+      }
+
+      // 7C-PRO-4. Liquidity Sweep ($$$ Sweep) & Auto Fib Golden Pocket (0.618 - 0.786)
+      if (showSweepFibZone && candles.length >= 18) {
+        const range = ts.getVisibleLogicalRange();
+        const fromIdx = range ? Math.max(0, Math.floor(range.from)) : Math.max(0, candles.length - 120);
+        const toIdx = range ? Math.min(candles.length - 1, Math.ceil(range.to)) : candles.length - 1;
+        const sfKey = `${seriesCacheKey}:${fromIdx}:${toIdx}`;
+        let sfCache = sweepFibCacheRef.current;
+        if (!sfCache || sfCache.key !== sfKey) {
+          sfCache = { key: sfKey, data: calcSweepAndGoldenPocket(candles, fromIdx, toIdx) };
+          sweepFibCacheRef.current = sfCache;
+        }
+
+        const { goldenPocket, sweeps } = sfCache.data;
+        if (goldenPocket) {
+          const xStart = Math.max(0, toX(goldenPocket.startTime) ?? 0);
+          const xEnd = Math.min(plotRight, Math.max(xStart + 30, toX(goldenPocket.endTime) ?? plotRight));
+          const y618 = toY(goldenPocket.fib618);
+          const y705 = toY(goldenPocket.fib705);
+          const y786 = toY(goldenPocket.fib786);
+
+          if (y618 !== null && y786 !== null && xEnd > xStart) {
+            const topY = Math.min(y618, y786);
+            const bandH = Math.max(3, Math.abs(y786 - y618));
+
+            ctx.save();
+            ctx.fillStyle = isLight ? 'rgba(217, 119, 6, 0.10)' : 'rgba(245, 158, 11, 0.11)';
+            ctx.fillRect(xStart, topY, xEnd - xStart, bandH);
+
+            ctx.strokeStyle = '#D97706';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(xStart, y618);
+            ctx.lineTo(xEnd, y618);
+            ctx.moveTo(xStart, y786);
+            ctx.lineTo(xEnd, y786);
+            ctx.stroke();
+
+            if (y705 !== null) {
+              ctx.setLineDash([3, 3]);
+              ctx.globalAlpha = 0.65;
+              ctx.beginPath();
+              ctx.moveTo(xStart, y705);
+              ctx.lineTo(xEnd, y705);
+              ctx.stroke();
+            }
+            ctx.restore();
+
+            if (canPlaceRightTag(y618, 15)) {
+              usedRightYs.push(y618);
+              drawPillLabel(
+                `0.618 ${goldenPocket.fib618.toFixed(precision)}`,
+                plotRight - 6,
+                y618,
+                isLight ? 'rgba(255,251,235,0.95)' : 'rgba(15,23,42,0.92)',
+                '#D97706',
+                '#B45309',
+                { align: 'right', fontSize: 7.5 }
+              );
+            }
+            if (canPlaceRightTag(y786, 15)) {
+              usedRightYs.push(y786);
+              drawPillLabel(
+                `0.786 ${goldenPocket.fib786.toFixed(precision)}`,
+                plotRight - 6,
+                y786,
+                isLight ? 'rgba(255,251,235,0.95)' : 'rgba(15,23,42,0.92)',
+                '#D97706',
+                '#B45309',
+                { align: 'right', fontSize: 7.5 }
+              );
+            }
+          }
+        }
+
+        for (const sw of sweeps) {
+          const sx1 = toX(sw.swingTime);
+          const sx2 = toX(sw.sweepTime);
+          const syLine = toY(sw.sweptPrice);
+          const syWick = toY(sw.wickPrice);
+          if (sx1 === null || sx2 === null || syLine === null || syWick === null) continue;
+          if (sx2 < 0 || sx1 > plotRight) continue;
+          const color = sw.direction === 'bull' ? '#16A34A' : '#DC2626';
+
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(Math.max(0, sx1), syLine);
+          ctx.lineTo(Math.min(plotRight, sx2), syLine);
+          ctx.stroke();
+
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.arc(sx2, syWick, 3.5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+
+          drawPillLabel(
+            sw.label,
+            sx2,
+            sw.direction === 'bear' ? syWick - 16 : syWick + 16,
+            isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,23,42,0.92)',
+            color,
+            color,
+            { fontSize: 8 }
+          );
+        }
+      }
+
+      // 7C-PRO-5. SMT Divergence & NY/UTC Midnight Open Levels
+      if (showSmtMidnight && candles.length >= 6) {
+        const lastCorr = smtCorrCandles[smtCorrCandles.length - 1];
+        const smtKey = `${seriesCacheKey}:${smtCorrLabel}:${smtCorrCandles.length}:${lastCorr?.time ?? 0}:${lastCorr?.close ?? 0}`;
+        let smtCache = smtCacheRef.current;
+        if (!smtCache || smtCache.key !== smtKey) {
+          smtCache = {
+            key: smtKey,
+            data: calcSmtAndMidnightOpen(candles, smtCorrCandles, smtCorrLabel, timeframe),
+          };
+          smtCacheRef.current = smtCache;
+        }
+
+        for (const lv of smtCache.data.midnightLevels) {
+          const xStart = Math.max(0, toX(lv.startTime) ?? 0);
+          const y = toY(lv.price);
+          if (y === null || y < 8 || y > height - 8 || xStart > plotRight - 10) continue;
+
+          ctx.save();
+          ctx.strokeStyle = lv.color;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(xStart, y);
+          ctx.lineTo(plotRight, y);
+          ctx.stroke();
+          ctx.restore();
+
+          if (canPlaceRightTag(y, 16)) {
+            usedRightYs.push(y);
+            drawPillLabel(
+              `${lv.label} ${lv.price.toFixed(precision)}`,
+              plotRight - 6,
+              y,
+              isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,23,42,0.92)',
+              lv.color,
+              lv.color,
+              { align: 'right', fontSize: 8 }
+            );
+          }
+        }
+
+        for (const div of smtCache.data.divergences) {
+          const x1 = toX(div.t1);
+          const y1 = toY(div.p1);
+          const x2 = toX(div.t2);
+          const y2 = toY(div.p2);
+          if (x1 === null || y1 === null || x2 === null || y2 === null) continue;
+          if (x2 < 0 || x1 > plotRight) continue;
+          const color = div.direction === 'bull' ? '#16A34A' : '#DC2626';
+
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+
+          ctx.fillStyle = color;
+          ctx.strokeStyle = isLight ? '#FFFFFF' : '#0F172A';
+          ctx.lineWidth = 1.25;
+          for (const pt of [
+            { x: x1, y: y1 },
+            { x: x2, y: y2 },
+          ]) {
+            if (pt.x >= 0 && pt.x <= plotRight) {
+              ctx.beginPath();
+              ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+
+          if (x2 >= 16 && x2 <= plotRight - 16) {
+            drawPillLabel(
+              div.label,
+              x2,
+              div.direction === 'bull' ? y2 + 16 : y2 - 16,
+              isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,23,42,0.92)',
+              color,
+              color,
+              { fontSize: 8 }
+            );
+          }
+        }
+      }
     }
 
     // 7D. Thin, Clean AI Risk-to-Reward Guide Lines (SL, ENTRY, TP 1, TP 2) without bulky boxes covering candles
@@ -2733,87 +3183,62 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       }
     }
 
-    // 7E. Thin Right-Edge Liquidity Pool Heatmap Strip (BSL / SSL Zones with zero text overlap)
-    if (showLiquidityHeatmap && candles.length >= 24) {
-      let heatCache = magnetCacheRef.current;
+    // 7E. Liquidity & Volume Heatmap (>2x Average Volume Cluster Bands + Institutional S/R Walls)
+    if (showLiquidityHeatmap && candles.length >= 24 && !focusMode) {
       const latestHeatCandle = candles[candles.length - 1];
       const heatKey = `${symbol}:${timeframe}:${candles.length}:${latestHeatCandle?.time ?? 0}:${latestHeatCandle?.high ?? 0}:${latestHeatCandle?.low ?? 0}:${latestHeatCandle?.close ?? 0}:${precision}`;
-      if (!heatCache || heatCache.key !== heatKey) {
-        heatCache = { key: heatKey, data: calcLiquidityMagnetZones(candles, precision) };
-        magnetCacheRef.current = heatCache;
+      let vhCache = volHeatCacheRef.current;
+      if (!vhCache || vhCache.key !== heatKey) {
+        vhCache = { key: heatKey, data: calcLiquidityVolumeHeatmap(candles, precision) };
+        volHeatCacheRef.current = vhCache;
       }
-      const stripW = 9;
-      const stripX = Math.max(4, plotRight - stripW - 1);
-      // Subtle translucent rail track along the right edge
-      ctx.save();
-      ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.035)' : 'rgba(255, 255, 255, 0.035)';
-      ctx.fillRect(stripX, 4, stripW, Math.max(0, height - 8));
-      ctx.restore();
 
-      const occupiedRightYs: number[] = [];
-      if (aiTradeSetup && aiTradeSetup.actionable && aiTradeSetup.entry !== null) {
-        const ey = toY(aiTradeSetup.entry);
-        if (ey !== null) occupiedRightYs.push(ey);
-        if (!aiTradeSetup.isLocked) {
-          if (aiTradeSetup.sl !== null) {
-            const sy = toY(aiTradeSetup.sl);
-            if (sy !== null) occupiedRightYs.push(sy);
-          }
-          if (aiTradeSetup.tp1 !== null) {
-            const t1y = toY(aiTradeSetup.tp1);
-            if (t1y !== null) occupiedRightYs.push(t1y);
-          }
-          if (aiTradeSetup.tp2 !== null) {
-            const t2y = toY(aiTradeSetup.tp2);
-            if (t2y !== null) occupiedRightYs.push(t2y);
-          }
-        }
-      }
-      if (liveY !== null) occupiedRightYs.push(liveY);
+      for (const band of vhCache.data) {
+        const xStart = Math.max(0, toX(band.startTime) ?? 0);
+        const yHigh = toY(band.high);
+        const yLow = toY(band.low);
+        const yMid = toY(band.midPrice);
+        if (yHigh === null || yLow === null || yMid === null) continue;
+        if (yMid < 6 || yMid > height - 6 || xStart > plotRight - 16) continue;
 
-      for (const pool of heatCache.data) {
-        const yLow = toY(pool.trapLow);
-        const yHigh = toY(pool.trapHigh);
-        const yPool = toY(pool.price);
-        if (yLow === null || yHigh === null || yPool === null) continue;
-        if (yPool < 8 || yPool > height - 8) continue;
-
-        const isBsl = pool.kind === 'BSL';
         const bandTop = Math.max(4, Math.min(yLow, yHigh));
         const bandBot = Math.min(height - 4, Math.max(yLow, yHigh));
-        const bandH = Math.max(6, bandBot - bandTop);
-        const intensity = Math.min(1, 0.45 + pool.touches * 0.2);
-
-        const grad = ctx.createLinearGradient(stripX - 18, bandTop, plotRight, bandTop);
-        if (isBsl) {
-          grad.addColorStop(0, 'rgba(225, 29, 72, 0)');
-          grad.addColorStop(0.55, `rgba(225, 29, 72, ${(0.18 * intensity).toFixed(2)})`);
-          grad.addColorStop(1, `rgba(244, 63, 94, ${(0.58 * intensity).toFixed(2)})`);
-        } else {
-          grad.addColorStop(0, 'rgba(5, 150, 105, 0)');
-          grad.addColorStop(0.55, `rgba(5, 150, 105, ${(0.18 * intensity).toFixed(2)})`);
-          grad.addColorStop(1, `rgba(16, 185, 129, ${(0.58 * intensity).toFixed(2)})`);
-        }
+        const bandH = Math.max(5, bandBot - bandTop);
+        const isRes = band.kind === 'resistance';
+        const strokeColor = isRes ? '#DC2626' : '#16A34A';
+        const fillAlpha = Math.min(0.18, 0.06 + (band.volRatio - 2.0) * 0.04);
 
         ctx.save();
-        ctx.fillStyle = grad;
-        ctx.fillRect(stripX - 14, bandTop, stripW + 14, bandH);
-        ctx.fillStyle = isBsl ? '#F43F5E' : '#10B981';
-        ctx.fillRect(plotRight - 3, bandTop, 2.5, bandH);
+        ctx.fillStyle = isRes
+          ? `rgba(220, 38, 38, ${fillAlpha.toFixed(2)})`
+          : `rgba(22, 163, 74, ${fillAlpha.toFixed(2)})`;
+        ctx.fillRect(xStart, bandTop, Math.max(12, plotRight - xStart), bandH);
+
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 1.5;
+        ctx.globalAlpha = 0.65;
+        ctx.beginPath();
+        ctx.moveTo(xStart, yMid);
+        ctx.lineTo(plotRight, yMid);
+        ctx.stroke();
+
+        // High-volume spike wall anchor indicator on the right margin
+        ctx.globalAlpha = 0.9;
+        ctx.fillStyle = strokeColor;
+        ctx.fillRect(plotRight - 4, bandTop, 3, bandH);
         ctx.restore();
 
-        const collides = occupiedRightYs.some((uy) => Math.abs(uy - yPool) < 15);
-        if (!collides) {
-          occupiedRightYs.push(yPool);
-          ctx.save();
-          ctx.font = '600 8px "JetBrains Mono", "Inter", sans-serif';
-          ctx.textAlign = 'right';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = isBsl
-            ? isLight ? '#BE123C' : '#FDA4AF'
-            : isLight ? '#047857' : '#6EE7B7';
-          ctx.fillText(isBsl ? 'BSL' : 'SSL', stripX - 4, Math.max(10, Math.min(height - 10, yPool)));
-          ctx.restore();
+        if (canPlaceRightTag(yMid, 16)) {
+          usedRightYs.push(yMid);
+          drawPillLabel(
+            band.label,
+            plotRight - 8,
+            yMid,
+            isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,23,42,0.92)',
+            strokeColor,
+            strokeColor,
+            { align: 'right', fontSize: 7.5 }
+          );
         }
       }
     }
@@ -3129,6 +3554,13 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     props.showOrbExhaustion,
     props.showSmcLite,
     props.showRsiDivergence,
+    props.showProPatterns,
+    props.showAnchoredVwap,
+    props.showMtfSmc,
+    props.showSweepFibZone,
+    props.showSmtMidnight,
+    props.smtCorrCandles,
+    props.smtCorrLabel,
     props.liveDeltaVersion,
     props.focusMode,
     props.keyLevels,

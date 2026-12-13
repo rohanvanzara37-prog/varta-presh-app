@@ -111,6 +111,7 @@ import {
 } from '../utils/newsCalendarFallback';
 import { apiUrl, wsUrl } from '../utils/apiConfig';
 import { AUTO_DRAW_CATEGORIES_META, type AutoDrawingItem } from '../utils/autoDrawingsEngine';
+import { getSmtCorrelatedPair } from '../utils/proIndicatorsEngine';
 import {
   computeAndPublishUnifiedSignal,
   computeSwingSupportResistance,
@@ -932,6 +933,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const [showOrbExhaustion, setShowOrbExhaustion] = useState(false);
   const [showSmcLite, setShowSmcLite] = useState(false);
   const [showRsiDivergence, setShowRsiDivergence] = useState(false);
+  const [showProPatterns, setShowProPatterns] = useState(false);
+  const [showAnchoredVwap, setShowAnchoredVwap] = useState(false);
+  const [showMtfSmc, setShowMtfSmc] = useState(false);
+  const [showSweepFibZone, setShowSweepFibZone] = useState(false);
+  const [showLiquidityHeatmap, setShowLiquidityHeatmap] = useState(false);
+  const [showSmtMidnight, setShowSmtMidnight] = useState(false);
+  const [smtCorrCandles, setSmtCorrCandles] = useState<TerminalCandle[]>([]);
+  const [smtCorrLabel, setSmtCorrLabel] = useState<string>('');
   const [fxMenuOpen, setFxMenuOpen] = useState(false);
   const [liveDeltaVersion, setLiveDeltaVersion] = useState(0);
   const [cvdSummary, setCvdSummary] = useState<CvdFootprintSummary | null>(null);
@@ -5081,6 +5090,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     showOrbExhaustion,
     showSmcLite,
     showRsiDivergence,
+    showProPatterns,
+    showAnchoredVwap,
+    showMtfSmc,
+    showSweepFibZone,
+    showLiquidityHeatmap,
+    showSmtMidnight,
+    smtCorrCandles,
+    smtCorrLabel,
     liveDeltaVersion,
     focusMode,
     userDrawings,
@@ -5089,6 +5106,46 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     timeframe,
     symbol,
   ]);
+
+  // Real cross-pair candles for SMT Divergence (fetched only when SMT Midnight indicator is enabled)
+  useEffect(() => {
+    if (!showSmtMidnight) {
+      setSmtCorrCandles([]);
+      setSmtCorrLabel('');
+      return;
+    }
+    const { fetchSymbol, displayLabel } = getSmtCorrelatedPair(symbol);
+    setSmtCorrLabel(displayLabel);
+    let disposed = false;
+    let activeAc: AbortController | null = null;
+
+    const loadCorr = async () => {
+      activeAc?.abort();
+      const ac = new AbortController();
+      activeAc = ac;
+      try {
+        const res = await fetchCandles(fetchSymbol as SmcSymbol, timeframe, ac.signal, { limit: 300 });
+        if (!disposed && !ac.signal.aborted && Array.isArray(res.candles) && res.candles.length > 0) {
+          setSmtCorrCandles(res.candles);
+        }
+      } catch (err) {
+        if ((err as Error)?.name !== 'AbortError') {
+          // Keep existing correlated candles on transient network failure; never synthesize fake bars
+        }
+      }
+    };
+
+    void loadCorr();
+    const timer = window.setInterval(() => {
+      void loadCorr();
+    }, 30000);
+
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      activeAc?.abort();
+    };
+  }, [showSmtMidnight, symbol, timeframe]);
 
   const handleChartDrawingTap = useCallback(
     (clientX: number, clientY: number) => {
@@ -5424,10 +5481,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   }, [aiAnalysis, symbolMeta.shortLabel, symbolMeta.precision, currentTfLabel, smc, livePrice]);
 
   const activeFxCount =
+    (showProPatterns ? 1 : 0) +
+    (showVolumeProfile ? 1 : 0) +
+    (showAnchoredVwap ? 1 : 0) +
+    (showMtfSmc ? 1 : 0) +
+    (showSweepFibZone ? 1 : 0) +
+    (showLiquidityHeatmap ? 1 : 0) +
+    (showSmtMidnight ? 1 : 0) +
     (showLuxAlgo ? 1 : 0) +
     (showMarketCipher ? 1 : 0) +
     (showCvdFootprint ? 1 : 0) +
-    (showVolumeProfile ? 1 : 0) +
     (showSmcLite ? 1 : 0) +
     (showSupertrend ? 1 : 0) +
     (showKillzones ? 1 : 0) +
@@ -5451,6 +5514,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     (showRsi ? 1 : 0) +
     (showKillzones ? 1 : 0) +
     (showVolumeProfile ? 1 : 0) +
+    (showProPatterns ? 1 : 0) +
+    (showAnchoredVwap ? 1 : 0) +
+    (showMtfSmc ? 1 : 0) +
+    (showSweepFibZone ? 1 : 0) +
+    (showLiquidityHeatmap ? 1 : 0) +
+    (showSmtMidnight ? 1 : 0) +
     (showSmcLite ? 1 : 0) +
     (showRsiDivergence ? 1 : 0) +
     (showKeyLevels ? 1 : 0) +
@@ -5464,6 +5533,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     (showOrbExhaustion ? 1 : 0);
 
   const handleClearFxIndicators = useCallback(() => {
+    setShowProPatterns(false);
+    setShowAnchoredVwap(false);
+    setShowMtfSmc(false);
+    setShowSweepFibZone(false);
+    setShowLiquidityHeatmap(false);
+    setShowSmtMidnight(false);
     setShowLuxAlgo(false);
     setShowMarketCipher(false);
     setShowVolumeProfile(false);
@@ -5491,6 +5566,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     setShowEma200(false);
     setShowBollinger(false);
     setShowRsi(false);
+    setShowProPatterns(false);
+    setShowAnchoredVwap(false);
+    setShowMtfSmc(false);
+    setShowSweepFibZone(false);
+    setShowLiquidityHeatmap(false);
+    setShowSmtMidnight(false);
     setShowVolumeProfile(false);
     setShowSmcLite(false);
     setShowSupertrend(false);
@@ -6959,31 +7040,66 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   ))}
                 </div>
 
-                {/* Pro Indicators (Free) */}
+                {/* Institutional Premium Suite (Real OHLCV Math, Zero Fake Signals) */}
                 <div className="pt-1.5 border-t border-[#E2E8F0] dark:border-[#334155] space-y-1.5">
                   <div className="flex items-center justify-between gap-1 px-0.5">
                     <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[#0F172A] dark:text-slate-200">
-                      Pro Indicators (Free)
+                      Institutional Suite
                     </span>
-                    <span className="rounded bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/35 px-1.5 py-0.2 text-[8px] font-bold text-[#059669] dark:text-emerald-300">
-                      FREE
+                    <span className="rounded bg-[#0F172A] dark:bg-white px-1.5 py-0.2 text-[8px] font-bold text-white dark:text-[#0F172A]">
+                      PRO
                     </span>
                   </div>
                   {(
                     [
                       {
+                        id: 'pro-patterns',
+                        label: 'Pro Chart Pattern Detector',
+                        desc: '5-bar Swing H&S, Double Top/Bot, Flags & Wedges (bounded)',
+                        active: showProPatterns,
+                        onToggle: () => setShowProPatterns((v) => !v),
+                      },
+                      {
                         id: 'vpvr-pro',
                         label: 'Volume Profile (VPVR)',
-                        desc: '24-bucket blue/yellow volume bars, red POC & VAH/VAL',
+                        desc: 'Visible volume-at-price bars, red POC & VAH/VAL levels',
                         active: showVolumeProfile,
                         onToggle: () => setShowVolumeProfile((v) => !v),
                       },
                       {
-                        id: 'smc-lite',
-                        label: 'Smart Money Concepts (SMC) Lite',
-                        desc: 'Clean Order Blocks (OB), FVGs & BOS / CHoCH labels',
-                        active: showSmcLite,
-                        onToggle: () => setShowSmcLite((v) => !v),
+                        id: 'avwap-pro',
+                        label: 'Anchored VWAP (AVWAP)',
+                        desc: 'Cumulative (TP×V)/ΣV anchored from Swing High & Low',
+                        active: showAnchoredVwap,
+                        onToggle: () => setShowAnchoredVwap((v) => !v),
+                      },
+                      {
+                        id: 'mtf-smc',
+                        label: 'Multi-Timeframe SMC',
+                        desc: 'Body-close BOS/CHoCH + unmitigated OB, FVG & IFVG',
+                        active: showMtfSmc,
+                        onToggle: () => setShowMtfSmc((v) => !v),
+                      },
+                      {
+                        id: 'sweep-fib',
+                        label: 'Liquidity Sweep & Golden Zone',
+                        desc: '$$$ wick sweeps + 0.618–0.786 Auto Fib Golden Pocket',
+                        active: showSweepFibZone,
+                        onToggle: () => setShowSweepFibZone((v) => !v),
+                      },
+                      {
+                        id: 'vol-heatmap',
+                        label: 'Liquidity & Volume Heatmap',
+                        desc: '>2x avg volume spike clusters & institutional S/R walls',
+                        active: showLiquidityHeatmap,
+                        onToggle: () => setShowLiquidityHeatmap((v) => !v),
+                      },
+                      {
+                        id: 'smt-midnight',
+                        label: 'SMT Divergence & NY Midnight',
+                        desc: 'Real BTC/ETH or XAU/XAG SMT + 00:00 UTC & NY Open',
+                        active: showSmtMidnight,
+                        onToggle: () => setShowSmtMidnight((v) => !v),
                       },
                       {
                         id: 'supertrend-pro',
@@ -7357,10 +7473,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               showLuxAlgo={showLuxAlgo}
               showCvdFootprint={showCvdFootprint}
               showLiquidityMagnet={showLiquidityMagnet}
+              showLiquidityHeatmap={showLiquidityHeatmap}
               showHtfZones={showHtfZones}
               showOrbExhaustion={showOrbExhaustion}
               showSmcLite={showSmcLite}
               showRsiDivergence={showRsiDivergence}
+              showProPatterns={showProPatterns}
+              showAnchoredVwap={showAnchoredVwap}
+              showMtfSmc={showMtfSmc}
+              showSweepFibZone={showSweepFibZone}
+              showSmtMidnight={showSmtMidnight}
+              smtCorrCandles={smtCorrCandles}
+              smtCorrLabel={smtCorrLabel}
               liveDeltaMap={liveDeltaMapRef.current}
               liveDeltaVersion={liveDeltaVersion}
               focusMode={focusMode}

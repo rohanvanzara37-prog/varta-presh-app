@@ -441,6 +441,9 @@ export function buildEditableAutoDrawings(params: {
   if (config.categories.patterns && structure?.pattern) {
     const pat = structure.pattern;
     const bp = pat.badgePoint;
+    const lastPolyLine = pat.lines[pat.lines.length - 1];
+    const boundedEndTime =
+      lastPolyLine?.points?.[lastPolyLine.points.length - 1]?.time ?? bp.time;
     const item = applyOverride({
       id: 'pattern:main',
       category: 'patterns',
@@ -458,7 +461,7 @@ export function buildEditableAutoDrawings(params: {
       edited: false,
       t1: bp.time,
       p1: bp.price,
-      t2: latestBar.time,
+      t2: boundedEndTime,
       p2: bp.price,
       polylines: pat.lines,
       badgePoint: bp,

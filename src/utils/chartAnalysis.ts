@@ -1,4 +1,5 @@
 import type { CandlestickData, UTCTimestamp } from 'lightweight-charts';
+import { detectProChartPatterns } from './proIndicatorsEngine';
 
 export interface TerminalCandle extends CandlestickData<UTCTimestamp> {
   volume?: number;
@@ -825,318 +826,24 @@ export function analyzeChartStructure(
     });
   }
 
-  // Chart Patterns: H&S, Double Top/Bottom, Triangles, Wedges, Channels
+  // Bounded Pro Chart Patterns (strict 5-bar Swing geometry, zero infinite future projections)
   let pattern: PatternGeometry | null = null;
-  if (pivotHighs.length >= 3 && pivotLows.length >= 2) {
-    const h1 = pivotHighs[pivotHighs.length - 3];
-    const h2 = pivotHighs[pivotHighs.length - 2];
-    const h3 = pivotHighs[pivotHighs.length - 1];
-    const nl1 = pivotLows.find((l) => l.idx > h1.idx && l.idx < h2.idx);
-    const nl2 = pivotLows.find((l) => l.idx > h2.idx && l.idx < h3.idx);
-    const shoulderDiff = Math.abs(h1.price - h3.price) / Math.max(0.0001, h2.price);
-    if (
-      nl1 &&
-      nl2 &&
-      h2.price > h1.price * 1.0015 &&
-      h2.price > h3.price * 1.0015 &&
-      shoulderDiff <= 0.009 &&
-      h3.idx >= latestIdx - 55
-    ) {
-      const necklineAvg = (nl1.price + nl2.price) / 2;
-      pattern = {
-        info: { name: 'Head & Shoulders', bias: 'Bearish' },
-        lines: [
-          {
-            points: [
-              { time: h1.time, price: h1.price },
-              { time: nl1.time, price: nl1.price },
-              { time: h2.time, price: h2.price },
-              { time: nl2.time, price: nl2.price },
-              { time: h3.time, price: h3.price },
-            ],
-            color: '#F59E0B',
-            width: 2,
-          },
-          {
-            points: [
-              { time: nl1.time, price: nl1.price },
-              { time: nl2.time, price: nl2.price },
-              { time: latestBar.time, price: necklineAvg },
-            ],
-            color: '#F23645',
-            dashed: true,
-            width: 1.5,
-          },
-        ],
-        badgePoint: { time: h2.time, price: h2.price, position: 'above' },
-      };
-    }
+  const boundedPatterns = detectProChartPatterns(candles);
+  if (boundedPatterns.length > 0) {
+    const latestPat = boundedPatterns[boundedPatterns.length - 1];
+    pattern = {
+      info: { name: latestPat.name, bias: latestPat.bias },
+      lines: latestPat.lines.map((ln) => ({
+        points: ln.points,
+        color: ln.color,
+        dashed: ln.dashed,
+        width: 1.5,
+      })),
+      badgePoint: latestPat.badgePoint,
+    };
   }
 
-  if (!pattern && pivotLows.length >= 3 && pivotHighs.length >= 2) {
-    const l1 = pivotLows[pivotLows.length - 3];
-    const l2 = pivotLows[pivotLows.length - 2];
-    const l3 = pivotLows[pivotLows.length - 1];
-    const nh1 = pivotHighs.find((h) => h.idx > l1.idx && h.idx < l2.idx);
-    const nh2 = pivotHighs.find((h) => h.idx > l2.idx && h.idx < l3.idx);
-    const shoulderDiff = Math.abs(l1.price - l3.price) / Math.max(0.0001, l2.price);
-    if (
-      nh1 &&
-      nh2 &&
-      l2.price < l1.price * 0.9985 &&
-      l2.price < l3.price * 0.9985 &&
-      shoulderDiff <= 0.009 &&
-      l3.idx >= latestIdx - 55
-    ) {
-      const necklineAvg = (nh1.price + nh2.price) / 2;
-      pattern = {
-        info: { name: 'Inv. Head & Shoulders', bias: 'Bullish' },
-        lines: [
-          {
-            points: [
-              { time: l1.time, price: l1.price },
-              { time: nh1.time, price: nh1.price },
-              { time: l2.time, price: l2.price },
-              { time: nh2.time, price: nh2.price },
-              { time: l3.time, price: l3.price },
-            ],
-            color: '#F59E0B',
-            width: 2,
-          },
-          {
-            points: [
-              { time: nh1.time, price: nh1.price },
-              { time: nh2.time, price: nh2.price },
-              { time: latestBar.time, price: necklineAvg },
-            ],
-            color: '#089981',
-            dashed: true,
-            width: 1.5,
-          },
-        ],
-        badgePoint: { time: l2.time, price: l2.price, position: 'below' },
-      };
-    }
-  }
-
-  if (!pattern && pivotHighs.length >= 2 && pivotLows.length >= 2) {
-    const h1 = pivotHighs[pivotHighs.length - 2];
-    const h2 = pivotHighs[pivotHighs.length - 1];
-    const l1 = pivotLows[pivotLows.length - 2];
-    const l2 = pivotLows[pivotLows.length - 1];
-
-    const highDiffPct = Math.abs(h2.price - h1.price) / Math.max(0.0001, h1.price);
-    const lowDiffPct = Math.abs(l2.price - l1.price) / Math.max(0.0001, l1.price);
-    const midLow = pivotLows.find((l) => l.idx > h1.idx && l.idx < h2.idx);
-    const midHigh = pivotHighs.find((h) => h.idx > l1.idx && h.idx < l2.idx);
-
-    if (highDiffPct <= 0.0055 && midLow && h2.idx >= latestIdx - 42) {
-      pattern = {
-        info: { name: 'Double Top (M)', bias: 'Bearish' },
-        lines: [
-          {
-            points: [
-              { time: h1.time, price: h1.price },
-              { time: midLow.time, price: midLow.price },
-              { time: h2.time, price: h2.price },
-              { time: latestBar.time, price: lastClose },
-            ],
-            color: '#F59E0B',
-            width: 2,
-          },
-          {
-            points: [
-              { time: midLow.time, price: midLow.price },
-              { time: latestBar.time, price: midLow.price },
-            ],
-            color: '#F23645',
-            dashed: true,
-            width: 1.5,
-          },
-        ],
-        badgePoint: { time: h2.time, price: h2.price, position: 'above' },
-      };
-    } else if (lowDiffPct <= 0.0055 && midHigh && l2.idx >= latestIdx - 42) {
-      pattern = {
-        info: { name: 'Double Bottom (W)', bias: 'Bullish' },
-        lines: [
-          {
-            points: [
-              { time: l1.time, price: l1.price },
-              { time: midHigh.time, price: midHigh.price },
-              { time: l2.time, price: l2.price },
-              { time: latestBar.time, price: lastClose },
-            ],
-            color: '#F59E0B',
-            width: 2,
-          },
-          {
-            points: [
-              { time: midHigh.time, price: midHigh.price },
-              { time: latestBar.time, price: midHigh.price },
-            ],
-            color: '#089981',
-            dashed: true,
-            width: 1.5,
-          },
-        ],
-        badgePoint: { time: l2.time, price: l2.price, position: 'below' },
-      };
-    }
-  }
-
-  // Bull / Bear Flag Detection (Strong impulse pole followed by tight counter-trend consolidation channel)
-  if (!pattern && candles.length >= 28) {
-    const flagLen = 10;
-    const poleEndIdx = candles.length - flagLen;
-    const poleStartIdx = Math.max(0, poleEndIdx - 12);
-    const poleSlice = candles.slice(poleStartIdx, poleEndIdx + 1);
-    const flagSlice = candles.slice(poleEndIdx);
-    if (poleSlice.length >= 6 && flagSlice.length >= 6) {
-      const poleLow = poleSlice.reduce((m, b) => Math.min(m, b.low), Infinity);
-      const poleHigh = poleSlice.reduce((m, b) => Math.max(m, b.high), -Infinity);
-      const poleRange = poleHigh - poleLow;
-      const flagLow = flagSlice.reduce((m, b) => Math.min(m, b.low), Infinity);
-      const flagHigh = flagSlice.reduce((m, b) => Math.max(m, b.high), -Infinity);
-      const flagHeight = flagHigh - flagLow;
-      const poleBull = poleSlice[poleSlice.length - 1].close > poleSlice[0].open;
-      const poleBear = poleSlice[poleSlice.length - 1].close < poleSlice[0].open;
-      const flagStart = flagSlice[0];
-      const flagEnd = flagSlice[flagSlice.length - 1];
-      const isTightChannel = poleRange > lastClose * 0.0022 && flagHeight > 0 && flagHeight <= poleRange * 0.48;
-
-      if (isTightChannel && poleBull && flagLow >= poleLow + poleRange * 0.45 && flagEnd.close <= flagHigh) {
-        pattern = {
-          info: { name: 'Bull Flag', bias: 'Bullish' },
-          lines: [
-            {
-              points: [
-                { time: poleSlice[0].time, price: poleLow },
-                { time: flagStart.time, price: poleHigh },
-              ],
-              color: '#089981',
-              width: 2,
-            },
-            {
-              points: [
-                { time: flagStart.time, price: flagHigh },
-                { time: flagEnd.time, price: flagHigh * 0.9992 },
-              ],
-              color: '#089981',
-              dashed: true,
-              width: 1.5,
-            },
-            {
-              points: [
-                { time: flagStart.time, price: flagLow },
-                { time: flagEnd.time, price: flagLow * 0.9992 },
-              ],
-              color: '#089981',
-              dashed: true,
-              width: 1.5,
-            },
-          ],
-          badgePoint: { time: flagStart.time, price: flagHigh, position: 'above' },
-        };
-      } else if (isTightChannel && poleBear && flagHigh <= poleHigh - poleRange * 0.45 && flagEnd.close >= flagLow) {
-        pattern = {
-          info: { name: 'Bear Flag', bias: 'Bearish' },
-          lines: [
-            {
-              points: [
-                { time: poleSlice[0].time, price: poleHigh },
-                { time: flagStart.time, price: poleLow },
-              ],
-              color: '#F23645',
-              width: 2,
-            },
-            {
-              points: [
-                { time: flagStart.time, price: flagHigh },
-                { time: flagEnd.time, price: flagHigh * 1.0008 },
-              ],
-              color: '#F23645',
-              dashed: true,
-              width: 1.5,
-            },
-            {
-              points: [
-                { time: flagStart.time, price: flagLow },
-                { time: flagEnd.time, price: flagLow * 1.0008 },
-              ],
-              color: '#F23645',
-              dashed: true,
-              width: 1.5,
-            },
-          ],
-          badgePoint: { time: flagStart.time, price: flagLow, position: 'below' },
-        };
-      }
-    }
-  }
-
-  if (!pattern && pivotHighs.length >= 2 && pivotLows.length >= 2) {
-    const h1 = pivotHighs[pivotHighs.length - 2];
-    const h2 = pivotHighs[pivotHighs.length - 1];
-    const l1 = pivotLows[pivotLows.length - 2];
-    const l2 = pivotLows[pivotLows.length - 1];
-    const highDiffPct = Math.abs(h2.price - h1.price) / Math.max(0.0001, h1.price);
-    const lowDiffPct = Math.abs(l2.price - l1.price) / Math.max(0.0001, l1.price);
-    {
-      const spanH = Math.max(1, h2.idx - h1.idx);
-      const spanL = Math.max(1, l2.idx - l1.idx);
-      const slopeH = (h2.price - h1.price) / spanH;
-      const slopeL = (l2.price - l1.price) / spanL;
-      const projHigh = h2.price + slopeH * (latestIdx - h2.idx);
-      const projLow = l2.price + slopeL * (latestIdx - l2.idx);
-
-      const flatH = highDiffPct <= 0.003;
-      const flatL = lowDiffPct <= 0.003;
-      let info: DetectedPatternInfo;
-
-      if (flatH && slopeL > 0) info = { name: 'Ascending Triangle', bias: 'Bullish' };
-      else if (flatL && slopeH < 0) info = { name: 'Descending Triangle', bias: 'Bearish' };
-      else if (slopeH < 0 && slopeL > 0) info = { name: 'Symmetrical Triangle', bias: 'Breakout' };
-      else if (slopeH < 0 && slopeL < 0 && slopeH < slopeL) info = { name: 'Falling Wedge', bias: 'Bullish' };
-      else if (slopeH > 0 && slopeL > 0 && slopeL > slopeH) info = { name: 'Rising Wedge', bias: 'Bearish' };
-      else if (slopeH > 0 && slopeL > 0) info = { name: 'Bullish Channel', bias: 'Bullish' };
-      else info = { name: 'Bearish Channel', bias: 'Bearish' };
-
-      const anchor = h2.idx >= l2.idx ? h2 : l2;
-      pattern = {
-        info,
-        lines: [
-          {
-            points: [
-              { time: h1.time, price: h1.price },
-              { time: h2.time, price: h2.price },
-              { time: latestBar.time, price: projHigh },
-            ],
-            color: '#F23645',
-            dashed: true,
-            width: 1.6,
-          },
-          {
-            points: [
-              { time: l1.time, price: l1.price },
-              { time: l2.time, price: l2.price },
-              { time: latestBar.time, price: projLow },
-            ],
-            color: '#089981',
-            dashed: true,
-            width: 1.6,
-          },
-        ],
-        badgePoint: {
-          time: anchor.time,
-          price: anchor.price,
-          position: h2.idx >= l2.idx ? 'above' : 'below',
-        },
-      };
-    }
-  }
-
-  // Order Blocks & Fair Value Gaps (Supply / Demand Zones)
+  // Order Blocks & Fair Value Gaps (Supply / Demand Zones — stop extending at mitigation candle)
   const orderBlocks: OrderBlockOverlay[] = [];
   let activeOrderBlock: ZoneRange | null = null;
   const startObIdx = Math.max(1, candles.length - tfProfile.obLookback);
@@ -1149,11 +856,19 @@ export function analyzeChartStructure(
     const impulseDown = next1.close < c.low && c.close - next2.close > cRange * 1.35;
 
     if (c.close < c.open && impulseUp && !orderBlocks.some((o) => o.type === 'Bullish')) {
-      const mitigated = candles.slice(i + 2).some((bar) => bar.low < c.low);
+      let mitTime = latestBar.time;
+      let mitigated = false;
+      for (let k = i + 2; k < candles.length; k += 1) {
+        if (candles[k].low < c.low) {
+          mitigated = true;
+          mitTime = candles[k].time;
+          break;
+        }
+      }
       orderBlocks.push({
         type: 'Bullish',
         startTime: c.time,
-        endTime: latestBar.time,
+        endTime: mitTime,
         low: c.low,
         high: c.high,
         mitigated,
@@ -1163,11 +878,19 @@ export function analyzeChartStructure(
       }
     }
     if (c.close > c.open && impulseDown && !orderBlocks.some((o) => o.type === 'Bearish')) {
-      const mitigated = candles.slice(i + 2).some((bar) => bar.high > c.high);
+      let mitTime = latestBar.time;
+      let mitigated = false;
+      for (let k = i + 2; k < candles.length; k += 1) {
+        if (candles[k].high > c.high) {
+          mitigated = true;
+          mitTime = candles[k].time;
+          break;
+        }
+      }
       orderBlocks.push({
         type: 'Bearish',
         startTime: c.time,
-        endTime: latestBar.time,
+        endTime: mitTime,
         low: c.low,
         high: c.high,
         mitigated,
@@ -1194,11 +917,19 @@ export function analyzeChartStructure(
     const prev2 = candles[i - 2];
     const curr = candles[i];
     if (curr.low > prev2.high && !fvgs.some((f) => f.type === 'Bullish')) {
-      const mitigated = candles.slice(i + 1).some((bar) => bar.low <= prev2.high);
+      let mitTime = latestBar.time;
+      let mitigated = false;
+      for (let k = i + 1; k < candles.length; k += 1) {
+        if (candles[k].low <= prev2.high) {
+          mitigated = true;
+          mitTime = candles[k].time;
+          break;
+        }
+      }
       fvgs.push({
         type: 'Bullish',
         startTime: prev2.time,
-        endTime: latestBar.time,
+        endTime: mitTime,
         low: prev2.high,
         high: curr.low,
         mitigated,
@@ -1206,11 +937,19 @@ export function analyzeChartStructure(
       if (!activeFvg) activeFvg = { type: 'Bullish', low: prev2.high, high: curr.low, mitigated };
     }
     if (curr.high < prev2.low && !fvgs.some((f) => f.type === 'Bearish')) {
-      const mitigated = candles.slice(i + 1).some((bar) => bar.high >= prev2.low);
+      let mitTime = latestBar.time;
+      let mitigated = false;
+      for (let k = i + 1; k < candles.length; k += 1) {
+        if (candles[k].high >= prev2.low) {
+          mitigated = true;
+          mitTime = candles[k].time;
+          break;
+        }
+      }
       fvgs.push({
         type: 'Bearish',
         startTime: prev2.time,
-        endTime: latestBar.time,
+        endTime: mitTime,
         low: curr.high,
         high: prev2.low,
         mitigated,
