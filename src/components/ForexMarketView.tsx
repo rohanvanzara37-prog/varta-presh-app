@@ -8,7 +8,13 @@ import type {
   DemoPosition,
   TrailingMode,
 } from '../utils/demoAccount';
-import { ProSmcTerminal, type ExecuteOrderOptions, type SmcSymbol } from './ProSmcTerminal';
+import {
+  ProSmcTerminal,
+  loadSavedTvSymbol,
+  saveActivePairStorage,
+  type ExecuteOrderOptions,
+  type SmcSymbol,
+} from './ProSmcTerminal';
 
 interface ForexMarketViewProps {
   typography?: TypographySettings;
@@ -81,7 +87,7 @@ export const ForexMarketView: React.FC<ForexMarketViewProps> = ({
   liveSymbolPrices,
   initialShowAiSignals = false,
 }) => {
-  const [internalSymbol, setInternalSymbol] = useState<string>(selectedSymbol || 'OANDA:XAUUSD');
+  const [internalSymbol, setInternalSymbol] = useState<string>(() => selectedSymbol || loadSavedTvSymbol());
 
   useEffect(() => {
     if (selectedSymbol) {
@@ -94,6 +100,7 @@ export const ForexMarketView: React.FC<ForexMarketViewProps> = ({
   const handleChooseSymbol = useCallback(
     (sym: string) => {
       setInternalSymbol(sym);
+      saveActivePairStorage(sym);
       onSelectSymbol?.(sym);
     },
     [onSelectSymbol]

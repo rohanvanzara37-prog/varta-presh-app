@@ -823,16 +823,73 @@ function formatTerminalPrice(val: number | null, precision = 2): string {
 }
 
 const DRAWINGS_STORAGE_KEY = 'tredaura_drawings_v1';
-const TERMINAL_TF_STORAGE_KEY = 'tredaura_terminal_tf_v2';
+const ACTIVE_PAIR_STORAGE_KEY = 'tredaura_active_pair';
+const ACTIVE_TF_STORAGE_KEY = 'tredaura_active_tf';
+const LEGACY_TF_STORAGE_KEY = 'tredaura_terminal_tf_v2';
+const DEFAULT_FIRST_LAUNCH_TV_SYMBOL = 'BINANCE:BTCUSDT';
+
+export function mapSmcToTvSymbol(sym: SmcSymbol): string {
+  const found = SYMBOL_OPTIONS.find((opt) => opt.value === sym);
+  return found?.tvSymbol ?? DEFAULT_FIRST_LAUNCH_TV_SYMBOL;
+}
+
+export function normalizeSavedTvSymbol(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const upper = trimmed.toUpperCase();
+  const exactTv = SYMBOL_OPTIONS.find((opt) => opt.tvSymbol.toUpperCase() === upper);
+  if (exactTv) return exactTv.tvSymbol;
+  const exactVal = SYMBOL_OPTIONS.find(
+    (opt) => opt.value.toUpperCase() === upper || opt.shortLabel.toUpperCase() === upper
+  );
+  if (exactVal) return exactVal.tvSymbol;
+  const mapped = mapTvSymbolToSmc(upper);
+  if (mapped) return mapSmcToTvSymbol(mapped);
+  return null;
+}
+
+export function loadSavedTvSymbol(): string {
+  try {
+    const raw = localStorage.getItem(ACTIVE_PAIR_STORAGE_KEY);
+    const normalized = normalizeSavedTvSymbol(raw);
+    if (normalized) return normalized;
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_FIRST_LAUNCH_TV_SYMBOL;
+}
+
+export function loadSavedSmcSymbol(): SmcSymbol {
+  return mapTvSymbolToSmc(loadSavedTvSymbol()) ?? 'BTCUSDT';
+}
+
+export function saveActivePairStorage(pairOrSymbol: string): void {
+  try {
+    const canonical = normalizeSavedTvSymbol(pairOrSymbol) ?? pairOrSymbol;
+    localStorage.setItem(ACTIVE_PAIR_STORAGE_KEY, canonical);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function loadSavedTimeframe(): SmcTimeframe {
   try {
-    const raw = localStorage.getItem(TERMINAL_TF_STORAGE_KEY);
+    const raw = localStorage.getItem(ACTIVE_TF_STORAGE_KEY) ?? localStorage.getItem(LEGACY_TF_STORAGE_KEY);
     if (raw && raw in TIMEFRAME_SECONDS) return raw as SmcTimeframe;
   } catch {
     // ignore storage errors
   }
   return '1m';
+}
+
+function saveActiveTimeframeStorage(tf: SmcTimeframe): void {
+  try {
+    localStorage.setItem(ACTIVE_TF_STORAGE_KEY, tf);
+    localStorage.setItem(LEGACY_TF_STORAGE_KEY, tf);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function loadSavedDrawings(): ChartDrawingItem[] {
@@ -882,7 +939,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   externalTimeframe,
   initialShowAiSignals: _initialShowAiSignals = false,
 }) => {
-  const [symbol, setSymbol] = useState<SmcSymbol>(() => externalSymbol ?? mapTvSymbolToSmc(externalTvSymbol) ?? 'XAUUSD');
+  const [symbol, setSymbol] = useState<SmcSymbol>(
+    () => externalSymbol ?? mapTvSymbolToSmc(externalTvSymbol) ?? loadSavedSmcSymbol()
+  );
   const [timeframe, setTimeframe] = useState<SmcTimeframe>(() => externalTimeframe ?? loadSavedTimeframe());
 
   useEffect(() => {
@@ -896,6 +955,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       setTimeframe(externalTimeframe);
     }
   }, [externalTimeframe]);
+
+  useEffect(() => {
+    saveActivePairStorage(symbol);
+  }, [symbol]);
+
+  useEffect(() => {
+    saveActiveTimeframeStorage(timeframe);
+  }, [timeframe]);
 
   useEffect(() => {
     setLiveQuote(null);
@@ -1292,14 +1359,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   symbolRef.current = symbol;
 
   useEffect(() => {
-    try {
-      localStorage.setItem(TERMINAL_TF_STORAGE_KEY, timeframe);
-    } catch {
-      // ignore storage errors
-    }
-  }, [timeframe]);
-
-  useEffect(() => {
     const handleRefreshCharts = () => {
       setReloadNonce((n) => n + 1);
     };
@@ -1664,16 +1723,74 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     let chartDisposed = false;
     let rafId: number | null = null;
+    let coordWatchRafId: number | null = null;
+    let coordWatchUntil = 0;
+    let isChartInteracting = false;
+    let lastCoordSig = '';
+
+    const getCoordSignature = (): string => {
+      try {
+        const ts = chart.timeScale();
+        const pane = chart.paneSize(0);
+        const vr = ts.getVisibleLogicalRange();
+        const bars = latestCandlesRef.current;
+        const anchorPrice =
+          livePriceRef.current ?? (bars.length > 0 ? bars[bars.length - 1].close : 100);
+        const py = candleSeries.priceToCoordinate(anchorPrice);
+        const py2 = candleSeries.priceToCoordinate(anchorPrice * 1.01);
+        const lx = bars.length > 0 ? ts.logicalToCoordinate(0 as never) : null;
+        const lxEnd = bars.length > 1 ? ts.logicalToCoordinate((bars.length - 1) as never) : null;
+        return [
+          pane?.width ?? 0,
+          pane?.height ?? 0,
+          vr ? `${vr.from.toFixed(4)}:${vr.to.toFixed(4)}` : '',
+          py !== null ? Number(py).toFixed(2) : '',
+          py2 !== null ? Number(py2).toFixed(2) : '',
+          lx !== null ? Number(lx).toFixed(2) : '',
+          lxEnd !== null ? Number(lxEnd).toFixed(2) : '',
+        ].join('|');
+      } catch {
+        return '';
+      }
+    };
+
+    const syncAllOverlaysImmediate = () => {
+      if (chartDisposed || chartApiRef.current !== chart) return;
+      overlayRedrawRef.current?.();
+      countdownSyncRef.current?.();
+      tradeOverlaySyncRef.current?.();
+      domSyncRef.current?.();
+      lastCoordSig = getCoordSignature();
+    };
+
+    const stepCoordWatcher = () => {
+      coordWatchRafId = null;
+      if (chartDisposed || chartApiRef.current !== chart) return;
+      const sig = getCoordSignature();
+      if (sig !== lastCoordSig) {
+        syncAllOverlaysImmediate();
+      }
+      if (isChartInteracting || performance.now() < coordWatchUntil) {
+        coordWatchRafId = window.requestAnimationFrame(stepCoordWatcher);
+      }
+    };
+
+    const kickCoordWatcher = (extraMs = 450) => {
+      if (chartDisposed || chartApiRef.current !== chart) return;
+      coordWatchUntil = Math.max(coordWatchUntil, performance.now() + extraMs);
+      if (coordWatchRafId === null) {
+        coordWatchRafId = window.requestAnimationFrame(stepCoordWatcher);
+      }
+    };
+
     const scheduleOverlayTick = () => {
       if (chartDisposed || chartApiRef.current !== chart) return;
+      syncAllOverlaysImmediate();
       if (rafId !== null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
         if (chartDisposed || chartApiRef.current !== chart) return;
-        overlayRedrawRef.current?.();
-        countdownSyncRef.current?.();
-        tradeOverlaySyncRef.current?.();
-        domSyncRef.current?.();
+        syncAllOverlaysImmediate();
       });
     };
     scheduleOverlayRafRef.current = scheduleOverlayTick;
@@ -1823,6 +1940,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     const handleCrosshairTouchStart = (e: TouchEvent) => {
       hasUserInteractedRef.current = true;
+      isChartInteracting = true;
+      kickCoordWatcher(500);
       if (!crosshairEnabledRef.current || activeDrawToolRef.current !== 'none') return;
       if (e.touches.length !== 1) {
         isCrosshairTouchDragging = false;
@@ -1837,6 +1956,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
 
     const handleCrosshairTouchMove = (e: TouchEvent) => {
+      syncAllOverlaysImmediate();
+      kickCoordWatcher(500);
       if (!isCrosshairTouchDragging) return;
       if (!crosshairEnabledRef.current || activeDrawToolRef.current !== 'none' || e.touches.length !== 1) {
         isCrosshairTouchDragging = false;
@@ -1850,7 +1971,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
 
     const handleCrosshairTouchEnd = (e: TouchEvent) => {
-      if (!isCrosshairTouchDragging) return;
+      isChartInteracting = false;
+      kickCoordWatcher(450);
+      if (!isCrosshairTouchDragging) {
+        scheduleOverlayTick();
+        return;
+      }
       if (hasPendingDragPoint) {
         if (crosshairDragRafId !== null) {
           window.cancelAnimationFrame(crosshairDragRafId);
@@ -1869,6 +1995,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     const handlePointerDown = (e: PointerEvent) => {
       hasUserInteractedRef.current = true;
+      isChartInteracting = true;
+      kickCoordWatcher(500);
       if (e.pointerType === 'mouse' && e.button === 0 && crosshairEnabledRef.current && activeDrawToolRef.current === 'none') {
         e.preventDefault();
         e.stopPropagation();
@@ -1879,6 +2007,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
 
     const handlePointerMove = (e: PointerEvent) => {
+      if (isChartInteracting) {
+        syncAllOverlaysImmediate();
+        kickCoordWatcher(500);
+      }
       if (!isCrosshairMouseDragging) return;
       if (!crosshairEnabledRef.current || activeDrawToolRef.current !== 'none') {
         isCrosshairMouseDragging = false;
@@ -1891,6 +2023,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
 
     const handlePointerUp = () => {
+      isChartInteracting = false;
+      kickCoordWatcher(450);
       if (isCrosshairMouseDragging) {
         if (hasPendingDragPoint) {
           if (crosshairDragRafId !== null) {
@@ -1909,9 +2043,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const handleWheelPassive = () => {
       hasUserInteractedRef.current = true;
       scheduleOverlayTick();
+      kickCoordWatcher(450);
+    };
+
+    const handleDblClickScaleReset = () => {
+      scheduleOverlayTick();
+      kickCoordWatcher(450);
     };
 
     const handleMouseLeave = () => {
+      isChartInteracting = false;
       if (isCrosshairMouseDragging) {
         isCrosshairMouseDragging = false;
         cachedDragRect = null;
@@ -1929,6 +2070,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     el.addEventListener('pointermove', handlePointerMove, { capture: true, passive: false });
     el.addEventListener('pointerup', handlePointerUp, { capture: true });
     el.addEventListener('pointercancel', handlePointerUp, { capture: true });
+    el.addEventListener('dblclick', handleDblClickScaleReset, { passive: true });
     el.addEventListener('wheel', handleWheelPassive, { passive: true });
     el.addEventListener('mouseleave', handleMouseLeave, { passive: true });
 
@@ -2052,6 +2194,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     return () => {
       chartDisposed = true;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (coordWatchRafId !== null) window.cancelAnimationFrame(coordWatchRafId);
       cancelCrosshairAnimations();
       cancelCrosshairDrag();
       window.cancelAnimationFrame(settleRaf);
@@ -2064,6 +2207,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       el.removeEventListener('pointermove', handlePointerMove, { capture: true });
       el.removeEventListener('pointerup', handlePointerUp, { capture: true });
       el.removeEventListener('pointercancel', handlePointerUp, { capture: true });
+      el.removeEventListener('dblclick', handleDblClickScaleReset);
       el.removeEventListener('wheel', handleWheelPassive);
       el.removeEventListener('mouseleave', handleMouseLeave);
       window.removeEventListener('resize', syncRetinaSize);
@@ -2525,17 +2669,34 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const next = !prev;
       if (next) {
         savedScrollYRef.current = window.scrollY || window.pageYOffset || 0;
+        const rootEl = document.documentElement;
+        if (typeof rootEl.requestFullscreen === 'function' && !document.fullscreenElement) {
+          void rootEl.requestFullscreen().catch(() => {
+            // Fall back smoothly to CSS 100vw x 100dvh fullscreen in restricted iframes/iOS
+          });
+        }
+      } else if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+        void document.exitFullscreen().catch(() => {
+          // ignore
+        });
       }
       return next;
     });
   }, []);
 
   const prevFullScreenRef = useRef<boolean>(isFullScreen);
+  const nativeFsEnteredRef = useRef<boolean>(false);
   useEffect(() => {
     if (isFullScreen) {
       document.body.classList.add('chart-fullscreen-active');
     } else {
       document.body.classList.remove('chart-fullscreen-active');
+      nativeFsEnteredRef.current = false;
+      if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+        void document.exitFullscreen().catch(() => {
+          // ignore
+        });
+      }
     }
 
     let fullScreenDisposed = false;
@@ -2575,7 +2736,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const measuredW = Math.floor(el?.clientWidth || 0);
       const measuredH = Math.floor(el?.clientHeight || 0);
       const targetW = measuredW > 20 ? measuredW : Math.max(240, vpW);
-      const targetH = measuredH > 20 ? measuredH : isFullScreen ? Math.max(240, vpH - 80) : Math.max(340, measuredH);
+      const targetH = measuredH > 20 ? measuredH : isFullScreen ? Math.max(200, vpH - 72) : Math.max(340, measuredH);
 
       if (targetW > 20 && targetH > 20) {
         chart.resize(targetW, targetH);
@@ -2627,13 +2788,25 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
 
     const handleViewportChange = () => {
+      syncChartAfterViewportChange(false);
       timers.push(window.setTimeout(() => syncChartAfterViewportChange(false), 50));
       timers.push(window.setTimeout(() => syncChartAfterViewportChange(false), 200));
+    };
+
+    const handleNativeFullscreenChange = () => {
+      if (document.fullscreenElement) {
+        nativeFsEnteredRef.current = true;
+        handleViewportChange();
+      } else if (nativeFsEnteredRef.current) {
+        nativeFsEnteredRef.current = false;
+        setIsFullScreen(false);
+      }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('resize', handleViewportChange);
     window.addEventListener('orientationchange', handleViewportChange);
+    document.addEventListener('fullscreenchange', handleNativeFullscreenChange);
     window.visualViewport?.addEventListener('resize', handleViewportChange);
     return () => {
       fullScreenDisposed = true;
@@ -2644,6 +2817,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('resize', handleViewportChange);
       window.removeEventListener('orientationchange', handleViewportChange);
+      document.removeEventListener('fullscreenchange', handleNativeFullscreenChange);
       window.visualViewport?.removeEventListener('resize', handleViewportChange);
     };
   }, [isFullScreen, fitCandlesToViewport, themeMode, showGrid]);
@@ -5159,10 +5333,30 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const localX = clientX - rect.left;
       const localY = clientY - rect.top;
       const price = series.coordinateToPrice(localY);
-      const timeRaw = chart.timeScale().coordinateToTime(localX);
-      if (price === null || !Number.isFinite(Number(price)) || timeRaw === null) return;
+      if (price === null || !Number.isFinite(Number(price))) return;
 
-      const cleanTime = Number(timeRaw) as UTCTimestamp;
+      const bars = latestCandlesRef.current;
+      let resolvedTime: number | null = null;
+      const timeRaw = chart.timeScale().coordinateToTime(localX);
+      if (timeRaw !== null && Number.isFinite(Number(timeRaw))) {
+        resolvedTime = Number(timeRaw);
+      } else if (bars.length > 0) {
+        const logicalRaw = chart.timeScale().coordinateToLogical(localX);
+        if (logicalRaw !== null && Number.isFinite(Number(logicalRaw))) {
+          const stepSec = TIMEFRAME_SECONDS[timeframe] ?? 60;
+          const idx = Number(logicalRaw);
+          if (idx <= 0) {
+            resolvedTime = Number(bars[0].time) + Math.round(idx) * stepSec;
+          } else if (idx >= bars.length - 1) {
+            resolvedTime = Number(bars[bars.length - 1].time) + Math.round(idx - (bars.length - 1)) * stepSec;
+          } else {
+            resolvedTime = Number(bars[Math.round(idx)].time);
+          }
+        }
+      }
+      if (resolvedTime === null || !Number.isFinite(resolvedTime)) return;
+
+      const cleanTime = resolvedTime as UTCTimestamp;
       const cleanPrice = Number(Number(price).toFixed(symbolMeta.precision));
 
       if (activeDrawTool === 'hline' || activeDrawTool === 'anchored_vwap') {
@@ -5209,7 +5403,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         setActiveDrawTool('none');
       }
     },
-    [activeDrawTool, pendingTrendPoint, symbol, symbolMeta.precision, symbolMeta.minMove]
+    [activeDrawTool, pendingTrendPoint, symbol, timeframe, symbolMeta.precision, symbolMeta.minMove]
   );
 
   const handleSetRiskLot = useCallback(
@@ -5637,7 +5831,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               position: 'fixed',
               inset: 0,
               width: '100vw',
-              height: 'var(--app-height, 100vh)',
+              minHeight: '100dvh',
+              height: '100dvh',
+              paddingTop: 'env(safe-area-inset-top)',
+              paddingRight: 'env(safe-area-inset-right)',
+              paddingBottom: 'env(safe-area-inset-bottom)',
+              paddingLeft: 'env(safe-area-inset-left)',
               zIndex: 9999,
               backgroundColor: 'var(--vp-canvas)',
             }
@@ -5645,7 +5844,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
       className={
         isFullScreen
-          ? 'vp-fullscreen-root flex flex-col bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-clip'
+          ? 'vp-fullscreen-root flex flex-col w-screen min-h-[100dvh] h-[100dvh] bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-hidden'
           : compactMode
             ? 'h-full min-h-0 flex-1 flex flex-col bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full max-w-full overflow-clip'
             : 'h-full min-h-0 flex-1 flex flex-col gap-0.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full max-w-full overflow-clip'
@@ -6178,7 +6377,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             style={{ backgroundColor: 'var(--vp-canvas)', touchAction: 'none', overscrollBehavior: 'contain' }}
             className={
               isFullScreen
-                ? 'relative flex-1 min-w-0 w-full max-w-full min-h-[340px] overflow-clip touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
+                ? 'relative flex-1 min-w-0 w-full max-w-full min-h-0 h-full overflow-clip touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
                 : compactMode
                   ? 'relative flex-1 min-h-0 h-full w-full max-w-full min-w-0 overflow-clip touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
                   : 'relative flex-1 min-h-[340px] w-full max-w-full min-w-0 overflow-clip touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
@@ -7449,6 +7648,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               chart={chartApiRef.current}
               candleSeries={candleSeriesRef.current}
               candles={latestCandlesRef.current}
+              candlesRef={latestCandlesRef}
               symbol={symbol}
               timeframe={timeframe}
               structure={autoDrawConfig.enabled || showSmcLite ? structureOverlay : null}
@@ -8229,7 +8429,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         onSelect={(nextSym) => {
           setSymbol(nextSym);
           const found = SYMBOL_OPTIONS.find((opt) => opt.value === nextSym);
-          if (found) onSelectTvSymbol?.(found.tvSymbol);
+          const nextTv = found?.tvSymbol ?? mapSmcToTvSymbol(nextSym);
+          saveActivePairStorage(nextTv);
+          onSelectTvSymbol?.(nextTv);
         }}
         onClose={() => setMarketPickerOpen(false)}
       />
@@ -8740,7 +8942,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
         const pnl = calcPositionPnl(pos, mark, sm);
         if (entryYRaw !== null && Number.isFinite(Number(entryYRaw))) {
           const rawY = Number(entryYRaw);
-          if (rawY >= -16 && rawY <= pane.height + 16) {
+          if (rawY >= -2 && rawY <= pane.height + 2) {
             rawAxisBadges.push({
               key: `entry-${pos.id}`,
               positionId: pos.id,
@@ -8775,7 +8977,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
           if (tpYRaw !== null && Number.isFinite(Number(tpYRaw))) {
             const rawY = Number(tpYRaw);
             const clampedY = Math.max(8, Math.min(pane.height - 9, rawY));
-            if (rawY >= -16 && rawY <= pane.height + 16) {
+            if (rawY >= -2 && rawY <= pane.height + 2) {
               rawAxisBadges.push({
                 key: `tp-${pos.id}`,
                 positionId: pos.id,
@@ -8810,7 +9012,7 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
           if (slYRaw !== null && Number.isFinite(Number(slYRaw))) {
             const rawY = Number(slYRaw);
             const clampedY = Math.max(8, Math.min(pane.height - 9, rawY));
-            if (rawY >= -16 && rawY <= pane.height + 16) {
+            if (rawY >= -2 && rawY <= pane.height + 2) {
               rawAxisBadges.push({
                 key: `sl-${pos.id}`,
                 positionId: pos.id,
@@ -9016,12 +9218,44 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
         }
       }
 
-      setLayoutState({
-        paneWidth: Math.floor(pane.width),
-        paneHeight: Math.floor(pane.height),
-        scaleWidth: Math.floor(scaleWidth),
-        axisBadges: resolvedAxisBadges,
-        plotHandles: [...entryPlotHandles, ...targetPlotHandles],
+      const nextPaneW = Math.floor(pane.width);
+      const nextPaneH = Math.floor(pane.height);
+      const nextScaleW = Math.floor(scaleWidth);
+      const nextPlotHandles = [...entryPlotHandles, ...targetPlotHandles];
+
+      setLayoutState((prev) => {
+        if (
+          prev.paneWidth === nextPaneW &&
+          prev.paneHeight === nextPaneH &&
+          prev.scaleWidth === nextScaleW &&
+          prev.axisBadges.length === resolvedAxisBadges.length &&
+          prev.plotHandles.length === nextPlotHandles.length &&
+          prev.axisBadges.every((b, idx) => {
+            const n = resolvedAxisBadges[idx];
+            return n && b.key === n.key && Math.abs(b.y - n.y) < 0.25 && b.label === n.label;
+          }) &&
+          prev.plotHandles.every((h, idx) => {
+            const n = nextPlotHandles[idx];
+            return (
+              n &&
+              h.key === n.key &&
+              Math.abs(h.y - n.y) < 0.25 &&
+              Math.abs(h.lineY - n.lineY) < 0.25 &&
+              Math.abs(h.offsetX - n.offsetX) < 0.5 &&
+              Math.abs(h.pnl - n.pnl) < 0.01 &&
+              h.price === n.price
+            );
+          })
+        ) {
+          return prev;
+        }
+        return {
+          paneWidth: nextPaneW,
+          paneHeight: nextPaneH,
+          scaleWidth: nextScaleW,
+          axisBadges: resolvedAxisBadges,
+          plotHandles: nextPlotHandles,
+        };
       });
     }, [livePriceRef, axisBadgeYsRef]);
 

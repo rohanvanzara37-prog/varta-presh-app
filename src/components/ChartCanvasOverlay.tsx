@@ -471,12 +471,16 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       const boxW = Math.ceil(textW + padX * 2);
       const boxH = fontSize + 5;
 
+      if (!Number.isFinite(cx) || !Number.isFinite(cy)) return null;
+      if (cy < -14 || cy > height + 14) return null;
+      if (options?.align !== 'right' && (cx < -32 || cx > plotRight + 32)) return null;
+
       let x1 = cx - boxW / 2;
       if (options?.align === 'right') x1 = cx - boxW;
       else if (options?.align === 'left') x1 = cx;
 
       x1 = Math.max(6, Math.min(plotRight - boxW - 4, x1));
-      const y1 = Math.max(6, Math.min(height - boxH - 6, cy - boxH / 2));
+      const y1 = Math.max(4, Math.min(height - boxH - 4, cy - boxH / 2));
       const candidate: PlacedBox = { x1, y1, x2: x1 + boxW, y2: y1 + boxH };
 
       if (options?.checkCollision !== false) {
@@ -1767,61 +1771,72 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
               ctx.stroke();
               ctx.restore();
 
-              drawPillLabel(
-                item.label,
-                Math.min(plotRight - 42, (x1 + x2) / 2),
-                Math.max(16, Math.min(y1, y2) - 12),
-                isLight ? 'rgba(255,255,255,0.94)' : 'rgba(15,22,38,0.92)',
-                item.color,
-                item.color,
-                { fontSize: 8.5 }
-              );
+              const badgeX = (x1 + x2) / 2;
+              const badgeY = Math.min(y1, y2) - 12;
+              if (badgeX >= 10 && badgeX <= plotRight - 10 && badgeY >= 6 && badgeY <= height - 6) {
+                drawPillLabel(
+                  item.label,
+                  Math.min(plotRight - 42, badgeX),
+                  badgeY,
+                  isLight ? 'rgba(255,255,255,0.94)' : 'rgba(15,22,38,0.92)',
+                  item.color,
+                  item.color,
+                  { fontSize: 8.5 }
+                );
+              }
             }
           } else if (item.kind === 'zone') {
-            const x1 = toX(item.t1) ?? 0;
-            const x2 = Math.min(plotRight, (toX(item.t2) ?? plotRight) + 28);
+            const rawX1 = toX(item.t1);
+            const rawX2 = toX(item.t2);
+            const x1 = rawX1 ?? 0;
+            const x2 = Math.min(plotRight, (rawX2 ?? plotRight) + 28);
             const yTop = toY(item.p1);
             const yBot = toY(item.p2);
             if (yTop !== null && yBot !== null && x2 > 0 && x1 <= plotRight) {
-              const drawX1 = Math.max(0, x1);
-              const drawY = Math.min(yTop, yBot);
-              const drawH = Math.max(3, Math.abs(yBot - yTop));
-              const drawW = Math.max(10, x2 - drawX1);
-              const isBull = item.bias === 'Bullish';
-              const isMit = Boolean(item.mitigated);
+              const rawDrawY = Math.min(yTop, yBot);
+              const rawDrawBot = Math.max(yTop, yBot);
+              if (rawDrawBot >= 0 && rawDrawY <= height) {
+                const drawX1 = Math.max(0, x1);
+                const drawY = rawDrawY;
+                const drawH = Math.max(3, rawDrawBot - rawDrawY);
+                const drawW = Math.max(10, x2 - drawX1);
+                const isBull = item.bias === 'Bullish';
+                const isMit = Boolean(item.mitigated);
 
-              ctx.save();
-              ctx.fillStyle = isMit
-                ? 'rgba(148, 163, 184, 0.06)'
-                : isBull
-                  ? 'rgba(16, 185, 129, 0.12)'
-                  : 'rgba(244, 63, 94, 0.12)';
-              ctx.strokeStyle = isSelected
-                ? '#F59E0B'
-                : isMit
-                  ? 'rgba(148, 163, 184, 0.45)'
-                  : item.color;
-              ctx.lineWidth = isSelected ? 2 : 1.1;
-              if (item.dashed) ctx.setLineDash([4, 3]);
-              ctx.fillRect(drawX1, drawY, drawW, drawH);
-              ctx.strokeRect(drawX1, drawY, drawW, drawH);
-              ctx.restore();
+                ctx.save();
+                ctx.fillStyle = isMit
+                  ? 'rgba(148, 163, 184, 0.06)'
+                  : isBull
+                    ? 'rgba(16, 185, 129, 0.12)'
+                    : 'rgba(244, 63, 94, 0.12)';
+                ctx.strokeStyle = isSelected
+                  ? '#F59E0B'
+                  : isMit
+                    ? 'rgba(148, 163, 184, 0.45)'
+                    : item.color;
+                ctx.lineWidth = isSelected ? 2 : 1.1;
+                if (item.dashed) ctx.setLineDash([4, 3]);
+                ctx.fillRect(drawX1, drawY, drawW, drawH);
+                ctx.strokeRect(drawX1, drawY, drawW, drawH);
+                ctx.restore();
 
-              if (drawH >= 6 || isSelected) {
-                const tag = isMit
-                  ? `${item.label} (Mit)`
-                  : item.subLabel
-                    ? `${item.label} ${item.subLabel}`
-                    : item.label;
-                drawPillLabel(
-                  tag,
-                  Math.min(plotRight - 42, drawX1 + 10),
-                  drawY + drawH / 2,
-                  isLight ? 'rgba(255,255,255,0.92)' : 'rgba(13,17,23,0.9)',
-                  isMit ? 'rgba(148, 163, 184, 0.7)' : item.color,
-                  isMit ? '#64748B' : item.color,
-                  { align: 'left', fontSize: 8 }
-                );
+                const midY = drawY + drawH / 2;
+                if ((drawH >= 6 || isSelected) && midY >= 6 && midY <= height - 6) {
+                  const tag = isMit
+                    ? `${item.label} (Mit)`
+                    : item.subLabel
+                      ? `${item.label} ${item.subLabel}`
+                      : item.label;
+                  drawPillLabel(
+                    tag,
+                    Math.min(plotRight - 42, drawX1 + 10),
+                    midY,
+                    isLight ? 'rgba(255,255,255,0.92)' : 'rgba(13,17,23,0.9)',
+                    isMit ? 'rgba(148, 163, 184, 0.7)' : item.color,
+                    isMit ? '#64748B' : item.color,
+                    { align: 'left', fontSize: 8 }
+                  );
+                }
               }
             }
           } else if (item.kind === 'sr') {
@@ -2098,9 +2113,11 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             const yTop = toY(ob.high);
             const yBot = toY(ob.low);
             if (yTop === null || yBot === null || x2 <= 0 || x1 > plotRight) continue;
-            const drawX1 = Math.max(0, x1);
             const drawY = Math.min(yTop, yBot);
-            const drawH = Math.max(3, Math.abs(yBot - yTop));
+            const drawBot = Math.max(yTop, yBot);
+            if (drawBot < 0 || drawY > height) continue;
+            const drawX1 = Math.max(0, x1);
+            const drawH = Math.max(3, drawBot - drawY);
             const isBull = ob.type === 'Bullish';
 
             ctx.fillStyle = isMitigated
@@ -2117,14 +2134,15 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             ctx.fillRect(drawX1, drawY, Math.max(8, x2 - drawX1), drawH);
             ctx.strokeRect(drawX1, drawY, Math.max(8, x2 - drawX1), drawH);
 
-            if (!isMitigated) {
+            const obMidY = drawY + drawH / 2;
+            if (!isMitigated && obMidY >= 6 && obMidY <= height - 6) {
               const fillTag = showSmcLite
                 ? (isBull ? 'Bull OB' : 'Bear OB')
                 : (mit && mit.fillPct > 0 ? `OB ${mit.fillPct}%` : 'OB');
               drawPillLabel(
                 fillTag,
                 Math.min(plotRight - 42, drawX1 + 10),
-                drawY + drawH / 2,
+                obMidY,
                 isLight ? 'rgba(255,255,255,0.94)' : 'rgba(13,17,23,0.88)',
                 isBull ? 'rgba(5, 150, 105, 0.65)' : 'rgba(220, 38, 38, 0.65)',
                 isBull ? '#089981' : '#F23645',
@@ -2146,9 +2164,11 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             const yTop = toY(fvg.high);
             const yBot = toY(fvg.low);
             if (yTop === null || yBot === null || x2 <= 0 || x1 > plotRight) continue;
-            const drawX1 = Math.max(0, x1);
             const drawY = Math.min(yTop, yBot);
-            const drawH = Math.max(2, Math.abs(yBot - yTop));
+            const drawBot = Math.max(yTop, yBot);
+            if (drawBot < 0 || drawY > height) continue;
+            const drawX1 = Math.max(0, x1);
+            const drawH = Math.max(2, drawBot - drawY);
             const drawW = Math.max(8, x2 - drawX1);
             const isBull = fvg.type === 'Bullish';
 
@@ -2159,12 +2179,13 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
                 : 'rgba(242, 54, 69, 0.10)';
             ctx.fillRect(drawX1, drawY, drawW, drawH);
 
-            if (!isMitigated && drawH >= 7 && drawW >= 20) {
+            const fvgMidY = drawY + drawH / 2;
+            if (!isMitigated && drawH >= 7 && drawW >= 20 && fvgMidY >= 6 && fvgMidY <= height - 6) {
               const fillTag = showSmcLite ? 'FVG' : (mit && mit.fillPct > 0 ? `FVG ${mit.fillPct}%` : 'FVG');
               drawPillLabel(
                 fillTag,
                 Math.min(plotRight - 36, drawX1 + 10),
-                drawY + drawH / 2,
+                fvgMidY,
                 isLight ? 'rgba(255,255,255,0.92)' : 'rgba(13,17,23,0.88)',
                 isBull ? 'rgba(8, 153, 129, 0.55)' : 'rgba(242, 54, 69, 0.55)',
                 isBull ? '#089981' : '#F23645',
@@ -2679,11 +2700,13 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           const yBot = toY(z.low);
           if (x1 === null || x2Raw === null || yTop === null || yBot === null) continue;
           if (x2Raw < 0 || x1 > plotRight) continue;
+          const drawY = Math.min(yTop, yBot);
+          const drawBot = Math.max(yTop, yBot);
+          if (drawBot < 0 || drawY > height) continue;
           const drawX1 = Math.max(0, x1);
           const drawX2 = Math.min(plotRight, z.mitigated ? x2Raw : Math.max(x2Raw + 18, drawX1 + 24));
           const drawW = Math.max(6, drawX2 - drawX1);
-          const drawY = Math.min(yTop, yBot);
-          const drawH = Math.max(3, Math.abs(yBot - yTop));
+          const drawH = Math.max(3, drawBot - drawY);
 
           const isBull = z.direction === 'Bullish';
           const isIfvg = z.category === 'IFVG';
@@ -2708,11 +2731,12 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           ctx.strokeRect(drawX1, drawY, drawW, drawH);
           ctx.restore();
 
-          if (!z.mitigated && drawW >= 18) {
+          const mtfMidY = drawY + drawH / 2;
+          if (!z.mitigated && drawW >= 18 && mtfMidY >= 6 && mtfMidY <= height - 6) {
             drawPillLabel(
               z.label,
               Math.min(plotRight - 48, drawX1 + 6),
-              drawY + drawH / 2,
+              mtfMidY,
               isLight ? 'rgba(255,255,255,0.94)' : 'rgba(15,23,42,0.92)',
               baseColor,
               baseColor,
@@ -3503,19 +3527,19 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       });
     };
     if (redrawRef) {
-      redrawRef.current = scheduleDraw;
+      redrawRef.current = drawFrame;
     }
     scheduleDraw();
     const parentEl = canvasRef.current?.parentElement;
     let ro: ResizeObserver | null = null;
     if (parentEl && typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => scheduleDraw());
+      ro = new ResizeObserver(() => drawFrame());
       ro.observe(parentEl);
     }
     return () => {
       if (rafHandle !== null) window.cancelAnimationFrame(rafHandle);
       ro?.disconnect();
-      if (redrawRef && redrawRef.current === scheduleDraw) {
+      if (redrawRef && redrawRef.current === drawFrame) {
         redrawRef.current = null;
       }
     };

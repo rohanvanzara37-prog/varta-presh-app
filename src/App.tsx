@@ -28,7 +28,12 @@ import {
   hasAcceptedCompliance,
   saveComplianceAccepted,
 } from './components/WelcomeComplianceModal';
-import type { ExecuteOrderOptions, SmcSymbol } from './components/ProSmcTerminal';
+import {
+  loadSavedTvSymbol,
+  saveActivePairStorage,
+  type ExecuteOrderOptions,
+  type SmcSymbol,
+} from './components/ProSmcTerminal';
 import {
   DEFAULT_TYPOGRAPHY,
   LIGHT_TERMINAL_PALETTE,
@@ -204,7 +209,12 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<AppTab>('terminal');
   const [activeMarketAsset, setActiveMarketAsset] = useState<MarketAsset | null>(null);
-  const [selectedMarketSymbol, setSelectedMarketSymbol] = useState<string>('OANDA:XAUUSD');
+  const [selectedMarketSymbol, setSelectedMarketSymbol] = useState<string>(() => loadSavedTvSymbol());
+
+  const handleSelectMarketSymbol = useCallback((tvSymbol: string) => {
+    setSelectedMarketSymbol(tvSymbol);
+    saveActivePairStorage(tvSymbol);
+  }, []);
 
   // TREDAURA Native-Style Startup Splash Screen (smooth fade-out on pure white background)
   const [showIntroSplash, setShowIntroSplash] = useState<boolean>(true);
@@ -637,7 +647,7 @@ export default function App() {
   };
 
   const handleOpenPairInTerminal = (tvSymbol: string) => {
-    setSelectedMarketSymbol(tvSymbol);
+    handleSelectMarketSymbol(tvSymbol);
     setActiveMarketAsset(null);
     setActiveTab('terminal');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1684,8 +1694,7 @@ export default function App() {
   if (activeTab === 'academy') {
     return (
       <div
-        style={{ height: 'var(--app-height, 100vh)' }}
-        className="vp-tab-stage flex flex-col overflow-hidden bg-[var(--vp-canvas)] text-[var(--vp-text)]"
+        className="vp-tab-stage flex flex-col w-full min-h-[100dvh] h-[100dvh] overflow-hidden bg-[var(--vp-canvas)] text-[var(--vp-text)]"
       >
         {introSplashOverlay}
         <AcademyView
@@ -1738,11 +1747,10 @@ export default function App() {
 
   return (
     <div
-      style={isFixedViewportTab ? { height: 'var(--app-height, 100vh)' } : undefined}
       className={
         isFixedViewportTab
-          ? 'flex flex-col w-full max-w-full overflow-clip bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors'
-          : 'min-h-screen w-full max-w-full bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors overflow-x-clip'
+          ? 'flex flex-col w-full max-w-full min-h-[100dvh] h-[100dvh] overflow-hidden bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors'
+          : 'min-h-[100dvh] w-full max-w-full bg-[var(--vp-canvas)] text-[var(--vp-text)] transition-colors overflow-x-clip'
       }
     >
       {introSplashOverlay}
@@ -1866,7 +1874,7 @@ export default function App() {
                 TATAMOTORS: 'NSE:TATAMOTORS',
                 USOIL: 'TVC:USOIL',
               };
-              setSelectedMarketSymbol(tvMap[sym] ?? 'OANDA:XAUUSD');
+              handleSelectMarketSymbol(tvMap[sym] ?? loadSavedTvSymbol());
               setAiSignalsUnlocked(true);
               setActiveTab('terminal');
             }}
@@ -1905,7 +1913,7 @@ export default function App() {
               marketAssets={marketAssets}
               watchlistSymbols={watchlistSymbols}
               selectedSymbol={selectedMarketSymbol}
-              onSelectSymbol={setSelectedMarketSymbol}
+              onSelectSymbol={handleSelectMarketSymbol}
               onOpenMarketDetails={handleOpenMarketDetails}
               onRefreshMarkets={loadLiveMarkets}
               isRefreshingMarkets={isRefreshingMarkets}
