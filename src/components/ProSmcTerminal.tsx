@@ -1602,8 +1602,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         secondsVisible: false,
         rightOffset: 5,
         barSpacing: 10,
-        minBarSpacing: 2,
-        maxBarSpacing: 40,
+        minBarSpacing: 1.5,
+        maxBarSpacing: 72,
         fixLeftEdge: false,
         fixRightEdge: false,
         lockVisibleTimeRangeOnResize: false,
@@ -1829,14 +1829,26 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     let cachedDragRect: DOMRect | null = null;
     let isCrosshairTouchDragging = false;
     let isCrosshairMouseDragging = false;
-    let isVertTouchPanning = false;
+    let isPlotTouchPanning = false;
+    let isPinchZooming = false;
     let isVertMousePanning = false;
     let panStartClientY = 0;
+    let panLastClientX = 0;
     let panLastClientY = 0;
     let panVertUnlocked = false;
+    let pendingPanDx = 0;
+    let pendingPanDy = 0;
+    let pinchLastDist = 0;
+    let pinchLastMidX = 0;
+    let pinchLastMidY = 0;
+    let pinchTargetDist = 0;
+    let pinchTargetMidX = 0;
+    let pinchTargetMidY = 0;
+    let hasPendingPinch = false;
+    let panPinchRafId: number | null = null;
 
     const applyVerticalPricePan = (deltaY: number) => {
-      if (chartDisposed || chartApiRef.current !== chart || Math.abs(deltaY) < 0.25) return;
+      if (chartDisposed || chartApiRef.current !== chart || Math.abs(deltaY) < 0.2) return;
       const pane = chart.paneSize(0);
       const paneH = pane?.height || el.clientHeight;
       if (!paneH || paneH <= 20) return;
@@ -1862,6 +1874,74 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         from: vr.from + deltaP,
         to: vr.to + deltaP,
       });
+    };
+
+    const flushPanPinchFrame = () => {
+      panPinchRafId = null;
+      if (chartDisposed || chartApiRef.current !== chart) return;
+      const rect = cachedDragRect ?? el.getBoundingClientRect();
+      const pane = chart.paneSize(0);
+      const paneW = pane?.width || Math.max(120, rect.width - 74);
+      const ts = chart.timeScale();
+
+      if (hasPendingPinch) {
+        hasPendingPinch = false;
+        const lr = ts.getVisibleLogicalRange();
+        if (lr && Number.isFinite(lr.from) && Number.isFinite(lr.to) && lr.to > lr.from && paneW > 20) {
+          const rawRatio = pinchTargetDist / Math.max(12, pinchLastDist);
+          const clampedRaw = Math.max(0.75, Math.min(1.35, rawRatio));
+          // 3.0x responsive pinch-to-zoom curve anchored under midpoint
+          const zoomScale = Math.max(0.45, Math.min(2.2, Math.pow(clampedRaw, 3.0)));
+          const curSpan = lr.to - lr.from;
+          const minSpan = paneW / 72;
+          const maxSpan = Math.max(220, latestCandlesRef.current.length + 25);
+          const nextSpan = Math.max(minSpan, Math.min(maxSpan, curSpan / zoomScale));
+          const oldFrac = Math.max(0, Math.min(1, (pinchLastMidX - rect.left) / paneW));
+          const newFrac = Math.max(0, Math.min(1, (pinchTargetMidX - rect.left) / paneW));
+          const newFrom = lr.from + oldFrac * curSpan - newFrac * nextSpan;
+          ts.setVisibleLogicalRange({ from: newFrom, to: newFrom + nextSpan });
+        }
+        if (!chart.priceScale('right').options().autoScale) {
+          const midDy = pinchTargetMidY - pinchLastMidY;
+          if (Math.abs(midDy) >= 0.25) {
+            applyVerticalPricePan(midDy);
+          }
+        }
+        pinchLastDist = pinchTargetDist;
+        pinchLastMidX = pinchTargetMidX;
+        pinchLastMidY = pinchTargetMidY;
+        syncAllOverlaysImmediate();
+        return;
+      }
+
+      if (pendingPanDx !== 0 || pendingPanDy !== 0) {
+        const dx = pendingPanDx;
+        const dy = pendingPanDy;
+        pendingPanDx = 0;
+        pendingPanDy = 0;
+
+        if (Math.abs(dx) >= 0.15 && paneW > 20) {
+          const lr = ts.getVisibleLogicalRange();
+          if (lr && Number.isFinite(lr.from) && Number.isFinite(lr.to) && lr.to > lr.from) {
+            const shiftBars = (dx / paneW) * (lr.to - lr.from);
+            ts.setVisibleLogicalRange({
+              from: lr.from - shiftBars,
+              to: lr.to - shiftBars,
+            });
+          }
+        }
+        if (panVertUnlocked && Math.abs(dy) >= 0.15) {
+          applyVerticalPricePan(dy);
+        }
+        syncAllOverlaysImmediate();
+      }
+    };
+
+    const schedulePanPinchFrame = () => {
+      if (chartDisposed || chartApiRef.current !== chart) return;
+      if (panPinchRafId === null) {
+        panPinchRafId = window.requestAnimationFrame(flushPanPinchFrame);
+      }
     };
 
     const resolveChartPoint = (
@@ -1969,11 +2049,19 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         window.cancelAnimationFrame(crosshairDragRafId);
         crosshairDragRafId = null;
       }
+      if (panPinchRafId !== null) {
+        window.cancelAnimationFrame(panPinchRafId);
+        panPinchRafId = null;
+      }
       hasPendingDragPoint = false;
+      hasPendingPinch = false;
+      pendingPanDx = 0;
+      pendingPanDy = 0;
       cachedDragRect = null;
       isCrosshairTouchDragging = false;
       isCrosshairMouseDragging = false;
-      isVertTouchPanning = false;
+      isPlotTouchPanning = false;
+      isPinchZooming = false;
       isVertMousePanning = false;
     };
 
@@ -1982,23 +2070,53 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       isChartInteracting = true;
       kickCoordWatcher(500);
       if (!crosshairEnabledRef.current || activeDrawToolRef.current !== 'none') {
-        if (e.touches.length === 1 && activeDrawToolRef.current === 'none') {
+        if (activeDrawToolRef.current !== 'none') {
+          isPlotTouchPanning = false;
+          isPinchZooming = false;
+          return;
+        }
+        if (e.touches.length === 2) {
+          e.preventDefault();
+          e.stopPropagation();
+          isPlotTouchPanning = false;
+          isPinchZooming = true;
+          pendingPanDx = 0;
+          pendingPanDy = 0;
+          cachedDragRect = el.getBoundingClientRect();
+          const t0 = e.touches[0];
+          const t1 = e.touches[1];
+          pinchLastDist = Math.max(12, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+          pinchLastMidX = (t0.clientX + t1.clientX) * 0.5;
+          pinchLastMidY = (t0.clientY + t1.clientY) * 0.5;
+          pinchTargetDist = pinchLastDist;
+          pinchTargetMidX = pinchLastMidX;
+          pinchTargetMidY = pinchLastMidY;
+          hasPendingPinch = false;
+          return;
+        }
+        if (e.touches.length === 1) {
           const rect = el.getBoundingClientRect();
+          cachedDragRect = rect;
           const pane = chart.paneSize(0);
           const paneW = pane?.width || Math.max(120, rect.width - 74);
           const paneH = pane?.height || rect.height;
           const lx = e.touches[0].clientX - rect.left;
           const ly = e.touches[0].clientY - rect.top;
           if (lx >= 0 && lx < paneW && ly >= 0 && ly < paneH) {
-            isVertTouchPanning = true;
-            panStartClientY = e.touches[0].clientY;
+            e.stopPropagation();
+            isPlotTouchPanning = true;
+            isPinchZooming = false;
+            panLastClientX = e.touches[0].clientX;
             panLastClientY = e.touches[0].clientY;
+            panStartClientY = e.touches[0].clientY;
             panVertUnlocked = !chart.priceScale('right').options().autoScale;
+            pendingPanDx = 0;
+            pendingPanDy = 0;
           } else {
-            isVertTouchPanning = false;
+            isPlotTouchPanning = false;
           }
         } else {
-          isVertTouchPanning = false;
+          isPlotTouchPanning = false;
         }
         return;
       }
@@ -2016,18 +2134,53 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     const handleCrosshairTouchMove = (e: TouchEvent) => {
       if (!isCrosshairTouchDragging) {
-        if (e.touches.length !== 1 || crosshairEnabledRef.current || activeDrawToolRef.current !== 'none') {
-          isVertTouchPanning = false;
-        } else if (isVertTouchPanning) {
-          const cy = e.touches[0].clientY;
-          const dy = cy - panLastClientY;
-          panLastClientY = cy;
-          if (!panVertUnlocked && Math.abs(cy - panStartClientY) >= 6) {
+        if (crosshairEnabledRef.current || activeDrawToolRef.current !== 'none') {
+          isPlotTouchPanning = false;
+          isPinchZooming = false;
+          scheduleOverlayTick();
+          kickCoordWatcher(450);
+          return;
+        }
+        if (e.touches.length === 2) {
+          e.preventDefault();
+          e.stopPropagation();
+          const t0 = e.touches[0];
+          const t1 = e.touches[1];
+          const dist = Math.max(12, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+          const midX = (t0.clientX + t1.clientX) * 0.5;
+          const midY = (t0.clientY + t1.clientY) * 0.5;
+          if (!isPinchZooming) {
+            isPlotTouchPanning = false;
+            isPinchZooming = true;
+            pendingPanDx = 0;
+            pendingPanDy = 0;
+            cachedDragRect = el.getBoundingClientRect();
+            pinchLastDist = dist;
+            pinchLastMidX = midX;
+            pinchLastMidY = midY;
+          }
+          pinchTargetDist = dist;
+          pinchTargetMidX = midX;
+          pinchTargetMidY = midY;
+          hasPendingPinch = true;
+          schedulePanPinchFrame();
+          kickCoordWatcher(450);
+          return;
+        }
+        if (e.touches.length === 1 && isPlotTouchPanning) {
+          e.preventDefault();
+          e.stopPropagation();
+          const t = e.touches[0];
+          pendingPanDx += t.clientX - panLastClientX;
+          pendingPanDy += t.clientY - panLastClientY;
+          panLastClientX = t.clientX;
+          panLastClientY = t.clientY;
+          if (!panVertUnlocked && Math.abs(t.clientY - panStartClientY) >= 4) {
             panVertUnlocked = true;
           }
-          if (panVertUnlocked) {
-            applyVerticalPricePan(dy);
-          }
+          schedulePanPinchFrame();
+          kickCoordWatcher(450);
+          return;
         }
         scheduleOverlayTick();
         kickCoordWatcher(450);
@@ -2045,8 +2198,27 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
 
     const handleCrosshairTouchEnd = (e: TouchEvent) => {
-      isChartInteracting = false;
-      isVertTouchPanning = false;
+      if (isPinchZooming && e.touches.length === 1 && !crosshairEnabledRef.current && activeDrawToolRef.current === 'none') {
+        if (hasPendingPinch) flushPanPinchFrame();
+        isPinchZooming = false;
+        isPlotTouchPanning = true;
+        panLastClientX = e.touches[0].clientX;
+        panLastClientY = e.touches[0].clientY;
+        panStartClientY = e.touches[0].clientY;
+        pendingPanDx = 0;
+        pendingPanDy = 0;
+        e.stopPropagation();
+        return;
+      }
+      if (e.touches.length === 0) {
+        if (pendingPanDx !== 0 || pendingPanDy !== 0 || hasPendingPinch) {
+          flushPanPinchFrame();
+        }
+        isChartInteracting = false;
+        isPlotTouchPanning = false;
+        isPinchZooming = false;
+        cachedDragRect = null;
+      }
       kickCoordWatcher(450);
       if (!isCrosshairTouchDragging) {
         scheduleOverlayTick();
@@ -2101,14 +2273,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         const cy = e.clientY;
         const dy = cy - panLastClientY;
         panLastClientY = cy;
-        if (!panVertUnlocked && Math.abs(cy - panStartClientY) >= 5) {
+        if (!panVertUnlocked && Math.abs(cy - panStartClientY) >= 4) {
           panVertUnlocked = true;
         }
         if (panVertUnlocked) {
           applyVerticalPricePan(dy);
         }
       }
-      if (isChartInteracting) {
+      if (isChartInteracting && e.pointerType === 'mouse') {
         scheduleOverlayTick();
         kickCoordWatcher(450);
       }
@@ -2675,8 +2847,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     chart.timeScale().applyOptions({
       barSpacing: idealSpacing,
-      minBarSpacing: 2,
-      maxBarSpacing: 40,
+      minBarSpacing: 1.5,
+      maxBarSpacing: 72,
       rightOffset: rightPad,
       fixLeftEdge: false,
       shiftVisibleRangeOnNewBar: false,
@@ -2705,14 +2877,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (!range) return;
     const containerW = chartWrapRef.current?.clientWidth || chart.paneSize(0).width || 360;
     const plotW = Math.max(120, containerW - (containerW < 400 ? 64 : 74));
-    const curSpacing = Number(ts.options().barSpacing) || Math.max(2, plotW / Math.max(10, range.to - range.from));
-    const nextSpacing = Math.min(40, curSpacing * 1.35);
-    const nextSpan = Math.max(6, Math.min(250, plotW / nextSpacing));
+    const curSpacing = Number(ts.options().barSpacing) || Math.max(1.5, plotW / Math.max(10, range.to - range.from));
+    const nextSpacing = Math.min(72, curSpacing * 1.45);
+    const nextSpan = Math.max(5, Math.min(250, plotW / nextSpacing));
     const nextRange = { from: range.to - nextSpan, to: range.to };
     ts.applyOptions({
       barSpacing: nextSpacing,
-      minBarSpacing: 2,
-      maxBarSpacing: 40,
+      minBarSpacing: 1.5,
+      maxBarSpacing: 72,
       rightOffset: 5,
       fixLeftEdge: false,
       shiftVisibleRangeOnNewBar: false,
@@ -2735,15 +2907,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const candles = latestCandlesRef.current;
     const containerW = chartWrapRef.current?.clientWidth || chart.paneSize(0).width || 360;
     const plotW = Math.max(120, containerW - (containerW < 400 ? 64 : 74));
-    const curSpacing = Number(ts.options().barSpacing) || Math.max(2, plotW / Math.max(10, range.to - range.from));
-    const nextSpacing = Math.max(2, curSpacing * 0.72);
-    const maxSpan = Math.min(250, Math.max(candles.length + 5, 80));
-    const nextSpan = Math.min(maxSpan, Math.max(12, plotW / nextSpacing));
+    const curSpacing = Number(ts.options().barSpacing) || Math.max(1.5, plotW / Math.max(10, range.to - range.from));
+    const nextSpacing = Math.max(1.5, curSpacing * 0.68);
+    const maxSpan = Math.min(280, Math.max(candles.length + 5, 80));
+    const nextSpan = Math.min(maxSpan, Math.max(10, plotW / nextSpacing));
     const nextRange = { from: range.to - nextSpan, to: range.to };
     ts.applyOptions({
       barSpacing: nextSpacing,
-      minBarSpacing: 2,
-      maxBarSpacing: 40,
+      minBarSpacing: 1.5,
+      maxBarSpacing: 72,
       rightOffset: 5,
       fixLeftEdge: false,
       shiftVisibleRangeOnNewBar: false,
@@ -6231,24 +6403,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               className="smc-chart-host touch-none overscroll-contain select-none absolute inset-0 w-full h-full z-[1] bg-[var(--vp-canvas)] overflow-clip"
             />
 
-            {/* Fullscreen Edge-to-Edge Translucent Floating Corner Pills */}
+            {/* Fullscreen Compact 2-Row Floating Top Bar: Row 1 (Pair, Lot, SELL/BUY) + Row 2 (Timeframes 1m-1D, fx, Tools, +, Exit) */}
             {isFullScreen && (
               <div
                 aria-label="Fullscreen floating chart controls"
-                className="pointer-events-none absolute top-1.5 left-1.5 right-[68px] sm:right-[78px] z-[35] flex flex-wrap items-start justify-between gap-1"
+                className="pointer-events-none absolute top-1.5 left-1.5 right-[66px] sm:right-[76px] z-[35] flex flex-col gap-1"
               >
-                {/* Top-Left Corner: Pair + Live Price + Countdown + Timeframes */}
+                {/* Top Strip: Pair (+ live price/timer) on left, Lot + SELL/BUY on right */}
                 <div
                   onPointerDown={(e) => e.stopPropagation()}
                   onTouchStart={(e) => e.stopPropagation()}
-                  className="pointer-events-auto flex flex-wrap items-center gap-1 max-w-full"
+                  className="pointer-events-auto flex items-center justify-between gap-1.5 h-8 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white/85 dark:bg-[#0F172A]/85 backdrop-blur-md px-1.5 shadow-sm min-w-0"
                 >
-                  <div className="inline-flex h-7 items-center gap-1 rounded-xl border border-slate-200/75 dark:border-slate-700/75 bg-white/80 dark:bg-[#0F172A]/80 backdrop-blur-md px-1.5 shadow-sm">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <button
                       type="button"
                       onClick={() => setMarketPickerOpen(true)}
                       aria-label="Select trading market"
-                      className="inline-flex h-5 items-center gap-1 rounded-md hover:bg-slate-200/60 dark:hover:bg-slate-700/60 px-1 font-semibold text-[11px] text-[#0F172A] dark:text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                      className="inline-flex h-6 items-center gap-1 rounded-lg bg-slate-100/80 dark:bg-[#1E293B]/80 hover:bg-slate-200/80 dark:hover:bg-slate-700/70 px-1.5 font-semibold text-[11px] sm:text-xs text-[#0F172A] dark:text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                     >
                       <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#059669]' : 'bg-slate-400'}`} />
                       <span>{symbolMeta.shortLabel}</span>
@@ -6256,24 +6428,26 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     </button>
                     <span
                       ref={fsHdrPriceRef}
-                      className="font-mono-tabular text-[11px] font-bold whitespace-nowrap shrink-0 px-0.5"
+                      className="hidden min-[430px]:inline-block font-mono-tabular text-[11px] sm:text-xs font-bold whitespace-nowrap shrink-0"
                       style={{ color: isBullTick ? '#059669' : '#E11D48' }}
                     >
                       ${formatTerminalPrice(livePrice, symbolMeta.precision)}
                     </span>
-                    <HeaderCountdownChip
-                      syncRef={headerCountdownSyncRef}
-                      symbol={symbol}
-                      timeframe={timeframe}
-                      latestBarTime={latestBarTime}
-                      latestBarRef={latestBarRef}
-                      currentTfLabel={currentTfLabel}
-                      isBullTick={isBullTick}
-                      isBullTickRef={isBullTickRef}
-                    />
+                    <div className="hidden sm:inline-flex items-center">
+                      <HeaderCountdownChip
+                        syncRef={headerCountdownSyncRef}
+                        symbol={symbol}
+                        timeframe={timeframe}
+                        latestBarTime={latestBarTime}
+                        latestBarRef={latestBarRef}
+                        currentTfLabel={currentTfLabel}
+                        isBullTick={isBullTick}
+                        isBullTickRef={isBullTickRef}
+                      />
+                    </div>
                     <span
                       ref={chartTopCandlePillRef}
-                      className="hidden sm:inline-block font-mono-tabular text-[9.5px] font-semibold whitespace-nowrap shrink-0 pl-1 border-l border-slate-200/70 dark:border-slate-700/70"
+                      className="hidden md:inline-block font-mono-tabular text-[10px] font-semibold whitespace-nowrap shrink-0 pl-1 border-l border-slate-200/80 dark:border-slate-700/80"
                       style={{
                         color: (() => {
                           const last = latestCandlesRef.current[latestCandlesRef.current.length - 1];
@@ -6291,46 +6465,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     </span>
                   </div>
 
-                  <div
-                    role="group"
-                    aria-label="Full screen timeframe selector"
-                    className="inline-flex h-7 items-center gap-0.5 rounded-xl border border-slate-200/75 dark:border-slate-700/75 bg-white/80 dark:bg-[#0F172A]/80 backdrop-blur-md px-1 shadow-sm overflow-x-auto no-scrollbar max-w-full"
-                  >
-                    {COMPACT_TIMEFRAMES.map((tf) => {
-                      const active = timeframe === tf.value;
-                      return (
-                        <button
-                          key={`in-chart-fs-${tf.value}`}
-                          type="button"
-                          onClick={() => setTimeframe(tf.value)}
-                          aria-pressed={active}
-                          className={`rounded-lg px-1.5 sm:px-2 py-0.5 h-5 text-[10px] sm:text-[10.5px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                            active
-                              ? 'bg-[#0F172A] dark:bg-blue-600 text-white'
-                              : 'text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-200/70 dark:hover:bg-[#334155] hover:text-[#0F172A] dark:hover:text-white'
-                          }`}
-                        >
-                          {tf.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Top-Right Corner: Lot + SELL/BUY + fx + Tools + (+) + Settings + Exit */}
-                <div
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onTouchStart={(e) => e.stopPropagation()}
-                  className="pointer-events-auto flex flex-wrap items-center justify-end gap-1 ml-auto"
-                >
                   {!isDepleted && (
-                    <div className="inline-flex h-7 items-center gap-1 rounded-xl border border-slate-200/75 dark:border-slate-700/75 bg-white/80 dark:bg-[#0F172A]/80 backdrop-blur-md px-1 shadow-sm">
-                      <div className="inline-flex h-5 items-center rounded-md border border-slate-200/80 dark:border-[#334155] bg-slate-50/80 dark:bg-[#1E293B]/80 shrink-0 overflow-hidden">
+                    <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                      <div className="inline-flex h-6 items-center rounded-lg border border-slate-200/80 dark:border-[#334155] bg-slate-50/90 dark:bg-[#1E293B]/90 shrink-0 overflow-hidden">
                         <button
                           type="button"
                           aria-label="Decrease lot size"
                           onClick={() => handleStepCornerLot(-0.01)}
-                          className="h-5 w-4 flex items-center justify-center text-[10.5px] font-semibold text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer shrink-0"
+                          className="h-6 w-5 flex items-center justify-center text-[11px] font-semibold text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer shrink-0"
                         >
                           −
                         </button>
@@ -6338,8 +6480,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           type="button"
                           aria-label="Select Lot Size"
                           onClick={() => setLotPopupOpen(true)}
-                          className="inline-flex h-5 items-center justify-center gap-0.5 bg-white/80 dark:bg-[#1E293B] px-1 text-[10px] font-mono-tabular font-semibold text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
+                          className="inline-flex h-6 items-center justify-center gap-0.5 bg-white/90 dark:bg-[#1E293B] px-1.5 text-[10.5px] font-mono-tabular font-semibold text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
                         >
+                          <span className="hidden sm:inline text-[9.5px] font-normal text-slate-500 dark:text-slate-300">Lot</span>
                           <span>
                             {demoDefaultLot >= 1000
                               ? demoDefaultLot.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -6351,7 +6494,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                           type="button"
                           aria-label="Increase lot size"
                           onClick={() => handleStepCornerLot(0.01)}
-                          className="h-5 w-4 flex items-center justify-center text-[10.5px] font-semibold text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer shrink-0"
+                          className="h-6 w-5 flex items-center justify-center text-[11px] font-semibold text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer shrink-0"
                         >
                           +
                         </button>
@@ -6363,12 +6506,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         disabled={!marketStatus.isOpen || livePrice === null}
                         onClick={() => handleQuickDemoOrder('SELL')}
                         title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Sell @ $${formatTerminalPrice(livePrice, symbolMeta.precision)}`}
-                        className="h-5 px-1.5 sm:px-2 rounded-md bg-[#E11D48] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 text-[9.5px] sm:text-[10px] font-semibold leading-none whitespace-nowrap shrink-0"
+                        className="h-6 px-2 sm:px-2.5 rounded-lg bg-[#E11D48] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap shrink-0"
                       >
                         <span>SELL</span>
                         <span
                           ref={fsSellPriceSpanRef}
-                          className="font-mono-tabular text-[9px] sm:text-[9.5px] font-normal opacity-95"
+                          className="hidden min-[390px]:inline font-mono-tabular text-[9.5px] sm:text-[10px] font-normal opacity-95"
                         >
                           {formatTerminalPrice(livePrice, symbolMeta.precision)}
                         </span>
@@ -6379,20 +6522,52 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         disabled={!marketStatus.isOpen || livePrice === null}
                         onClick={() => handleQuickDemoOrder('BUY')}
                         title={!marketStatus.isOpen ? marketStatus.reopenMessage : `Buy @ $${formatTerminalPrice(livePrice, symbolMeta.precision)}`}
-                        className="h-5 px-1.5 sm:px-2 rounded-md bg-[#059669] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 text-[9.5px] sm:text-[10px] font-semibold leading-none whitespace-nowrap shrink-0"
+                        className="h-6 px-2 sm:px-2.5 rounded-lg bg-[#059669] hover:brightness-105 disabled:opacity-45 text-white cursor-pointer disabled:cursor-not-allowed flex items-center gap-1 text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap shrink-0"
                       >
                         <span>BUY</span>
                         <span
                           ref={fsBuyPriceSpanRef}
-                          className="font-mono-tabular text-[9px] sm:text-[9.5px] font-normal opacity-95"
+                          className="hidden min-[390px]:inline font-mono-tabular text-[9.5px] sm:text-[10px] font-normal opacity-95"
                         >
                           {formatTerminalPrice(livePrice, symbolMeta.precision)}
                         </span>
                       </button>
                     </div>
                   )}
+                </div>
 
-                  <div className="inline-flex h-7 items-center gap-1 rounded-xl border border-slate-200/75 dark:border-slate-700/75 bg-white/80 dark:bg-[#0F172A]/80 backdrop-blur-md px-1 shadow-sm">
+                {/* Second Row: Timeframes (1m-1D) on left, fx + Tools + (+) + Settings + Exit aligned on right */}
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
+                  className="pointer-events-auto flex items-center justify-between gap-1.5 h-8 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white/85 dark:bg-[#0F172A]/85 backdrop-blur-md px-1.5 shadow-sm min-w-0"
+                >
+                  <div
+                    role="group"
+                    aria-label="Full screen timeframe selector"
+                    className="flex items-center gap-0.5 sm:gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1"
+                  >
+                    {COMPACT_TIMEFRAMES.map((tf) => {
+                      const active = timeframe === tf.value;
+                      return (
+                        <button
+                          key={`in-chart-fs-${tf.value}`}
+                          type="button"
+                          onClick={() => setTimeframe(tf.value)}
+                          aria-pressed={active}
+                          className={`rounded-lg px-2 py-0.5 h-6 text-[10.5px] sm:text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#0F172A] dark:bg-blue-600 text-white'
+                              : 'text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-200/70 dark:hover:bg-[#334155] hover:text-[#0F172A] dark:hover:text-white'
+                          }`}
+                        >
+                          {tf.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 pl-1.5 border-l border-slate-200/75 dark:border-slate-700/75">
                     <button
                       ref={fxBtnRef}
                       type="button"
@@ -6403,10 +6578,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         setLayersOpen(false);
                         setFxMenuOpen((o) => !o);
                       }}
-                      className={`inline-flex h-5 items-center gap-0.5 rounded-md px-1.5 text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      className={`inline-flex h-6 items-center gap-0.5 rounded-lg border px-1.5 sm:px-2 text-[10.5px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                         fxMenuOpen || activeFxCount > 0
-                          ? 'bg-emerald-500/15 text-[#059669] dark:text-emerald-400'
-                          : 'text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155]'
+                          ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/15 text-[#059669] dark:text-emerald-400'
+                          : 'border-slate-200/80 dark:border-slate-700 bg-slate-50/80 dark:bg-[#1E293B] text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155]'
                       }`}
                     >
                       <span className="font-serif italic font-bold text-[11px] leading-none">fx</span>
@@ -6427,10 +6602,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         setFxMenuOpen(false);
                         setLayersOpen((o) => !o);
                       }}
-                      className={`inline-flex h-5 items-center gap-0.5 rounded-md px-1.5 text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      className={`inline-flex h-6 items-center gap-1 rounded-lg border px-1.5 sm:px-2 text-[10.5px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                         layersOpen || activeDrawTool !== 'none'
-                          ? 'bg-[#0F172A] dark:bg-blue-600 text-white'
-                          : 'text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155]'
+                          ? 'border-[#0F172A] dark:border-blue-500 bg-[#0F172A] dark:bg-blue-600 text-white'
+                          : 'border-slate-200/80 dark:border-slate-700 bg-slate-50/80 dark:bg-[#1E293B] text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155]'
                       }`}
                     >
                       <Layers className="h-3 w-3 shrink-0" />
@@ -6446,10 +6621,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         e.stopPropagation();
                         toggleCrosshairMode();
                       }}
-                      className={`inline-flex h-5 w-5 items-center justify-center rounded-md shrink-0 cursor-pointer transition-colors ${
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded-lg border shrink-0 cursor-pointer transition-colors ${
                         crosshairEnabled
-                          ? 'bg-[#0F172A] text-white dark:bg-blue-600'
-                          : 'text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155]'
+                          ? 'border-[#0F172A] bg-[#0F172A] text-white dark:border-blue-500 dark:bg-blue-600'
+                          : 'border-slate-200/80 dark:border-slate-700 bg-slate-50/80 dark:bg-[#1E293B] text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155]'
                       }`}
                     >
                       <Plus className="h-3.5 w-3.5 stroke-[2.25]" />
@@ -6464,7 +6639,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }}
                       aria-label="Chart Settings"
                       title="Chart Settings"
-                      className="inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer shrink-0"
+                      className="hidden min-[400px]:inline-flex h-6 w-6 items-center justify-center rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50/80 dark:bg-[#1E293B] text-slate-700 dark:text-white hover:bg-slate-200/70 dark:hover:bg-[#334155] cursor-pointer shrink-0"
                     >
                       <Settings className="h-3 w-3" />
                     </button>
@@ -6473,9 +6648,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       onClick={toggleFullScreen}
                       aria-label="Exit Fullscreen"
                       title="Exit Fullscreen"
-                      className="inline-flex h-5 items-center justify-center gap-0.5 rounded-md bg-slate-900/90 dark:bg-white/15 px-1.5 text-[10px] font-semibold text-white cursor-pointer shrink-0 whitespace-nowrap hover:bg-slate-900"
+                      className="inline-flex h-6 items-center justify-center gap-1 rounded-lg bg-[#0F172A] dark:bg-white/15 px-2 text-[10.5px] font-semibold text-white cursor-pointer shrink-0 whitespace-nowrap hover:bg-slate-800"
                     >
-                      <Minimize2 className="h-2.5 w-2.5 shrink-0" />
+                      <Minimize2 className="h-3 w-3 shrink-0" />
                       <span>Exit</span>
                     </button>
                   </div>
@@ -6521,7 +6696,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               >
                 <div
                   onClick={(e) => e.stopPropagation()}
-                  className="absolute top-10 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full border border-blue-500/40 bg-white/95 dark:bg-[#0F172A]/95 px-3 py-1 text-xs font-bold text-[#1D4ED8] dark:text-blue-300 shadow-md whitespace-nowrap"
+                  className={`absolute ${
+                    isFullScreen ? 'top-[74px]' : 'top-10'
+                  } left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full border border-blue-500/40 bg-white/95 dark:bg-[#0F172A]/95 px-3 py-1 text-xs font-bold text-[#1D4ED8] dark:text-blue-300 shadow-md whitespace-nowrap`}
                 >
                   <span>
                     {activeDrawTool === 'hline' || activeDrawTool === 'anchored_vwap'
@@ -6545,7 +6722,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             )}
 
             {quickOrderNote && (
-              <div className="pointer-events-none absolute top-10 right-2 z-[29] rounded border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9px] font-mono-tabular font-bold text-[var(--vp-text)] shadow-sm">
+              <div
+                className={`pointer-events-none absolute ${
+                  isFullScreen ? 'top-[74px] right-[72px] sm:right-[78px]' : 'top-10 right-2'
+                } z-[29] rounded border border-[var(--vp-border)] bg-[var(--vp-surface)]/95 px-2 py-0.5 text-[9px] font-mono-tabular font-bold text-[var(--vp-text)] shadow-sm`}
+              >
                 {quickOrderNote}
               </div>
             )}
@@ -6557,7 +6738,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 onUpdate={updateAutoDrawOverride}
                 onReset={resetAutoDrawOverride}
                 onDone={() => setSelectedAutoDrawingId(null)}
-                className="top-10 left-1/2 -translate-x-1/2"
+                className={`${isFullScreen ? 'top-[74px]' : 'top-10'} left-1/2 -translate-x-1/2`}
               />
             )}
 
@@ -6572,7 +6753,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 onPointerDown={(e) => e.stopPropagation()}
                 onTouchStart={(e) => e.stopPropagation()}
                 className={`absolute ${
-                  isFullScreen ? 'top-10 right-[72px] sm:right-[78px]' : 'top-1.5 right-2'
+                  isFullScreen ? 'top-[72px] right-[68px] sm:right-[78px]' : 'top-1.5 right-2'
                 } z-[45] w-[286px] max-w-[calc(100vw-1rem)] max-h-[74vh] overflow-y-auto no-scrollbar rounded-xl border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#0F172A] p-2.5 shadow-2xl space-y-2.5 text-[#0F172A] dark:text-slate-100`}
               >
                 {/* Popover Header + Clear All */}
@@ -7235,7 +7416,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 onPointerDown={(e) => e.stopPropagation()}
                 onTouchStart={(e) => e.stopPropagation()}
                 className={`absolute ${
-                  isFullScreen ? 'top-10 right-[72px] sm:right-[78px]' : 'top-1.5 right-2'
+                  isFullScreen ? 'top-[72px] right-[68px] sm:right-[78px]' : 'top-1.5 right-2'
                 } z-[46] w-[294px] max-w-[calc(100vw-1rem)] max-h-[74vh] overflow-y-auto no-scrollbar rounded-xl border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#0F172A] p-2.5 shadow-2xl space-y-2 text-[#0F172A] dark:text-slate-100`}
               >
                 <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E2E8F0] dark:border-[#334155]">
@@ -7545,7 +7726,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             ) && (
               <div
                 className={`pointer-events-none absolute ${
-                  isFullScreen ? 'top-14 sm:top-10' : 'top-10'
+                  isFullScreen ? 'top-[74px]' : 'top-10'
                 } left-1.5 z-[26] flex flex-col items-start gap-1 max-w-[calc(100%-96px)]`}
               >
                 {showAiSignals && aiAnalysis && (
