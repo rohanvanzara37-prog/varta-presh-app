@@ -12,7 +12,16 @@ import type { SmcSymbol } from '../components/ProSmcTerminal';
 import { DEMO_SYMBOL_SPECS, type DemoPosition } from './demoAccount';
 
 export type ChartVisualMode = 'candles' | 'heikin' | 'line';
-export type DrawingToolType = 'none' | 'trendline' | 'hline' | 'long_rr' | 'short_rr' | 'ruler' | 'anchored_vwap';
+export type DrawingToolType =
+  | 'none'
+  | 'trendline'
+  | 'hline'
+  | 'long_rr'
+  | 'short_rr'
+  | 'ruler'
+  | 'anchored_vwap'
+  | 'fib'
+  | 'zone_box';
 
 export interface ChartDrawingItem {
   id: string;
@@ -24,8 +33,56 @@ export interface ChartDrawingItem {
   p2?: number;
   p3?: number; // target price for RR boxes
   color: string;
+  lineStyle?: 'solid' | 'dashed';
+  lineWidth?: 1 | 2 | 3;
   label?: string;
 }
+
+export interface ChartIndicatorSettings {
+  emaFastPeriod: number;
+  emaMidPeriod: number;
+  emaSlowPeriod: number;
+  bbPeriod: number;
+  bbStdDev: number;
+  rsiPeriod: number;
+  supertrendPeriod: number;
+  supertrendMult: number;
+  emaFastColor: string;
+  emaMidColor: string;
+  emaSlowColor: string;
+  bbColor: string;
+  rsiColor: string;
+  supertrendUpColor: string;
+  supertrendDownColor: string;
+  lineWidth: 1 | 2 | 3;
+  showOverlayLabels: boolean;
+  showOnScalpTf: boolean;
+  showOnIntradayTf: boolean;
+  showOnSwingTf: boolean;
+}
+
+export const DEFAULT_CHART_INDICATOR_SETTINGS: ChartIndicatorSettings = {
+  emaFastPeriod: 20,
+  emaMidPeriod: 50,
+  emaSlowPeriod: 200,
+  bbPeriod: 20,
+  bbStdDev: 2,
+  rsiPeriod: 14,
+  supertrendPeriod: 10,
+  supertrendMult: 3,
+  emaFastColor: '#D97706',
+  emaMidColor: '#38BDF8',
+  emaSlowColor: '#C084FC',
+  bbColor: '#60A5FA',
+  rsiColor: '#A78BFA',
+  supertrendUpColor: '#10B981',
+  supertrendDownColor: '#F43F5E',
+  lineWidth: 2,
+  showOverlayLabels: true,
+  showOnScalpTf: true,
+  showOnIntradayTf: true,
+  showOnSwingTf: true,
+};
 
 export interface LiquidityPool {
   kind: 'BSL' | 'SSL';

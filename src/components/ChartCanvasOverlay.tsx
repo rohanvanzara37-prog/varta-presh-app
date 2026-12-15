@@ -27,16 +27,18 @@ import {
   type VolumeProfileBucket,
   type VwapBandPoint,
 } from '../utils/chartAnalysis';
-import type {
-  ChartDrawingItem,
-  ElliottWyckoffData,
-  FibConfluenceData,
-  GhostPath,
-  KeyLevelMarkers,
-  LiquidityPool,
-  OrderFlowMetrics,
-  SpikeCatalystMarker,
-  ZoneMitigationItem,
+import {
+  DEFAULT_CHART_INDICATOR_SETTINGS,
+  type ChartDrawingItem,
+  type ChartIndicatorSettings,
+  type ElliottWyckoffData,
+  type FibConfluenceData,
+  type GhostPath,
+  type KeyLevelMarkers,
+  type LiquidityPool,
+  type OrderFlowMetrics,
+  type SpikeCatalystMarker,
+  type ZoneMitigationItem,
 } from '../utils/institutionalEngine';
 
 import {
@@ -143,6 +145,21 @@ interface ChartCanvasOverlayProps {
   spikeMarkers?: SpikeCatalystMarker[];
   userTrendlines?: UserTrendline[];
   userDrawings?: ChartDrawingItem[];
+  selectedUserDrawingId?: string | null;
+  liveDrawPreview?: {
+    type: Exclude<ChartDrawingItem['type'], never>;
+    t1: UTCTimestamp;
+    p1: number;
+    t2?: UTCTimestamp;
+    p2?: number;
+    color?: string;
+    snappedWick?: boolean;
+  } | null;
+  hoverMagnetPoint?: {
+    time: UTCTimestamp;
+    price: number;
+    snappedWick?: boolean;
+  } | null;
   pendingTrendPoint?: { t1: UTCTimestamp; p1: number } | null;
   pipSize?: number;
   contractSize?: number;
@@ -157,6 +174,7 @@ interface ChartCanvasOverlayProps {
   hideBidAskLines?: boolean;
   hideWatermark?: boolean;
   keySupportResistance?: { support: number; resistance: number } | null;
+  indicatorSettings?: ChartIndicatorSettings;
 }
 
 export interface ChartAiTradeSetupOverlay {
@@ -263,6 +281,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       spikeMarkers = [],
       userTrendlines = [],
       userDrawings = [],
+      selectedUserDrawingId = null,
+      liveDrawPreview = null,
+      hoverMagnetPoint = null,
       pendingTrendPoint = null,
       pipSize = 0.1,
       contractSize = 100,
@@ -277,12 +298,14 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       hideBidAskLines = false,
       hideWatermark = true,
       keySupportResistance = null,
+      indicatorSettings = DEFAULT_CHART_INDICATOR_SETTINGS,
     } = propsRef.current;
 
     const candles =
       candlesRef?.current && candlesRef.current.length > 0 ? candlesRef.current : candlesProp;
     const activeLivePrice = livePriceRef?.current ?? livePrice;
     const activeBullTick = isBullTickRef?.current ?? isBullTick;
+    const indCfg = indicatorSettings ?? DEFAULT_CHART_INDICATOR_SETTINGS;
 
     if (!canvas || !canvas.isConnected || !chart || !candleSeries) {
       if (aiEntryBtnRef.current && aiEntryBtnRef.current.style.display !== 'none') {
@@ -298,7 +321,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       return;
     }
     const parentEl = canvas.parentElement;
-    const rawW = pane && pane.width > 0 ? pane.width : (parentEl?.clientWidth ? Math.max(40, parentEl.clientWidth - 64) : 0);
+    const rawW = pane && pane.width > 0 ? pane.width : (parentEl?.clientWidth ? Math.max(40, parentEl.clientWidth - 78) : 0);
     const rawH = pane && pane.height > 0 ? pane.height : (parentEl?.clientHeight ? Math.max(40, parentEl.clientHeight - 24) : 0);
     if (rawW <= 0 || rawH <= 0) return;
 
@@ -428,16 +451,68 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     };
 
     const liveY = activeLivePrice !== null ? toY(activeLivePrice) : null;
-    if (liveY !== null) {
-      usedRightYs.push(liveY);
-    }
+    const clampedLiveCenterY =
+      liveY !== null ? Math.max(17, Math.min(Math.max(17, height - 17), liveY)) : null;
+    const LIVE_PILL_CLEARANCE = 26;
 
-    const canPlaceRightTag = (y: number, minGap = 20): boolean => {
+    const canPlaceRightTag = (y: number, minGap = 18): boolean => {
       if (y < 14 || y > height - 14) return false;
+      if (clampedLiveCenterY !== null && Math.abs(y - clampedLiveCenterY) < LIVE_PILL_CLEARANCE) {
+        return false;
+      }
+      const gap = Math.max(16, minGap);
       for (let i = 0; i < usedRightYs.length; i += 1) {
-        if (Math.abs(usedRightYs[i] - y) < minGap) return false;
+        if (Math.abs(usedRightYs[i] - y) < gap) return false;
       }
       return true;
+    };
+
+    const resolveNonBlockingY = (rawY: number, minGap = 26): number => {
+      const clamped = Math.max(12, Math.min(height - 12, rawY));
+      const guardGap = Math.max(LIVE_PILL_CLEARANCE, minGap);
+      if (clampedLiveCenterY === null || Math.abs(clamped - clampedLiveCenterY) >= guardGap) {
+        return clamped;
+      }
+      const above = clampedLiveCenterY - guardGap;
+      const below = clampedLiveCenterY + guardGap;
+      if (clamped <= clampedLiveCenterY && above >= 12) return above;
+      if (below <= height - 12) return below;
+      if (above >= 12) return above;
+      return clamped;
+    };
+
+    const tryPlaceRightTagY = (rawY: number, minGap = 18): number | null => {
+      if (rawY < 10 || rawY > height - 10) return null;
+      if (canPlaceRightTag(rawY, minGap)) {
+        usedRightYs.push(rawY);
+        return rawY;
+      }
+      const step = Math.max(17, minGap);
+      const jump = clampedLiveCenterY !== null && Math.abs(rawY - clampedLiveCenterY) < LIVE_PILL_CLEARANCE
+        ? LIVE_PILL_CLEARANCE
+        : step;
+      const offsets = [
+        -jump,
+        jump,
+        -(jump + step),
+        jump + step,
+        -(jump + step * 2),
+        jump + step * 2,
+        -(jump + step * 3),
+        jump + step * 3,
+      ];
+      for (const off of offsets) {
+        const base =
+          clampedLiveCenterY !== null && Math.abs(rawY - clampedLiveCenterY) < LIVE_PILL_CLEARANCE
+            ? clampedLiveCenterY
+            : rawY;
+        const cand = base + off;
+        if (cand >= 12 && cand <= height - 12 && canPlaceRightTag(cand, minGap)) {
+          usedRightYs.push(cand);
+          return cand;
+        }
+      }
+      return null;
     };
 
     const measureCached = (text: string, fontSize: number): number => {
@@ -479,8 +554,17 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       if (options?.align === 'right') x1 = cx - boxW;
       else if (options?.align === 'left') x1 = cx;
 
-      x1 = Math.max(6, Math.min(plotRight - boxW - 4, x1));
-      const y1 = Math.max(4, Math.min(height - boxH - 4, cy - boxH / 2));
+      // Reserve clean margin inside plotRight (total >= 82px from full chart right edge including 78px axis)
+      x1 = Math.max(6, Math.min(plotRight - boxW - 8, x1));
+      let adjustedCy = cy;
+      if (
+        clampedLiveCenterY !== null &&
+        Math.abs(adjustedCy - clampedLiveCenterY) < LIVE_PILL_CLEARANCE &&
+        x1 + boxW >= plotRight - 150
+      ) {
+        adjustedCy = resolveNonBlockingY(adjustedCy, LIVE_PILL_CLEARANCE);
+      }
+      const y1 = Math.max(4, Math.min(height - boxH - 4, adjustedCy - boxH / 2));
       const candidate: PlacedBox = { x1, y1, x2: x1 + boxW, y2: y1 + boxH };
 
       if (options?.checkCollision !== false) {
@@ -717,8 +801,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         const squeezeDots: Array<{ x: number; y: number }> = [];
 
         let sqCache = squeezeCacheRef.current;
-        if (!sqCache || sqCache.key !== seriesCacheKey) {
-          sqCache = { key: seriesCacheKey, map: calcBollingerSqueezeTimes(candles, 20, 2, 1.5) };
+        const sqKey = `${seriesCacheKey}:${indCfg.bbPeriod}:${indCfg.bbStdDev}`;
+        if (!sqCache || sqCache.key !== sqKey) {
+          sqCache = { key: sqKey, map: calcBollingerSqueezeTimes(candles, indCfg.bbPeriod, indCfg.bbStdDev, 1.5) };
           squeezeCacheRef.current = sqCache;
         }
 
@@ -967,15 +1052,21 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       // 1D. Supertrend + Buy/Sell Signal Pills
       if (showSupertrend && candles.length >= 14) {
         let stCache = supertrendCacheRef.current;
-        if (!stCache || stCache.key !== seriesCacheKey) {
-          stCache = { key: seriesCacheKey, points: calcSupertrendSeries(candles, 10, 3) };
+        const stKey = `${seriesCacheKey}:${indCfg.supertrendPeriod}:${indCfg.supertrendMult}`;
+        if (!stCache || stCache.key !== stKey) {
+          stCache = {
+            key: stKey,
+            points: calcSupertrendSeries(candles, indCfg.supertrendPeriod, indCfg.supertrendMult),
+          };
           supertrendCacheRef.current = stCache;
         }
         const pts = stCache.points;
+        const stUpCol = indCfg.supertrendUpColor || '#10B981';
+        const stDnCol = indCfg.supertrendDownColor || '#F43F5E';
         if (pts.length >= 2) {
           const candleMap = new Map<number, TerminalCandle>(candles.map((c) => [Number(c.time), c]));
           ctx.save();
-          ctx.lineWidth = 2;
+          ctx.lineWidth = indCfg.lineWidth || 2;
           for (let i = 1; i < pts.length; i += 1) {
             const p0 = pts[i - 1];
             const p1 = pts[i];
@@ -985,7 +1076,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             const y1 = toY(p1.value);
             if (x0 === null || y0 === null || x1 === null || y1 === null) continue;
             if (x1 < -40 || x0 > plotRight + 40) continue;
-            ctx.strokeStyle = p1.trend === 1 ? '#10B981' : '#F43F5E';
+            ctx.strokeStyle = p1.trend === 1 ? stUpCol : stDnCol;
             ctx.beginPath();
             if (p0.trend === p1.trend) {
               ctx.moveTo(x0, y0);
@@ -1008,7 +1099,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             const yBand = toY(p.value);
             if (yBand !== null && yBand >= 8 && yBand <= height - 8) {
               ctx.save();
-              ctx.fillStyle = isBuy ? '#10B981' : '#F43F5E';
+              ctx.fillStyle = isBuy ? stUpCol : stDnCol;
               ctx.strokeStyle = isLight ? '#FFFFFF' : '#0F172A';
               ctx.lineWidth = 1.4;
               ctx.beginPath();
@@ -1017,6 +1108,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
               ctx.stroke();
               ctx.restore();
             }
+            if (!indCfg.showOverlayLabels) continue;
             const bar = candleMap.get(Number(p.time));
             const anchorPrice = bar ? (isBuy ? bar.low : bar.high) : p.value;
             const y = toY(anchorPrice);
@@ -1025,8 +1117,8 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
               isBuy ? 'BUY' : 'SELL',
               x,
               isBuy ? y + 14 : y - 14,
-              isBuy ? '#10B981' : '#F43F5E',
-              isBuy ? '#059669' : '#E11D48',
+              isBuy ? stUpCol : stDnCol,
+              isBuy ? stUpCol : stDnCol,
               '#FFFFFF',
               { fontSize: 8 }
             );
@@ -1497,28 +1589,32 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             ctx.stroke();
             ctx.restore();
 
-            if (m.label === 'POC' && canPlaceRightTag(py, 16)) {
-              usedRightYs.push(py);
-              drawPillLabel(
-                `POC ${m.price.toFixed(precision)}`,
-                plotRight - 6,
-                py - 10,
-                isLight ? 'rgba(254,242,242,0.96)' : 'rgba(17,22,33,0.94)',
-                '#EF4444',
-                '#DC2626',
-                { align: 'right', fontSize: 8.5 }
-              );
-            } else if ((m.label === 'VAH' || m.label === 'VAL') && canPlaceRightTag(py, 15)) {
-              usedRightYs.push(py);
-              drawPillLabel(
-                `${m.label} ${m.price.toFixed(precision)}`,
-                plotRight - 6,
-                py,
-                isLight ? 'rgba(239,246,255,0.95)' : 'rgba(15,22,38,0.92)',
-                m.color,
-                m.color,
-                { align: 'right', fontSize: 7.5 }
-              );
+            if (m.label === 'POC') {
+              const tagY = tryPlaceRightTagY(py - 10, 16);
+              if (tagY !== null) {
+                drawPillLabel(
+                  `POC ${m.price.toFixed(precision)}`,
+                  plotRight - 8,
+                  tagY,
+                  isLight ? 'rgba(254,242,242,0.96)' : 'rgba(17,22,33,0.94)',
+                  '#EF4444',
+                  '#DC2626',
+                  { align: 'right', fontSize: 8.5 }
+                );
+              }
+            } else if (m.label === 'VAH' || m.label === 'VAL') {
+              const tagY = tryPlaceRightTagY(py, 15);
+              if (tagY !== null) {
+                drawPillLabel(
+                  `${m.label} ${m.price.toFixed(precision)}`,
+                  plotRight - 8,
+                  tagY,
+                  isLight ? 'rgba(239,246,255,0.95)' : 'rgba(15,22,38,0.92)',
+                  m.color,
+                  m.color,
+                  { align: 'right', fontSize: 7.5 }
+                );
+              }
             }
           }
         }
@@ -1593,15 +1689,18 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           ctx.stroke();
           ctx.restore();
 
-          drawPillLabel(
-            pool.label,
-            plotRight - 8,
-            y,
-            isLight ? 'rgba(255,255,255,0.95)' : 'rgba(13,17,23,0.92)',
-            strokeColor,
-            strokeColor,
-            { align: 'right', fontSize: 8.5 }
-          );
+          const poolTagY = tryPlaceRightTagY(y, 17);
+          if (poolTagY !== null) {
+            drawPillLabel(
+              pool.label,
+              plotRight - 8,
+              poolTagY,
+              isLight ? 'rgba(255,255,255,0.95)' : 'rgba(13,17,23,0.92)',
+              strokeColor,
+              strokeColor,
+              { align: 'right', fontSize: 8.5 }
+            );
+          }
         }
       }
 
@@ -1940,18 +2039,21 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
               ctx.restore();
 
               if (!isCompactMobile || isGolden || isHalf || isSelected) {
-                const badgeText = isGolden
-                  ? `61.8% • ${lvl.price.toFixed(precision)}`
-                  : `${(lvl.ratio * 100).toFixed(lvl.ratio === 0 || lvl.ratio === 1 ? 0 : 1)}%`;
-                drawPillLabel(
-                  badgeText,
-                  plotRight - 6,
-                  y,
-                  isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,22,38,0.92)',
-                  col,
-                  isLight ? '#0F172A' : '#FFFFFF',
-                  { align: 'right', fontSize: 8 }
-                );
+                const fibTagY = tryPlaceRightTagY(y, 16);
+                if (fibTagY !== null) {
+                  const badgeText = isGolden
+                    ? `61.8% • ${lvl.price.toFixed(precision)}`
+                    : `${(lvl.ratio * 100).toFixed(lvl.ratio === 0 || lvl.ratio === 1 ? 0 : 1)}%`;
+                  drawPillLabel(
+                    badgeText,
+                    plotRight - 6,
+                    fibTagY,
+                    isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,22,38,0.92)',
+                    col,
+                    isLight ? '#0F172A' : '#FFFFFF',
+                    { align: 'right', fontSize: 8 }
+                  );
+                }
               }
             }
           } else if (item.kind === 'pattern' && item.polylines) {
@@ -2035,15 +2137,18 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
               ctx.stroke();
               ctx.restore();
 
-              drawPillLabel(
-                item.label,
-                plotRight - 8,
-                y,
-                isLight ? 'rgba(255,255,255,0.95)' : 'rgba(13,17,23,0.92)',
-                isSelected ? '#F59E0B' : item.color,
-                isSelected ? '#F59E0B' : item.color,
-                { align: 'right', fontSize: 8 }
-              );
+              const liqTagY = tryPlaceRightTagY(y, 16);
+              if (liqTagY !== null) {
+                drawPillLabel(
+                  item.label,
+                  plotRight - 8,
+                  liqTagY,
+                  isLight ? 'rgba(255,255,255,0.95)' : 'rgba(13,17,23,0.92)',
+                  isSelected ? '#F59E0B' : item.color,
+                  isSelected ? '#F59E0B' : item.color,
+                  { align: 'right', fontSize: 8 }
+                );
+              }
             }
           } else if (item.kind === 'liquidity_sweep') {
             const lx = toX(item.t1);
@@ -2669,12 +2774,12 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           ctx.restore();
 
           const lastPt = pts[pts.length - 1];
-          if (lastPt && canPlaceRightTag(lastPt.y, 16)) {
-            usedRightYs.push(lastPt.y);
+          const avTagY = lastPt ? tryPlaceRightTagY(lastPt.y, 16) : null;
+          if (lastPt && avTagY !== null) {
             drawPillLabel(
               `${av.label} ${lastPt.value.toFixed(precision)}`,
-              plotRight - 6,
-              lastPt.y,
+              plotRight - 8,
+              avTagY,
               isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,23,42,0.92)',
               av.color,
               av.color,
@@ -2825,24 +2930,24 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             }
             ctx.restore();
 
-            if (canPlaceRightTag(y618, 15)) {
-              usedRightYs.push(y618);
+            const tag618Y = tryPlaceRightTagY(y618, 15);
+            if (tag618Y !== null) {
               drawPillLabel(
                 `0.618 ${goldenPocket.fib618.toFixed(precision)}`,
-                plotRight - 6,
-                y618,
+                plotRight - 8,
+                tag618Y,
                 isLight ? 'rgba(255,251,235,0.95)' : 'rgba(15,23,42,0.92)',
                 '#D97706',
                 '#B45309',
                 { align: 'right', fontSize: 7.5 }
               );
             }
-            if (canPlaceRightTag(y786, 15)) {
-              usedRightYs.push(y786);
+            const tag786Y = tryPlaceRightTagY(y786, 15);
+            if (tag786Y !== null) {
               drawPillLabel(
                 `0.786 ${goldenPocket.fib786.toFixed(precision)}`,
-                plotRight - 6,
-                y786,
+                plotRight - 8,
+                tag786Y,
                 isLight ? 'rgba(255,251,235,0.95)' : 'rgba(15,23,42,0.92)',
                 '#D97706',
                 '#B45309',
@@ -2916,12 +3021,12 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           ctx.stroke();
           ctx.restore();
 
-          if (canPlaceRightTag(y, 16)) {
-            usedRightYs.push(y);
+          const midTagY = tryPlaceRightTagY(y, 16);
+          if (midTagY !== null) {
             drawPillLabel(
               `${lv.label} ${lv.price.toFixed(precision)}`,
-              plotRight - 6,
-              y,
+              plotRight - 8,
+              midTagY,
               isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,23,42,0.92)',
               lv.color,
               lv.color,
@@ -3090,27 +3195,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           ctx.restore();
         }
 
-        const sortedForTags = [...positionedSpecs]
-          .map((item) => ({ ...item, tagY: Math.max(10, Math.min(height - 10, item.rawY)) }))
-          .sort((a, b) => a.tagY - b.tagY);
-
-        for (let i = 1; i < sortedForTags.length; i += 1) {
-          if (sortedForTags[i].tagY - sortedForTags[i - 1].tagY < 18) {
-            sortedForTags[i].tagY = sortedForTags[i - 1].tagY + 18;
-          }
-        }
-        const maxTagBottom = height - 10;
-        if (sortedForTags.length > 0 && sortedForTags[sortedForTags.length - 1].tagY > maxTagBottom) {
-          sortedForTags[sortedForTags.length - 1].tagY = maxTagBottom;
-          for (let i = sortedForTags.length - 2; i >= 0; i -= 1) {
-            if (sortedForTags[i + 1].tagY - sortedForTags[i].tagY < 18) {
-              sortedForTags[i].tagY = Math.max(10, sortedForTags[i + 1].tagY - 18);
-            }
-          }
-        }
-
-        for (const item of sortedForTags) {
-          const placedTag = drawEdgeLevelTag(item.lv.label, item.tagY, item.lv.fg, item.lv.bg);
+        for (const item of positionedSpecs) {
+          const edgeY = tryPlaceRightTagY(item.rawY, 18) ?? resolveNonBlockingY(item.rawY, LIVE_PILL_CLEARANCE);
+          const placedTag = drawEdgeLevelTag(item.lv.label, edgeY, item.lv.fg, item.lv.bg);
           if (item.lv.label === 'ENTRY') {
             aiEntryHitBox = placedTag;
           }
@@ -3125,9 +3212,10 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         ctx.stroke();
         ctx.restore();
 
+        const entryTagY = tryPlaceRightTagY(rawEntryY, 18) ?? resolveNonBlockingY(rawEntryY, LIVE_PILL_CLEARANCE);
         aiEntryHitBox = drawEdgeLevelTag(
           'ENTRY',
-          rawEntryY,
+          entryTagY,
           isLight ? '#1D4ED8' : '#BFDBFE',
           isLight ? 'rgba(239, 246, 255, 0.95)' : 'rgba(30, 58, 138, 0.92)'
         );
@@ -3177,6 +3265,11 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         const tagW = Math.ceil(tw + 10);
         const tagX = 8;
         let tagY = Math.max(safeMinY, Math.min(safeMaxY, ly - tagH / 2));
+        if (liveY !== null && Math.abs(tagY + tagH / 2 - liveY) < 16) {
+          const aboveY = Math.max(safeMinY, liveY - tagH - 6);
+          const belowY = Math.min(safeMaxY, liveY + 6);
+          tagY = ly <= liveY && aboveY + tagH <= liveY - 4 ? aboveY : belowY;
+        }
         for (const usedY of placedTagYs) {
           if (Math.abs(tagY - usedY) < tagH + 4) {
             tagY = Math.min(safeMaxY, usedY + tagH + 4);
@@ -3252,12 +3345,12 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         ctx.fillRect(plotRight - 4, bandTop, 3, bandH);
         ctx.restore();
 
-        if (canPlaceRightTag(yMid, 16)) {
-          usedRightYs.push(yMid);
+        const heatTagY = tryPlaceRightTagY(yMid, 16);
+        if (heatTagY !== null) {
           drawPillLabel(
             band.label,
             plotRight - 8,
-            yMid,
+            heatTagY,
             isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,23,42,0.92)',
             strokeColor,
             strokeColor,
@@ -3322,8 +3415,45 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       ctx.fill();
     }
 
-    // 9. User Drawings (Trendlines, H-Lines, Long/Short RR boxes, Ruler, Anchored VWAP)
+    // 9. TradingView-Style User Drawings + Circular Anchor Handles + Live Preview & Wick-Magnet
     if (!focusMode) {
+      const drawAnchorHandle = (hx: number, hy: number, strokeCol: string, radius = 5.5) => {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(hx, hy, radius + 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = isLight ? 'rgba(37, 99, 235, 0.14)' : 'rgba(96, 165, 250, 0.20)';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(hx, hy, radius, 0, Math.PI * 2);
+        ctx.fillStyle = isLight ? '#FFFFFF' : '#0F172A';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = strokeCol;
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      const drawMagnetRing = (mx: number, my: number, snappedWick?: boolean) => {
+        ctx.save();
+        if (snappedWick) {
+          ctx.beginPath();
+          ctx.arc(mx, my, 8.5, 0, Math.PI * 2);
+          ctx.strokeStyle = '#F59E0B';
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([2.5, 2]);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(mx, my, 4, 0, Math.PI * 2);
+        ctx.fillStyle = snappedWick ? '#F59E0B' : '#2563EB';
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = isLight ? '#FFFFFF' : '#0F172A';
+        ctx.stroke();
+        ctx.restore();
+      };
+
       for (const line of userTrendlines) {
         if (line.symbol !== symbol) continue;
         const x1 = toX(line.t1);
@@ -3339,42 +3469,67 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
         ctx.stroke();
-        ctx.fillStyle = stroke;
-        ctx.beginPath();
-        ctx.arc(x1, y1, 3.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(x2, y2, 3.5, 0, Math.PI * 2);
-        ctx.fill();
         ctx.restore();
       }
 
-      for (const dr of userDrawings) {
-        if (dr.symbol !== symbol) continue;
+      const renderSingleDrawing = (
+        dr: {
+          id?: string;
+          type: ChartDrawingItem['type'];
+          t1: UTCTimestamp;
+          p1: number;
+          t2?: UTCTimestamp;
+          p2?: number;
+          p3?: number;
+          color: string;
+          lineStyle?: 'solid' | 'dashed';
+          lineWidth?: 1 | 2 | 3;
+        },
+        isSelected: boolean,
+        isPreview: boolean
+      ) => {
+        const baseW = dr.lineWidth ?? 2;
+        const dashed = dr.lineStyle === 'dashed';
+
         if (dr.type === 'hline') {
           const y = toY(dr.p1);
-          if (y === null || y < 4 || y > height - 4) continue;
+          if (y === null || y < 4 || y > height - 4) return;
           ctx.save();
+          if (isPreview) {
+            ctx.globalAlpha = 0.85;
+            ctx.setLineDash([5, 3]);
+          } else if (dashed) {
+            ctx.setLineDash([6, 4]);
+          }
           ctx.strokeStyle = dr.color;
-          ctx.lineWidth = 1.6;
+          ctx.lineWidth = isSelected ? Math.max(2.4, baseW + 0.6) : baseW;
           ctx.beginPath();
-          ctx.moveTo(0, y);
-          ctx.lineTo(plotRight, y);
+          ctx.moveTo(0, Math.round(y) + 0.5);
+          ctx.lineTo(plotRight, Math.round(y) + 0.5);
           ctx.stroke();
           ctx.restore();
+
+          const hTagY =
+            tryPlaceRightTagY(y, 18) ??
+            resolveNonBlockingY(y, LIVE_PILL_CLEARANCE);
           drawPillLabel(
-            `LVL ${dr.p1.toFixed(precision)}`,
+            `${dr.p1.toFixed(precision)}`,
             plotRight - 8,
-            y - 9,
-            isLight ? 'rgba(255,255,255,0.95)' : 'rgba(13,17,23,0.92)',
+            hTagY,
+            isLight ? 'rgba(255,255,255,0.96)' : 'rgba(13,17,23,0.92)',
             dr.color,
             dr.color,
-            { align: 'right', fontSize: 8.5 }
+            { align: 'right', fontSize: 8.5, checkCollision: !isSelected && !isPreview }
           );
-          continue;
+          if (isSelected) {
+            const handleX = Math.max(24, Math.min(plotRight - 48, toX(dr.t1) ?? plotRight * 0.48));
+            drawAnchorHandle(handleX, y, dr.color);
+          }
+          return;
         }
 
         if (dr.type === 'anchored_vwap') {
+          const avColor = dr.color || '#06B6D4';
           const startIdx = candles.findIndex((c) => c.time >= dr.t1);
           if (startIdx >= 0) {
             let pv = 0;
@@ -3393,52 +3548,67 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             }
             if (pts.length >= 2) {
               ctx.save();
-              ctx.strokeStyle = '#06B6D4';
-              ctx.lineWidth = 2;
+              if (isPreview) ctx.globalAlpha = 0.85;
+              if (dashed) ctx.setLineDash([6, 4]);
+              ctx.strokeStyle = avColor;
+              ctx.lineWidth = isSelected ? Math.max(2.5, baseW + 0.5) : baseW;
               ctx.beginPath();
               ctx.moveTo(pts[0].x, pts[0].y);
               for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i].x, pts[i].y);
               ctx.stroke();
               ctx.restore();
               const lastPt = pts[pts.length - 1];
-              drawPillLabel('AVWAP', lastPt.x, lastPt.y - 10, '#0B0E14', '#06B6D4', '#06B6D4', { fontSize: 8 });
+              drawPillLabel('AVWAP', lastPt.x, lastPt.y - 10, '#0B0E14', avColor, avColor, { fontSize: 8 });
             }
           }
-          continue;
+          if (isSelected) {
+            const ax = toX(dr.t1);
+            const ay = toY(dr.p1);
+            if (ax !== null && ay !== null) drawAnchorHandle(ax, ay, avColor);
+          }
+          return;
         }
 
         const x1 = toX(dr.t1);
         const y1 = toY(dr.p1);
-        const x2 = dr.t2 ? toX(dr.t2) : null;
+        const x2 = dr.t2 !== undefined ? toX(dr.t2) : null;
         const y2 = dr.p2 !== undefined ? toY(dr.p2) : null;
-        if (x1 === null || y1 === null || x2 === null || y2 === null) continue;
+        if (x1 === null || y1 === null || x2 === null || y2 === null) return;
 
         if (dr.type === 'trendline') {
           ctx.save();
+          if (isPreview) {
+            ctx.globalAlpha = 0.88;
+            ctx.setLineDash([5, 3]);
+          } else if (dashed) {
+            ctx.setLineDash([6, 4]);
+          }
           ctx.strokeStyle = dr.color;
-          ctx.lineWidth = 2;
+          ctx.lineWidth = isSelected ? Math.max(2.5, baseW + 0.6) : baseW;
           ctx.beginPath();
           ctx.moveTo(x1, y1);
           ctx.lineTo(x2, y2);
           ctx.stroke();
-          ctx.fillStyle = dr.color;
-          ctx.beginPath();
-          ctx.arc(x1, y1, 3.5, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.beginPath();
-          ctx.arc(x2, y2, 3.5, 0, Math.PI * 2);
-          ctx.fill();
           ctx.restore();
+          if (isSelected || isPreview) {
+            drawAnchorHandle(x1, y1, dr.color, isPreview ? 4.5 : 5.5);
+            if (!isPreview) drawAnchorHandle(x2, y2, dr.color, 5.5);
+          }
         } else if (dr.type === 'ruler') {
           const left = Math.min(x1, x2);
           const top = Math.min(y1, y2);
-          const rw = Math.max(8, Math.abs(x2 - x1));
-          const rh = Math.max(8, Math.abs(y2 - y1));
+          const rw = Math.max(4, Math.abs(x2 - x1));
+          const rh = Math.max(4, Math.abs(y2 - y1));
+          const rulerCol = dr.color || '#0284C7';
+          ctx.save();
+          if (isPreview) ctx.globalAlpha = 0.88;
+          if (dashed) ctx.setLineDash([6, 4]);
           ctx.fillStyle = 'rgba(2, 132, 199, 0.14)';
-          ctx.strokeStyle = '#0284C7';
-          ctx.lineWidth = 1.2;
+          ctx.strokeStyle = rulerCol;
+          ctx.lineWidth = isSelected ? Math.max(2, baseW) : Math.max(1.25, baseW * 0.75);
           ctx.fillRect(left, top, rw, rh);
           ctx.strokeRect(left, top, rw, rh);
+          ctx.restore();
           const diff = (dr.p2 ?? dr.p1) - dr.p1;
           const usd = Math.abs(diff) * defaultLot * contractSize;
           drawPillLabel(
@@ -3446,10 +3616,14 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             (x1 + x2) / 2,
             (y1 + y2) / 2,
             '#0B0E14',
-            '#0284C7',
+            rulerCol,
             '#38BDF8',
             { checkCollision: false, fontSize: 8.5 }
           );
+          if (isSelected) {
+            drawAnchorHandle(x1, y1, rulerCol);
+            drawAnchorHandle(x2, y2, rulerCol);
+          }
         } else if (dr.type === 'long_rr' || dr.type === 'short_rr') {
           const isLong = dr.type === 'long_rr';
           const entryP = dr.p1;
@@ -3458,20 +3632,22 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
           const yEntry = y1;
           const ySl = toY(slP);
           const yTp = toY(tpP);
-          if (ySl === null || yTp === null) continue;
+          if (ySl === null || yTp === null) return;
           const boxLeft = Math.min(x1, x2);
-          const boxW = Math.max(46, Math.abs(x2 - x1));
-          // Profit Box
+          const boxW = Math.max(36, Math.abs(x2 - x1));
+          ctx.save();
+          if (isPreview) ctx.globalAlpha = 0.85;
+          if (dashed) ctx.setLineDash([5, 3]);
           ctx.fillStyle = 'rgba(8, 153, 129, 0.18)';
-          ctx.strokeStyle = 'rgba(8, 153, 129, 0.65)';
-          ctx.lineWidth = 1;
+          ctx.strokeStyle = 'rgba(8, 153, 129, 0.72)';
+          ctx.lineWidth = isSelected ? 1.8 : Math.max(1, baseW * 0.7);
           ctx.fillRect(boxLeft, Math.min(yEntry, yTp), boxW, Math.abs(yTp - yEntry));
           ctx.strokeRect(boxLeft, Math.min(yEntry, yTp), boxW, Math.abs(yTp - yEntry));
-          // Risk Box
           ctx.fillStyle = 'rgba(242, 54, 69, 0.18)';
-          ctx.strokeStyle = 'rgba(242, 54, 69, 0.65)';
+          ctx.strokeStyle = 'rgba(242, 54, 69, 0.72)';
           ctx.fillRect(boxLeft, Math.min(yEntry, ySl), boxW, Math.abs(ySl - yEntry));
           ctx.strokeRect(boxLeft, Math.min(yEntry, ySl), boxW, Math.abs(ySl - yEntry));
+          ctx.restore();
           const rr = Math.abs(tpP - entryP) / Math.max(1e-6, Math.abs(entryP - slP));
           drawPillLabel(
             `${isLong ? 'LONG' : 'SHORT'} 1:${rr.toFixed(1)}R`,
@@ -3482,22 +3658,164 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             '#FFFFFF',
             { checkCollision: false, fontSize: 8.5 }
           );
+          if (isSelected) {
+            drawAnchorHandle(x1, yEntry, '#2563EB');
+            drawAnchorHandle(x2, ySl, '#E11D48');
+            drawAnchorHandle(x2, yTp, '#059669');
+          }
+        } else if (dr.type === 'fib') {
+          const xLeft = Math.max(0, Math.min(x1, x2));
+          const xRight = Math.min(plotRight - 8, Math.max(x1, x2, Math.min(x1, x2) + 60));
+          const highP = Math.max(dr.p1, dr.p2 ?? dr.p1);
+          const lowP = Math.min(dr.p1, dr.p2 ?? dr.p1);
+          const diff = highP - lowP;
+          const isUp = (dr.p2 ?? dr.p1) >= dr.p1;
+          const fibLevels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+          const fibAccent = dr.color || '#7C3AED';
+
+          ctx.save();
+          if (isPreview) ctx.globalAlpha = 0.85;
+          ctx.strokeStyle = fibAccent;
+          ctx.lineWidth = isSelected ? 1.8 : 1.25;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+
+          if (diff > 0) {
+            const p618 = isUp ? highP - diff * 0.618 : lowP + diff * 0.618;
+            const p786 = isUp ? highP - diff * 0.786 : lowP + diff * 0.786;
+            const y618 = toY(p618);
+            const y786 = toY(p786);
+            if (y618 !== null && y786 !== null) {
+              ctx.setLineDash([]);
+              ctx.fillStyle = isLight ? 'rgba(217, 119, 6, 0.10)' : 'rgba(245, 158, 11, 0.14)';
+              ctx.fillRect(xLeft, Math.min(y618, y786), Math.max(24, xRight - xLeft), Math.abs(y786 - y618));
+            }
+          }
+          ctx.restore();
+
+          for (const ratio of fibLevels) {
+            const lvlP = isUp ? highP - diff * ratio : lowP + diff * ratio;
+            const ly = toY(lvlP);
+            if (ly === null || ly < 6 || ly > height - 6) continue;
+            const isGold = ratio === 0.618 || ratio === 0.786;
+            const col = isGold ? '#D97706' : ratio === 0.5 ? '#10B981' : fibAccent;
+            ctx.save();
+            if (isPreview) ctx.globalAlpha = 0.85;
+            ctx.strokeStyle = col;
+            ctx.lineWidth = isGold ? Math.max(1.5, baseW * 0.85) : Math.max(1.1, baseW * 0.65);
+            if (dashed || !isGold) ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(xLeft, Math.round(ly) + 0.5);
+            ctx.lineTo(xRight, Math.round(ly) + 0.5);
+            ctx.stroke();
+            ctx.restore();
+
+            if (!isPreview || ratio === 0 || ratio === 0.5 || ratio === 0.618 || ratio === 1) {
+              const nearRightEdge = xRight >= plotRight - 140;
+              const fibTagY = nearRightEdge ? resolveNonBlockingY(ly, LIVE_PILL_CLEARANCE) : ly;
+              drawPillLabel(
+                `${ratio.toFixed(ratio === 0 || ratio === 1 ? 0 : 3)} · ${lvlP.toFixed(precision)}`,
+                Math.max(40, xRight - 4),
+                fibTagY,
+                isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,23,42,0.94)',
+                col,
+                col,
+                { align: 'right', fontSize: 7.5, checkCollision: !isPreview }
+              );
+            }
+          }
+          if (isSelected || isPreview) {
+            drawAnchorHandle(x1, y1, fibAccent, isPreview ? 4.5 : 5.5);
+            if (!isPreview) drawAnchorHandle(x2, y2, fibAccent, 5.5);
+          }
+        } else if (dr.type === 'zone_box') {
+          const left = Math.min(x1, x2);
+          const top = Math.min(y1, y2);
+          const bw = Math.max(6, Math.abs(x2 - x1));
+          const bh = Math.max(4, Math.abs(y2 - y1));
+          const zoneColor = dr.color || '#0284C7';
+          ctx.save();
+          if (isPreview) ctx.globalAlpha = 0.88;
+          if (dashed) ctx.setLineDash([6, 4]);
+          ctx.fillStyle = `${zoneColor}22`;
+          ctx.strokeStyle = zoneColor;
+          ctx.lineWidth = isSelected ? Math.max(2, baseW + 0.5) : baseW;
+          ctx.fillRect(left, top, bw, bh);
+          ctx.strokeRect(left, top, bw, bh);
+          ctx.restore();
+
+          const highZ = Math.max(dr.p1, dr.p2 ?? dr.p1);
+          const lowZ = Math.min(dr.p1, dr.p2 ?? dr.p1);
+          if (bw >= 28) {
+            drawPillLabel(
+              `${lowZ.toFixed(precision)}–${highZ.toFixed(precision)}`,
+              Math.min(plotRight - 10, left + 6),
+              top + bh * 0.5,
+              isLight ? 'rgba(255,255,255,0.95)' : 'rgba(15,23,42,0.94)',
+              zoneColor,
+              zoneColor,
+              { align: 'left', fontSize: 7.5, checkCollision: !isSelected && !isPreview }
+            );
+          }
+          if (isSelected || isPreview) {
+            drawAnchorHandle(x1, y1, zoneColor, isPreview ? 4.5 : 5.5);
+            if (!isPreview) {
+              drawAnchorHandle(x2, y2, zoneColor, 5.5);
+              drawAnchorHandle(x1, y2, zoneColor, 4.5);
+              drawAnchorHandle(x2, y1, zoneColor, 4.5);
+            }
+          }
         }
+      };
+
+      for (const dr of userDrawings) {
+        if (dr.symbol !== symbol) continue;
+        renderSingleDrawing(dr, dr.id === selectedUserDrawingId, false);
       }
 
-      if (pendingTrendPoint) {
+      if (liveDrawPreview) {
+        const previewColor =
+          liveDrawPreview.color ??
+          (liveDrawPreview.type === 'hline'
+            ? '#38BDF8'
+            : liveDrawPreview.type === 'fib'
+              ? '#7C3AED'
+              : liveDrawPreview.type === 'zone_box'
+                ? '#0284C7'
+                : '#2563EB');
+        renderSingleDrawing(
+          {
+            type: liveDrawPreview.type,
+            t1: liveDrawPreview.t1,
+            p1: liveDrawPreview.p1,
+            t2: liveDrawPreview.t2,
+            p2: liveDrawPreview.p2,
+            color: previewColor,
+          },
+          false,
+          true
+        );
+        const targetT = liveDrawPreview.t2 ?? liveDrawPreview.t1;
+        const targetP = liveDrawPreview.p2 ?? liveDrawPreview.p1;
+        const mx = toX(targetT);
+        const my = toY(targetP);
+        if (mx !== null && my !== null) {
+          drawMagnetRing(mx, my, liveDrawPreview.snappedWick);
+        }
+      } else if (hoverMagnetPoint) {
+        const mx = toX(hoverMagnetPoint.time);
+        const my = toY(hoverMagnetPoint.price);
+        if (mx !== null && my !== null) {
+          drawMagnetRing(mx, my, hoverMagnetPoint.snappedWick);
+        }
+      } else if (pendingTrendPoint) {
         const px = toX(pendingTrendPoint.t1);
         const py = toY(pendingTrendPoint.p1);
         if (px !== null && py !== null) {
-          ctx.save();
-          ctx.fillStyle = '#F59E0B';
-          ctx.strokeStyle = isLight ? '#FFFFFF' : '#0B0E14';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.arc(px, py, 4.5, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-          ctx.restore();
+          drawAnchorHandle(px, py, '#2563EB', 5);
         }
       }
     }
@@ -3600,6 +3918,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     props.spikeMarkers,
     props.userTrendlines,
     props.userDrawings,
+    props.selectedUserDrawingId,
+    props.liveDrawPreview,
+    props.hoverMagnetPoint,
     props.pendingTrendPoint,
     props.pipSize,
     props.contractSize,
@@ -3610,6 +3931,8 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     props.isBullTick,
     props.simMode,
     props.onTapAiEntry,
+    props.indicatorSettings,
+    props.keySupportResistance,
   ]);
 
   return (
