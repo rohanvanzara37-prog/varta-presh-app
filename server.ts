@@ -150,6 +150,35 @@ async function fetchSwissquoteXauMid(): Promise<number | null> {
   return fetchSwissquoteMid('XAU', 2);
 }
 
+async function fetchSwissquotePairMid(
+  base: string,
+  quote: string,
+  precision = 4,
+  minBound = 0.1
+): Promise<number | null> {
+  const data = await fetchJsonWithTimeout<
+    Array<{ spreadProfilePrices?: Array<{ bid?: number; ask?: number }> }>
+  >(`https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/${base}/${quote}`, 2200);
+  const profiles = data?.[0]?.spreadProfilePrices ?? [];
+  let bestMid: number | null = null;
+  let bestSpread = Infinity;
+  for (const row of profiles) {
+    if (
+      typeof row?.bid === 'number' &&
+      typeof row?.ask === 'number' &&
+      row.bid > minBound &&
+      row.ask >= row.bid
+    ) {
+      const sp = row.ask - row.bid;
+      if (sp < bestSpread) {
+        bestSpread = sp;
+        bestMid = (row.bid + row.ask) * 0.5;
+      }
+    }
+  }
+  return bestMid !== null ? Number(bestMid.toFixed(precision)) : null;
+}
+
 async function getLiveMarketsPayload(): Promise<LiveMarketsPayload> {
   if (marketsCache && marketsCache.expiresAt > Date.now()) {
     return marketsCache.payload;
@@ -512,9 +541,10 @@ export interface NewsTickerPayload {
 }
 
 const RSS_FEED_URLS = [
-  'https://news.google.com/rss/search?q=(Gold+XAUUSD+OR+Forex+EURUSD+DXY+OR+CPI+FOMC)+when:7d&hl=en-US&gl=US&ceid=US:en',
-  'https://news.google.com/rss/search?q=(ISM+PMI+OR+PCE+inflation+OR+PCA+macro)+when:14d&hl=en-US&gl=US&ceid=US:en',
-  'https://news.google.com/rss/search?q=(crypto+Bitcoin+OR+USDT+Tether+OR+NFT+market)+when:7d&hl=en-US&gl=US&ceid=US:en',
+  'https://www.coindesk.com/arc/outboundfeeds/rss/',
+  'https://cointelegraph.com/rss',
+  'https://news.google.com/rss/search?q=(Gold+XAUUSD+OR+Federal+Reserve+OR+US+CPI+Retail+Sales)+when:3d&hl=en-US&gl=US&ceid=US:en',
+  'https://news.google.com/rss/search?q=(Bitcoin+BTC+OR+Ethereum+ETH+OR+Crypto+ETF)+when:3d&hl=en-US&gl=US&ceid=US:en',
 ] as const;
 
 let tickerCache: {
@@ -544,9 +574,56 @@ export interface EconomicCalendarPayload {
   events: EconomicCalendarEvent[];
 }
 
+export interface CalendarPairDirection {
+  pair: string;
+  direction: 'Bullish' | 'Bearish' | 'Neutral';
+}
+
+export interface EnrichedCalendarEvent {
+  id: string;
+  kind: 'economic' | 'catalyst';
+  title: string;
+  currency: string;
+  assetTag: string;
+  dateIso: string;
+  timestampMs: number;
+  impact: 'High' | 'Medium' | 'Low';
+  actual: string;
+  forecast: string;
+  previous: string;
+  status: 'released' | 'upcoming';
+  outcomeBias: 'Bullish' | 'Bearish' | 'Neutral';
+  pairSignals: CalendarPairDirection[];
+  aiAnalysis: string;
+  source: string;
+  url?: string;
+  aiPowered: boolean;
+}
+
+export interface CalendarImpactPayload {
+  updatedAt: string;
+  source: string;
+  aiPowered: boolean;
+  todayStartIso: string;
+  events: EnrichedCalendarEvent[];
+}
+
 let calendarCache: { expiresAt: number; payload: EconomicCalendarPayload } | null = null;
 let calendarInFlight: Promise<EconomicCalendarPayload> | null = null;
 let lastForcedCalendarRefresh = 0;
+
+let calendarImpactCache: { expiresAt: number; payload: CalendarImpactPayload } | null = null;
+let calendarImpactInFlight: Promise<CalendarImpactPayload> | null = null;
+let lastForcedCalendarImpactRefresh = 0;
+const geminiCalendarImpactCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    outcomeBias: 'Bullish' | 'Bearish' | 'Neutral';
+    pairSignals: CalendarPairDirection[];
+    aiAnalysis: string;
+  }
+>();
 
 function inferRssCategory(title: string): NewsTickerCategory {
   if (/\b(gold|xau|bullion|silver|xag)\b/i.test(title)) return 'GOLD';
@@ -599,220 +676,22 @@ function buildRssFallbackTicker(rawPool: RawRssHeadline[]): NewsTickerPayload {
 }
 
 function buildBuiltinNewsTicker(nowMs = Date.now()): NewsTickerPayload {
-  const mkAge = (mins: number) => (mins < 60 ? `${mins}m ago` : `${Math.round(mins / 60)}h ago`);
   return {
     updatedAt: new Date(nowMs).toISOString(),
     filteredByGemini: false,
     globalSentiment: {
       label: 'Mixed',
-      summary: 'Active Gold, Macro Rates & Crypto Session Flow',
+      summary: 'Connecting to live financial feeds',
     },
-    items: [
-      {
-        id: 'srv_news_1',
-        headline: 'Spot Gold (XAU/USD) holds near structural liquidity zone ahead of US yields release',
-        category: 'GOLD',
-        sentiment: 'Bullish',
-        source: 'Reuters Wire',
-        url: 'https://www.reuters.com/markets/commodities/',
-        publishedAt: mkAge(12),
-        publishedAtMs: nowMs - 12 * 60_000,
-      },
-      {
-        id: 'srv_news_2',
-        headline: 'Federal Reserve policymakers signal patience on timing of next rate adjustment',
-        category: 'FOMC',
-        sentiment: 'Neutral',
-        source: 'Bloomberg Macro',
-        url: 'https://www.bloomberg.com/markets',
-        publishedAt: mkAge(28),
-        publishedAtMs: nowMs - 28 * 60_000,
-      },
-      {
-        id: 'srv_news_3',
-        headline: 'Bitcoin spot liquidity builds above key intraday demand cluster as ETF inflows stabilize',
-        category: 'CRYPTO',
-        sentiment: 'Bullish',
-        source: 'CoinDesk',
-        url: 'https://www.coindesk.com/',
-        publishedAt: mkAge(42),
-        publishedAtMs: nowMs - 42 * 60_000,
-      },
-      {
-        id: 'srv_news_4',
-        headline: 'Core PCE and CPI shelter components remain key drivers for USD Treasury direction',
-        category: 'CPI',
-        sentiment: 'Neutral',
-        source: 'MarketWatch',
-        url: 'https://www.marketwatch.com/',
-        publishedAt: mkAge(65),
-        publishedAtMs: nowMs - 65 * 60_000,
-      },
-      {
-        id: 'srv_news_5',
-        headline: 'ISM Services & Manufacturing order books guide institutional Dollar index allocation',
-        category: 'ISM',
-        sentiment: 'Neutral',
-        source: 'Financial Times',
-        url: 'https://www.ft.com/markets',
-        publishedAt: mkAge(95),
-        publishedAtMs: nowMs - 95 * 60_000,
-      },
-      {
-        id: 'srv_news_6',
-        headline: 'USDT & stablecoin exchange reserves edge higher into New York session overlap',
-        category: 'USDT',
-        sentiment: 'Bullish',
-        source: 'The Block',
-        url: 'https://www.theblock.co/',
-        publishedAt: mkAge(120),
-        publishedAtMs: nowMs - 120 * 60_000,
-      },
-    ],
+    items: [],
   };
 }
 
 function buildBuiltinEconomicCalendar(nowMs = Date.now()): EconomicCalendarPayload {
-  const hourMs = 3_600_000;
-  const baseHour = Math.floor(nowMs / hourMs) * hourMs;
-  const specs: Array<{
-    offsetHours: number;
-    title: string;
-    currency: string;
-    impact: EconomicCalendarEvent['impact'];
-    forecast: string;
-    previous: string;
-    actual: string;
-  }> = [
-    {
-      offsetHours: -4,
-      title: 'US Continuing Jobless Claims',
-      currency: 'USD',
-      impact: 'Medium',
-      forecast: '1,865K',
-      previous: '1,858K',
-      actual: '1,861K',
-    },
-    {
-      offsetHours: -2,
-      title: 'Eurozone Core CPI Flash y/y',
-      currency: 'EUR',
-      impact: 'High',
-      forecast: '2.7%',
-      previous: '2.7%',
-      actual: '2.7%',
-    },
-    {
-      offsetHours: 1,
-      title: 'US Initial Jobless Claims',
-      currency: 'USD',
-      impact: 'High',
-      forecast: '218K',
-      previous: '215K',
-      actual: '',
-    },
-    {
-      offsetHours: 2,
-      title: 'London PM Gold Benchmark & Comex Liquidity Open',
-      currency: 'XAU',
-      impact: 'High',
-      forecast: 'Active',
-      previous: 'Firm',
-      actual: '',
-    },
-    {
-      offsetHours: 4,
-      title: 'US ISM Services PMI',
-      currency: 'USD',
-      impact: 'High',
-      forecast: '52.8',
-      previous: '52.4',
-      actual: '',
-    },
-    {
-      offsetHours: 8,
-      title: 'FOMC Member Monetary Policy Speech',
-      currency: 'USD',
-      impact: 'Medium',
-      forecast: '-',
-      previous: '-',
-      actual: '',
-    },
-    {
-      offsetHours: 18,
-      title: 'US Core PCE Price Index m/m',
-      currency: 'USD',
-      impact: 'High',
-      forecast: '0.3%',
-      previous: '0.3%',
-      actual: '',
-    },
-    {
-      offsetHours: 26,
-      title: 'US Non-Farm Employment Change (NFP)',
-      currency: 'USD',
-      impact: 'High',
-      forecast: '175K',
-      previous: '168K',
-      actual: '',
-    },
-    {
-      offsetHours: 28,
-      title: 'Bitcoin & Crypto Institutional Options Expiry Settlement',
-      currency: 'BTC',
-      impact: 'Medium',
-      forecast: '$3.8B',
-      previous: '$3.4B',
-      actual: '',
-    },
-    {
-      offsetHours: 42,
-      title: 'UK BoE Monetary Policy Summary',
-      currency: 'GBP',
-      impact: 'High',
-      forecast: '4.50%',
-      previous: '4.50%',
-      actual: '',
-    },
-    {
-      offsetHours: 54,
-      title: 'Bank of Japan Policy Rate Statement',
-      currency: 'JPY',
-      impact: 'High',
-      forecast: '0.50%',
-      previous: '0.50%',
-      actual: '',
-    },
-    {
-      offsetHours: 68,
-      title: 'US Consumer Price Index (CPI) y/y',
-      currency: 'USD',
-      impact: 'High',
-      forecast: '2.9%',
-      previous: '2.9%',
-      actual: '',
-    },
-  ];
-
-  const events: EconomicCalendarEvent[] = specs.map((item, idx) => {
-    const ts = baseHour + item.offsetHours * hourMs;
-    return {
-      id: `vp_cal_${idx}_${ts}`,
-      title: item.title,
-      currency: item.currency,
-      dateIso: new Date(ts).toISOString(),
-      timestampMs: ts,
-      impact: item.impact,
-      forecast: item.forecast,
-      previous: item.previous,
-      actual: item.actual,
-    };
-  });
-
   return {
     updatedAt: new Date(nowMs).toISOString(),
-    source: 'Live Macro & Commodities Schedule',
-    events,
+    source: 'Live Economic Calendar',
+    events: [],
   };
 }
 
@@ -853,8 +732,18 @@ async function fetchEconomicCalendar(forceRefresh = false): Promise<EconomicCale
 
     try {
       const now = Date.now();
-      const fromIso = new Date(now - 24 * 60 * 60 * 1000).toISOString();
-      const toIso = new Date(now + 6 * 24 * 60 * 60 * 1000).toISOString();
+      const nowDate = new Date(now);
+      const utcTodayStartMs = Date.UTC(
+        nowDate.getUTCFullYear(),
+        nowDate.getUTCMonth(),
+        nowDate.getUTCDate(),
+        0,
+        0,
+        0,
+        0
+      );
+      const fromIso = new Date(utcTodayStartMs).toISOString();
+      const toIso = new Date(utcTodayStartMs + 7 * 24 * 60 * 60 * 1000).toISOString();
       const tvUrl = `https://economic-calendar.tradingview.com/events?from=${encodeURIComponent(
         fromIso
       )}&to=${encodeURIComponent(toIso)}&countries=US,EU,GB,JP,AU,CA,NZ,CH,CN`;
@@ -1025,6 +914,442 @@ async function fetchEconomicCalendar(forceRefresh = false): Promise<EconomicCale
     return await calendarInFlight;
   } finally {
     calendarInFlight = null;
+  }
+}
+
+function parseCalendarMetricNumber(raw: string): number | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/,/g, '').replace(/\$/g, '').replace(/%/g, '').trim();
+  const match = cleaned.match(/^([-+]?\d*\.?\d+)\s*([KkMmBbTt])?/);
+  if (!match) return null;
+  const num = Number.parseFloat(match[1]);
+  if (!Number.isFinite(num)) return null;
+  const unit = (match[2] ?? '').toUpperCase();
+  const mult = unit === 'T' ? 1e12 : unit === 'B' ? 1e9 : unit === 'M' ? 1e6 : unit === 'K' ? 1e3 : 1;
+  return num * mult;
+}
+
+function getAssetTagForCurrency(currency: string, title: string): string {
+  const c = currency.toUpperCase();
+  if (/gold|bullion|xau/i.test(title) || c === 'XAU') return 'XAU/USD';
+  if (/bitcoin|btc|ethereum|eth|crypto|etf|stablecoin|tether|cftc/i.test(title) || c === 'BTC') {
+    return 'BTC/USD';
+  }
+  if (c === 'EUR') return 'EUR/USD';
+  if (c === 'GBP') return 'GBP/USD';
+  if (c === 'JPY') return 'USD/JPY';
+  if (c === 'AUD') return 'AUD/USD';
+  if (c === 'CAD') return 'USD/CAD';
+  if (c === 'NZD') return 'NZD/USD';
+  if (c === 'CHF') return 'USD/CHF';
+  if (c === 'USD') return 'USD';
+  return c || 'USD';
+}
+
+function evaluateEconomicImpactRule(ev: EconomicCalendarEvent, nowMs: number): EnrichedCalendarEvent {
+  const cur = ev.currency.toUpperCase();
+  const impact: 'High' | 'Medium' | 'Low' =
+    ev.impact === 'High' || ev.impact === 'Medium' ? ev.impact : 'Low';
+  const status: 'released' | 'upcoming' =
+    Boolean(ev.actual && ev.actual.trim() !== '') || ev.timestampMs <= nowMs ? 'released' : 'upcoming';
+  const assetTag = getAssetTagForCurrency(cur, ev.title);
+
+  const actualNum = parseCalendarMetricNumber(ev.actual);
+  const forecastNum = parseCalendarMetricNumber(ev.forecast);
+  const prevNum = parseCalendarMetricNumber(ev.previous);
+  const isInvertedMetric =
+    /unemployment|jobless\s*claims|claimant|deficit|layoff|inventories|stocks/i.test(ev.title);
+  const volLabel = impact === 'High' ? 'High volatility' : impact === 'Medium' ? 'Moderate volatility' : 'Low volatility';
+
+  let curDirection: 'Bullish' | 'Bearish' | 'Neutral' = 'Neutral';
+  let aiAnalysis = '';
+
+  if (actualNum !== null && forecastNum !== null) {
+    const diff = actualNum - forecastNum;
+    const scale = Math.max(Math.abs(forecastNum), 1);
+    const significant = Math.abs(diff) > 1e-6 && Math.abs(diff) / scale >= 0.002;
+    if (!significant) {
+      curDirection = 'Neutral';
+      aiAnalysis = `Actual (${ev.actual}) printed in line with Forecast (${ev.forecast}) — two-way range expected · ${volLabel}.`;
+    } else {
+      const beat = isInvertedMetric ? diff < 0 : diff > 0;
+      curDirection = beat ? 'Bullish' : 'Bearish';
+      if (cur === 'USD') {
+        aiAnalysis = beat
+          ? `Stronger ${ev.title} (${ev.actual} vs ${ev.forecast}) boosts USD yields and pressures XAU/USD lower · ${volLabel}.`
+          : `Softer ${ev.title} (${ev.actual} vs ${ev.forecast}) weighs on USD and supports XAU/USD upside · ${volLabel}.`;
+      } else {
+        aiAnalysis = beat
+          ? `Beat on ${ev.title} (${ev.actual} vs ${ev.forecast}) strengthens ${cur} and supports ${assetTag} · ${volLabel}.`
+          : `Miss on ${ev.title} (${ev.actual} vs ${ev.forecast}) softens ${cur} and pressures ${assetTag} · ${volLabel}.`;
+      }
+    }
+  } else if (actualNum !== null && prevNum !== null) {
+    const diff = actualNum - prevNum;
+    const beatPrev = isInvertedMetric ? diff < 0 : diff > 0;
+    if (Math.abs(diff) <= 1e-6) {
+      curDirection = 'Neutral';
+      aiAnalysis = `Actual (${ev.actual}) unchanged from Previous (${ev.previous}) — muted directional catalyst · ${volLabel}.`;
+    } else {
+      curDirection = beatPrev ? 'Bullish' : 'Bearish';
+      aiAnalysis = beatPrev
+        ? `Actual (${ev.actual}) improved vs Previous (${ev.previous}), favoring ${cur} strength · ${volLabel}.`
+        : `Actual (${ev.actual}) softened vs Previous (${ev.previous}), weighing on ${cur} · ${volLabel}.`;
+    }
+  } else if (forecastNum !== null && prevNum !== null && Math.abs(forecastNum - prevNum) > 1e-6) {
+    const consensusUp = isInvertedMetric ? forecastNum < prevNum : forecastNum > prevNum;
+    curDirection = consensusUp ? 'Bullish' : 'Bearish';
+    if (cur === 'USD') {
+      aiAnalysis = consensusUp
+        ? `Consensus (${ev.forecast} vs ${ev.previous}) favors USD strength; surprise beat hits XAU/USD · ${volLabel}.`
+        : `Softer forecast (${ev.forecast} vs ${ev.previous}) leans USD bearish, supportive for XAU/USD & BTC/USD · ${volLabel}.`;
+    } else {
+      aiAnalysis = consensusUp
+        ? `Forecast (${ev.forecast} vs ${ev.previous}) points firmer for ${cur}; upside surprise extends gains · ${volLabel}.`
+        : `Softer forecast (${ev.forecast} vs ${ev.previous}) tilts ${cur} cautious; downside miss risks selloff · ${volLabel}.`;
+    }
+  } else {
+    aiAnalysis =
+      status === 'upcoming'
+        ? `Watch ${ev.forecast || 'headline'} print for breakout momentum in ${assetTag} · ${volLabel}.`
+        : `Released ${ev.actual || 'update'} digested calmly by ${assetTag} liquidity · ${volLabel}.`;
+  }
+
+  let pairSignals: CalendarPairDirection[];
+  if (cur === 'USD') {
+    const inv: 'Bullish' | 'Bearish' | 'Neutral' =
+      curDirection === 'Bullish' ? 'Bearish' : curDirection === 'Bearish' ? 'Bullish' : 'Neutral';
+    pairSignals = [
+      { pair: 'XAU/USD', direction: inv },
+      { pair: 'USD', direction: curDirection },
+    ];
+  } else if (cur === 'EUR' || cur === 'GBP' || cur === 'AUD' || cur === 'NZD') {
+    const usdSide: 'Bullish' | 'Bearish' | 'Neutral' =
+      curDirection === 'Bullish' ? 'Bearish' : curDirection === 'Bearish' ? 'Bullish' : 'Neutral';
+    pairSignals = [
+      { pair: assetTag, direction: curDirection },
+      { pair: 'USD', direction: usdSide },
+    ];
+  } else if (cur === 'JPY' || cur === 'CAD' || cur === 'CHF') {
+    const fxPairDir: 'Bullish' | 'Bearish' | 'Neutral' =
+      curDirection === 'Bullish' ? 'Bearish' : curDirection === 'Bearish' ? 'Bullish' : 'Neutral';
+    pairSignals = [
+      { pair: assetTag, direction: fxPairDir },
+      { pair: cur, direction: curDirection },
+    ];
+  } else {
+    pairSignals = [
+      { pair: assetTag, direction: curDirection },
+      { pair: 'USD', direction: 'Neutral' },
+    ];
+  }
+
+  return {
+    id: ev.id,
+    kind: 'economic',
+    title: ev.title,
+    currency: cur,
+    assetTag,
+    dateIso: ev.dateIso,
+    timestampMs: ev.timestampMs,
+    impact,
+    actual: ev.actual,
+    forecast: ev.forecast,
+    previous: ev.previous,
+    status,
+    outcomeBias: curDirection,
+    pairSignals,
+    aiAnalysis,
+    source: 'Forex Factory / Economic Wire',
+    aiPowered: false,
+  };
+}
+
+function buildCatalystEventFromRss(item: Omit<RawRssHeadline, 'id'>, idx: number, nowMs: number): EnrichedCalendarEvent {
+  const hay = `${item.title} ${item.source}`;
+  const isGold = /\b(gold|xau|bullion|silver|fed|powell|fomc|yield|cpi|retail sales)\b/i.test(hay);
+  const isCrypto = /\b(bitcoin|btc|ethereum|eth|crypto|etf|stablecoin|tether|cftc|solana|quantum)\b/i.test(hay);
+  const isBullHeadline = /\b(rebound|rebounds|surge|rally|rise|rises|gain|gains|climb|climbs|jump|buyback|inflow|wider|approve|relief|tokenization|adoption|support|bull|breakout|high)\b/i.test(item.title);
+  const isBearHeadline = /\b(fall|falls|drop|drops|slide|slides|decline|pressure|hawkish|rout|selloff|slump|crash|scrutiniz|fear|fears|risk|warn|bear|lose|losing|weakens|tumbles)\b/i.test(item.title);
+
+  const assetTag = isCrypto && !isGold ? 'BTC/USD' : isGold ? 'XAU/USD' : 'USD';
+  const currency = isCrypto && !isGold ? 'BTC' : isGold ? 'XAU' : 'USD';
+  const direction: 'Bullish' | 'Bearish' | 'Neutral' =
+    isBullHeadline && !isBearHeadline ? 'Bullish' : isBearHeadline && !isBullHeadline ? 'Bearish' : 'Neutral';
+
+  const ts = typeof item.publishedAtMs === 'number' && Number.isFinite(item.publishedAtMs) ? item.publishedAtMs : nowMs;
+  const pairSignals: CalendarPairDirection[] =
+    assetTag === 'BTC/USD'
+      ? [
+          { pair: 'BTC/USD', direction },
+          { pair: 'ETH/USD', direction },
+        ]
+      : assetTag === 'XAU/USD'
+        ? [
+            { pair: 'XAU/USD', direction },
+            { pair: 'USD', direction: direction === 'Bullish' ? 'Bearish' : direction === 'Bearish' ? 'Bullish' : 'Neutral' },
+          ]
+        : [
+            { pair: 'USD', direction },
+            { pair: 'XAU/USD', direction: direction === 'Bullish' ? 'Bearish' : direction === 'Bearish' ? 'Bullish' : 'Neutral' },
+          ];
+
+  const aiAnalysis =
+    direction === 'Bullish'
+      ? `Positive headline flow supports upside momentum on ${assetTag} · High volatility.`
+      : direction === 'Bearish'
+        ? `Cautious headline pressure increases downside risk for ${assetTag} · High volatility.`
+        : `Developing market headline watched for breakout direction on ${assetTag} · Moderate volatility.`;
+
+  const slug = item.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16);
+  return {
+    id: `cat_${ts}_${idx}_${slug}`,
+    kind: 'catalyst',
+    title: item.title,
+    currency,
+    assetTag,
+    dateIso: new Date(ts).toISOString(),
+    timestampMs: ts,
+    impact: isGold || /\b(bitcoin|btc|etf|fed|cpi|cftc)\b/i.test(item.title) ? 'High' : 'Medium',
+    actual: direction === 'Bullish' ? 'Bullish' : direction === 'Bearish' ? 'Bearish' : 'Live',
+    forecast: 'Wire',
+    previous: item.source.slice(0, 14),
+    status: 'released',
+    outcomeBias: direction,
+    pairSignals,
+    aiAnalysis,
+    source: item.source,
+    url: item.url || undefined,
+    aiPowered: false,
+  };
+}
+
+async function enrichEventsWithGeminiInteractions(events: EnrichedCalendarEvent[]): Promise<boolean> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || events.length === 0) return false;
+
+  const now = Date.now();
+  const ecoCandidates = events
+    .filter((ev) => ev.kind === 'economic' && (ev.impact === 'High' || ev.actual !== ''))
+    .slice(0, 8);
+  const catCandidates = events.filter((ev) => ev.kind === 'catalyst').slice(0, 6);
+  const candidates = [...ecoCandidates, ...catCandidates];
+
+  const uncached: Array<{ ev: EnrichedCalendarEvent; sig: string }> = [];
+  for (const ev of candidates) {
+    const sig = `${ev.id}|${ev.actual}|${ev.forecast}|${ev.previous}`;
+    const hit = geminiCalendarImpactCache.get(sig);
+    if (hit && hit.expiresAt > now) {
+      ev.outcomeBias = hit.outcomeBias;
+      ev.pairSignals = hit.pairSignals;
+      ev.aiAnalysis = hit.aiAnalysis;
+      ev.aiPowered = true;
+    } else {
+      uncached.push({ ev, sig });
+    }
+  }
+
+  if (uncached.length === 0) {
+    return candidates.some((c) => c.aiPowered);
+  }
+
+  try {
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const lines = uncached
+      .map(
+        ({ ev }, idx) =>
+          `[${idx}] kind=${ev.kind} cur=${ev.currency} tag=${ev.assetTag} impact=${ev.impact} title="${ev.title}" actual="${ev.actual || 'Pending'}" forecast="${ev.forecast || '-'}" prev="${ev.previous || '-'}"`
+      )
+      .join('\n');
+
+    const interaction = await Promise.race([
+      ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        system_instruction:
+          'You are an institutional FX, Gold (XAU/USD), and Crypto macro analyst. For each numbered event/headline, compare Actual vs Forecast (or consensus vs Previous if Pending) and output JSON with exact index, primary bias (Bullish, Bearish, or Neutral), exactly 2 affected pairs (e.g. XAU/USD, USD, EUR/USD, GBP/USD, USD/JPY, BTC/USD) with Bullish/Bearish/Neutral direction, and a sharp 1-line analysis (12-20 words) stating whether market rises/falls and expected volatility (High/Moderate/Low).',
+        input: `Analyze these live events:\n${lines}`,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              items: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    idx: { type: 'integer' },
+                    outcomeBias: { type: 'string' },
+                    pairSignals: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          pair: { type: 'string' },
+                          direction: { type: 'string' },
+                        },
+                        required: ['pair', 'direction'],
+                      },
+                    },
+                    aiAnalysis: { type: 'string' },
+                  },
+                  required: ['idx', 'outcomeBias', 'pairSignals', 'aiAnalysis'],
+                },
+              },
+            },
+            required: ['items'],
+          },
+        },
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Gemini calendar analysis timed out')), 10_000)
+      ),
+    ]);
+
+    const rawText = (interaction.output_text ?? '').trim();
+    if (!rawText) return false;
+    const parsed = JSON.parse(rawText) as {
+      items?: Array<{
+        idx?: number;
+        outcomeBias?: string;
+        pairSignals?: Array<{ pair?: string; direction?: string }>;
+        aiAnalysis?: string;
+      }>;
+    };
+
+    let applied = false;
+    for (const row of parsed.items ?? []) {
+      const idx = typeof row.idx === 'number' ? row.idx : -1;
+      const target = uncached[idx];
+      if (!target) continue;
+
+      const normalizeDir = (d?: string): 'Bullish' | 'Bearish' | 'Neutral' =>
+        d === 'Bullish' || d === 'Bearish' ? d : 'Neutral';
+
+      const bias = normalizeDir(row.outcomeBias);
+      const pairs = (row.pairSignals ?? [])
+        .filter((p) => typeof p.pair === 'string' && p.pair.trim().length > 0)
+        .slice(0, 2)
+        .map((p) => ({
+          pair: p.pair!.trim().slice(0, 12),
+          direction: normalizeDir(p.direction),
+        }));
+      const cleanAnalysis = (row.aiAnalysis ?? '').replace(/\s+/g, ' ').trim().slice(0, 150);
+      if (!cleanAnalysis || pairs.length === 0) continue;
+
+      target.ev.outcomeBias = bias;
+      target.ev.pairSignals = pairs;
+      target.ev.aiAnalysis = cleanAnalysis;
+      target.ev.aiPowered = true;
+      geminiCalendarImpactCache.set(target.sig, {
+        expiresAt: now + 15 * 60_000,
+        outcomeBias: bias,
+        pairSignals: pairs,
+        aiAnalysis: cleanAnalysis,
+      });
+      applied = true;
+    }
+
+    if (geminiCalendarImpactCache.size > 400) {
+      for (const [k, v] of geminiCalendarImpactCache.entries()) {
+        if (v.expiresAt <= now) geminiCalendarImpactCache.delete(k);
+      }
+    }
+    return applied || candidates.some((c) => c.aiPowered);
+  } catch {
+    return false;
+  }
+}
+
+async function fetchCalendarImpact(forceRefresh = false): Promise<CalendarImpactPayload> {
+  if (!forceRefresh && calendarImpactCache && calendarImpactCache.expiresAt > Date.now()) {
+    return calendarImpactCache.payload;
+  }
+  if (calendarImpactInFlight) {
+    return calendarImpactInFlight;
+  }
+
+  calendarImpactInFlight = (async () => {
+    const now = Date.now();
+    const nowDate = new Date(now);
+    const utcTodayStartMs = Date.UTC(
+      nowDate.getUTCFullYear(),
+      nowDate.getUTCMonth(),
+      nowDate.getUTCDate(),
+      0,
+      0,
+      0,
+      0
+    );
+
+    const [calPayload, rssBodies] = await Promise.all([
+      fetchEconomicCalendar(forceRefresh),
+      Promise.all(RSS_FEED_URLS.map((u) => fetchRssXml(u, 3200))),
+    ]);
+
+    const todayCalEvents = (calPayload.events ?? []).filter(
+      (ev) => ev.timestampMs >= utcTodayStartMs && ev.impact !== 'Holiday'
+    );
+
+    const enrichedEconomic: EnrichedCalendarEvent[] = todayCalEvents
+      .slice(0, 95)
+      .map((ev) => evaluateEconomicImpactRule(ev, now));
+
+    // Extract fresh live Crypto & Gold/USD catalysts from RSS (no fake hardcoded entries)
+    const parsedFeeds = rssBodies.map((xml) => parseRssItems(xml));
+    const combinedRss: Omit<RawRssHeadline, 'id'>[] = [];
+    const maxLen = Math.max(0, ...parsedFeeds.map((f) => f.length));
+    for (let i = 0; i < maxLen; i += 1) {
+      for (const feed of parsedFeeds) {
+        if (feed[i]) combinedRss.push(feed[i]);
+      }
+    }
+
+    const seenRss = new Set<string>();
+    const catalysts: EnrichedCalendarEvent[] = [];
+    for (const item of combinedRss) {
+      const key = item.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 42);
+      if (!key || seenRss.has(key)) continue;
+      seenRss.add(key);
+      const catEv = buildCatalystEventFromRss(item, catalysts.length, now);
+      if (catEv.currency === 'BTC' || catEv.currency === 'XAU' || catEv.currency === 'USD') {
+        catalysts.push(catEv);
+      }
+      if (catalysts.length >= 10) break;
+    }
+
+    // Order Dec 16+ economic events chronologically, placing today's fresh breaking catalysts smoothly in today's stream
+    const merged = [...enrichedEconomic, ...catalysts].sort((a, b) => a.timestampMs - b.timestampMs);
+
+    const aiPowered = await enrichEventsWithGeminiInteractions(merged);
+
+    const payload: CalendarImpactPayload = {
+      updatedAt: new Date().toISOString(),
+      source: calPayload.source || 'Live Economic Calendar & Market Catalysts',
+      aiPowered,
+      todayStartIso: new Date(utcTodayStartMs).toISOString(),
+      events: merged,
+    };
+
+    const hasEconomic = enrichedEconomic.length > 0;
+    calendarImpactCache = {
+      expiresAt: Date.now() + (hasEconomic ? 20_000 : 2_000),
+      payload,
+    };
+    return payload;
+  })();
+
+  try {
+    return await calendarImpactInFlight;
+  } finally {
+    calendarImpactInFlight = null;
   }
 }
 
@@ -1515,200 +1840,258 @@ async function startServer() {
     }
   });
 
+  interface QuoteSnapshotEntry {
+    price: number;
+    changePct24h: number;
+    changePts24h?: number;
+    volume24h?: number;
+  }
+
   let allQuotesCache: {
     expiresAt: number;
-    quotes: Record<string, { price: number; changePct24h: number; changePts24h?: number; volume24h?: number }>;
+    quotes: Record<string, QuoteSnapshotEntry>;
     updatedAt: string;
   } | null = null;
+  const liveQuotesMap = new Map<string, QuoteSnapshotEntry>();
+  const quotesLastTickAt = new Map<string, number>();
+  let allQuotesInFlight: Promise<{ updatedAt: string; quotes: Record<string, QuoteSnapshotEntry> }> | null = null;
+
+  const isServerMarketOpen = (symbol: string, nowMs = Date.now()): boolean => {
+    const sp = KLINE_SYMBOL_MAP[symbol];
+    if (!sp) return false;
+    if (sp.category === 'Crypto') return true;
+    const d = new Date(nowMs);
+    const day = d.getUTCDay();
+    const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+    if (sp.category === 'Indian Stocks' || symbol === 'NIFTY50' || symbol === 'BANKNIFTY') {
+      if (day === 0 || day === 6) return false;
+      return mins >= 225 && mins <= 600;
+    }
+    if (sp.category === 'US Stocks') {
+      if (day === 0 || day === 6) return false;
+      return mins >= 810 && mins <= 1200;
+    }
+    if (day === 6) return false;
+    if (day === 0) return mins >= 22 * 60;
+    if (day === 5) return mins < 22 * 60;
+    return true;
+  };
+
+  const computeAllQuotesSnapshot = async (forceFresh = false): Promise<{
+    updatedAt: string;
+    quotes: Record<string, QuoteSnapshotEntry>;
+  }> => {
+    if (!forceFresh && allQuotesCache && allQuotesCache.expiresAt > Date.now()) {
+      const merged: Record<string, QuoteSnapshotEntry> = { ...allQuotesCache.quotes };
+      for (const [sym, q] of liveQuotesMap.entries()) {
+        merged[sym] = q;
+      }
+      return { updatedAt: allQuotesCache.updatedAt, quotes: merged };
+    }
+    if (allQuotesInFlight) return allQuotesInFlight;
+
+    allQuotesInFlight = (async () => {
+      const quotes: Record<string, QuoteSnapshotEntry> = {};
+      for (const [sym, q] of liveQuotesMap.entries()) {
+        quotes[sym] = { ...q };
+      }
+
+      const livePayload = await getLiveMarketsPayload();
+      const idToSmc: Record<string, string> = {
+        xauusd: 'XAUUSD',
+        btcusd: 'BTCUSDT',
+        ethusd: 'ETHUSDT',
+        us500: 'US500',
+        us30: 'US30',
+        usoil: 'USOIL',
+        solusd: 'SOLUSDT',
+        bnbusd: 'BNBUSDT',
+        xrpusd: 'XRPUSDT',
+        eurusd: 'EURUSD',
+        xagusd: 'XAGUSD',
+      };
+      for (const ast of livePayload.assets) {
+        const sym = idToSmc[ast.id];
+        if (sym && Number.isFinite(ast.livePrice) && ast.livePrice > 0) {
+          const pct = Number.isFinite(ast.changePct24h) ? ast.changePct24h : 0;
+          const prec = KLINE_SYMBOL_MAP[sym]?.precision ?? 2;
+          const derivedPts =
+            pct !== 0 && 100 + pct !== 0
+              ? Number((ast.livePrice * (pct / (100 + pct))).toFixed(prec))
+              : 0;
+          const lastWsAt = quotesLastTickAt.get(sym) ?? 0;
+          if (Date.now() - lastWsAt > 4000 || !quotes[sym]) {
+            quotes[sym] = {
+              price: ast.livePrice,
+              changePct24h: pct,
+              changePts24h: derivedPts,
+            };
+          }
+        }
+      }
+
+      const missingOrAll = Object.keys(KLINE_SYMBOL_MAP);
+      const binancePairs = missingOrAll.filter((s) => KLINE_SYMBOL_MAP[s].source === 'binance');
+      const yahooSyms = missingOrAll.filter(
+        (s) => KLINE_SYMBOL_MAP[s].source !== 'binance' && !(s in quotes && (Date.now() - (quotesLastTickAt.get(s) ?? 0) < 4000))
+      );
+
+      await Promise.allSettled([
+        (async () => {
+          const symsToFetch = Array.from(
+            new Set(['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', ...binancePairs])
+          );
+          const param = encodeURIComponent(JSON.stringify(symsToFetch));
+          const urls = [
+            `https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${param}`,
+            `https://api.binance.com/api/v3/ticker/24hr?symbols=${param}`,
+          ];
+          let loaded = false;
+          for (const u of urls) {
+            const rows = await fetchJsonWithTimeout<
+              Array<{
+                symbol?: string;
+                lastPrice?: string;
+                priceChange?: string;
+                priceChangePercent?: string;
+                quoteVolume?: string;
+                volume?: string;
+              }>
+            >(u, 3200);
+            if (Array.isArray(rows) && rows.length > 0) {
+              for (const row of rows) {
+                const s = row.symbol;
+                const px = Number(row.lastPrice);
+                const pts = Number(row.priceChange);
+                const pct = Number(row.priceChangePercent);
+                const vol = Number(row.quoteVolume ?? row.volume);
+                if (s && Number.isFinite(px) && px > 0) {
+                  const prec = KLINE_SYMBOL_MAP[s]?.precision ?? 2;
+                  const lastWsAt = quotesLastTickAt.get(s) ?? 0;
+                  quotes[s] = {
+                    price: Date.now() - lastWsAt < 3000 && quotes[s] ? quotes[s].price : Number(px.toFixed(prec)),
+                    changePct24h: Number.isFinite(pct) ? Number(pct.toFixed(2)) : 0,
+                    changePts24h: Number.isFinite(pts) ? Number(pts.toFixed(prec)) : undefined,
+                    volume24h: Number.isFinite(vol) && vol > 0 ? vol : undefined,
+                  };
+                }
+              }
+              loaded = true;
+              break;
+            }
+          }
+          if (!loaded) {
+            const bybit = await fetchJsonWithTimeout<{
+              retCode?: number;
+              result?: {
+                list?: Array<{
+                  symbol?: string;
+                  lastPrice?: string;
+                  price24hPcnt?: string;
+                  turnover24h?: string;
+                  volume24h?: string;
+                }>;
+              };
+            }>('https://api.bybit.com/v5/market/tickers?category=spot', 3200);
+            if (bybit?.retCode === 0 && Array.isArray(bybit.result?.list)) {
+              const set = new Set(symsToFetch);
+              for (const row of bybit.result.list) {
+                if (!row.symbol || !set.has(row.symbol)) continue;
+                const px = Number(row.lastPrice);
+                const pct = Number(row.price24hPcnt) * 100;
+                const vol = Number(row.turnover24h ?? row.volume24h);
+                if (Number.isFinite(px) && px > 0) {
+                  const prec = KLINE_SYMBOL_MAP[row.symbol]?.precision ?? 2;
+                  const pts =
+                    Number.isFinite(pct) && 100 + pct !== 0
+                      ? Number((px * (pct / (100 + pct))).toFixed(prec))
+                      : undefined;
+                  quotes[row.symbol] = {
+                    price: Number(px.toFixed(prec)),
+                    changePct24h: Number.isFinite(pct) ? Number(pct.toFixed(2)) : 0,
+                    changePts24h: pts,
+                    volume24h: Number.isFinite(vol) && vol > 0 ? vol : undefined,
+                  };
+                }
+              }
+            }
+          }
+        })(),
+        ...yahooSyms.map(async (sym) => {
+          const spec = KLINE_SYMBOL_MAP[sym];
+          if (!spec) return;
+          const ticker = spec.dailyTicker ?? spec.yahooTicker ?? spec.ticker;
+          const q = await fetchYahooQuote(ticker, spec.precision);
+          if (q) {
+            const existing = quotes[sym];
+            const lastWsAt = quotesLastTickAt.get(sym) ?? 0;
+            const keepWsPrice = Date.now() - lastWsAt < 5000 && existing && existing.price > 0;
+            quotes[sym] = {
+              price: keepWsPrice ? existing.price : q.price,
+              changePct24h: q.changePct,
+              ...(q.changePts !== undefined ? { changePts24h: q.changePts } : {}),
+              ...(q.volume !== undefined ? { volume24h: q.volume } : {}),
+            };
+          }
+        }),
+      ]);
+
+      if (!isServerMarketOpen('XAUUSD')) {
+        const closedGoldPx =
+          getKnownGoldSpotCloseFallback() ??
+          quotes['XAUUSD']?.price ??
+          lastKnownMarketAssets.get('xauusd')?.livePrice;
+        if (typeof closedGoldPx === 'number' && closedGoldPx > 0) {
+          const closedGoldPct = quotes['XAUUSD']?.changePct24h ?? 0;
+          quotes['XAUUSD'] = {
+            price: closedGoldPx,
+            changePct24h: closedGoldPct,
+            changePts24h:
+              quotes['XAUUSD']?.changePts24h ??
+              (closedGoldPct !== 0 && 100 + closedGoldPct !== 0
+                ? Number((closedGoldPx * (closedGoldPct / (100 + closedGoldPct))).toFixed(2))
+                : 0),
+            volume24h: quotes['XAUUSD']?.volume24h,
+          };
+        }
+      }
+
+      for (const [sym, q] of Object.entries(quotes)) {
+        if (q.price > 0) {
+          const prev = liveQuotesMap.get(sym);
+          liveQuotesMap.set(sym, {
+            price: (Date.now() - (quotesLastTickAt.get(sym) ?? 0) < 3500 && prev?.price) ? prev.price : q.price,
+            changePct24h: q.changePct24h,
+            changePts24h: q.changePts24h ?? prev?.changePts24h,
+            volume24h: q.volume24h ?? prev?.volume24h,
+          });
+        }
+      }
+
+      const updatedAt = new Date().toISOString();
+      const snapshotObj = Object.fromEntries(liveQuotesMap.entries());
+      allQuotesCache = {
+        expiresAt: Date.now() + 10_000,
+        quotes: Object.keys(snapshotObj).length > 0 ? snapshotObj : quotes,
+        updatedAt,
+      };
+      return { updatedAt, quotes: allQuotesCache.quotes };
+    })();
+
+    try {
+      return await allQuotesInFlight;
+    } finally {
+      allQuotesInFlight = null;
+    }
+  };
+
+  // Warm multi-market snapshot on server startup so client quote fetches & WS have 0ms wait
+  void computeAllQuotesSnapshot(true).catch(() => {});
 
   app.get('/api/markets/quotes', async (_req, res) => {
     try {
-    if (allQuotesCache && allQuotesCache.expiresAt > Date.now()) {
-      res.json({ updatedAt: allQuotesCache.updatedAt, quotes: allQuotesCache.quotes });
-      return;
-    }
-
-    const quotes: Record<string, { price: number; changePct24h: number; changePts24h?: number; volume24h?: number }> = {};
-
-    const livePayload = await getLiveMarketsPayload();
-    const idToSmc: Record<string, string> = {
-      xauusd: 'XAUUSD',
-      btcusd: 'BTCUSDT',
-      ethusd: 'ETHUSDT',
-      us500: 'US500',
-      us30: 'US30',
-      usoil: 'USOIL',
-      solusd: 'SOLUSDT',
-      bnbusd: 'BNBUSDT',
-      xrpusd: 'XRPUSDT',
-      eurusd: 'EURUSD',
-      xagusd: 'XAGUSD',
-    };
-    for (const ast of livePayload.assets) {
-      const sym = idToSmc[ast.id];
-      if (sym && Number.isFinite(ast.livePrice) && ast.livePrice > 0) {
-        const pct = Number.isFinite(ast.changePct24h) ? ast.changePct24h : 0;
-        const prec = KLINE_SYMBOL_MAP[sym]?.precision ?? 2;
-        const derivedPts =
-          pct !== 0 && 100 + pct !== 0
-            ? Number((ast.livePrice * (pct / (100 + pct))).toFixed(prec))
-            : 0;
-        quotes[sym] = {
-          price: ast.livePrice,
-          changePct24h: pct,
-          changePts24h: derivedPts,
-        };
-      }
-    }
-
-    const extraSymbols = Object.keys(KLINE_SYMBOL_MAP).filter((s) => !(s in quotes));
-    const binancePairs = extraSymbols.filter((s) => KLINE_SYMBOL_MAP[s].source === 'binance');
-    const yahooSyms = extraSymbols.filter((s) => KLINE_SYMBOL_MAP[s].source !== 'binance');
-
-    await Promise.allSettled([
-      (async () => {
-        const symsToFetch = Array.from(
-          new Set(['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', ...binancePairs])
-        );
-        const param = encodeURIComponent(JSON.stringify(symsToFetch));
-        const urls = [
-          `https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${param}`,
-          `https://api.binance.com/api/v3/ticker/24hr?symbols=${param}`,
-        ];
-        let loaded = false;
-        for (const u of urls) {
-          const rows = await fetchJsonWithTimeout<
-            Array<{
-              symbol?: string;
-              lastPrice?: string;
-              priceChange?: string;
-              priceChangePercent?: string;
-              quoteVolume?: string;
-              volume?: string;
-            }>
-          >(u, 3200);
-          if (Array.isArray(rows) && rows.length > 0) {
-            for (const row of rows) {
-              const s = row.symbol;
-              const px = Number(row.lastPrice);
-              const pts = Number(row.priceChange);
-              const pct = Number(row.priceChangePercent);
-              const vol = Number(row.quoteVolume ?? row.volume);
-              if (s && Number.isFinite(px) && px > 0) {
-                const prec = KLINE_SYMBOL_MAP[s]?.precision ?? 2;
-                quotes[s] = {
-                  price: Number(px.toFixed(prec)),
-                  changePct24h: Number.isFinite(pct) ? Number(pct.toFixed(2)) : 0,
-                  changePts24h: Number.isFinite(pts) ? Number(pts.toFixed(prec)) : undefined,
-                  volume24h: Number.isFinite(vol) && vol > 0 ? vol : undefined,
-                };
-              }
-            }
-            loaded = true;
-            break;
-          }
-        }
-        if (!loaded) {
-          const bybit = await fetchJsonWithTimeout<{
-            retCode?: number;
-            result?: {
-              list?: Array<{
-                symbol?: string;
-                lastPrice?: string;
-                price24hPcnt?: string;
-                turnover24h?: string;
-                volume24h?: string;
-              }>;
-            };
-          }>('https://api.bybit.com/v5/market/tickers?category=spot', 3200);
-          if (bybit?.retCode === 0 && Array.isArray(bybit.result?.list)) {
-            const set = new Set(symsToFetch);
-            for (const row of bybit.result.list) {
-              if (!row.symbol || !set.has(row.symbol)) continue;
-              const px = Number(row.lastPrice);
-              const pct = Number(row.price24hPcnt) * 100;
-              const vol = Number(row.turnover24h ?? row.volume24h);
-              if (Number.isFinite(px) && px > 0) {
-                const prec = KLINE_SYMBOL_MAP[row.symbol]?.precision ?? 2;
-                const pts =
-                  Number.isFinite(pct) && 100 + pct !== 0
-                    ? Number((px * (pct / (100 + pct))).toFixed(prec))
-                    : undefined;
-                quotes[row.symbol] = {
-                  price: Number(px.toFixed(prec)),
-                  changePct24h: Number.isFinite(pct) ? Number(pct.toFixed(2)) : 0,
-                  changePts24h: pts,
-                  volume24h: Number.isFinite(vol) && vol > 0 ? vol : undefined,
-                };
-              }
-            }
-          }
-        }
-      })(),
-      ...yahooSyms.map(async (sym) => {
-        const spec = KLINE_SYMBOL_MAP[sym];
-        if (!spec) return;
-        const ticker = spec.dailyTicker ?? spec.yahooTicker ?? spec.ticker;
-        const q = await fetchYahooQuote(ticker, spec.precision);
-        if (q) {
-          quotes[sym] = {
-            price: q.price,
-            changePct24h: q.changePct,
-            ...(q.changePts !== undefined ? { changePts24h: q.changePts } : {}),
-            ...(q.volume !== undefined ? { volume24h: q.volume } : {}),
-          };
-        }
-      }),
-    ]);
-
-    const isServerMarketOpen = (symbol: string, nowMs = Date.now()): boolean => {
-      const sp = KLINE_SYMBOL_MAP[symbol];
-      if (!sp) return false;
-      if (sp.category === 'Crypto') return true;
-      const d = new Date(nowMs);
-      const day = d.getUTCDay();
-      const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
-      if (sp.category === 'Indian Stocks' || symbol === 'NIFTY50' || symbol === 'BANKNIFTY') {
-        if (day === 0 || day === 6) return false;
-        return mins >= 225 && mins <= 600;
-      }
-      if (sp.category === 'US Stocks') {
-        if (day === 0 || day === 6) return false;
-        return mins >= 810 && mins <= 1200;
-      }
-      if (day === 6) return false;
-      if (day === 0) return mins >= 22 * 60;
-      if (day === 5) return mins < 22 * 60;
-      return true;
-    };
-
-    if (!isServerMarketOpen('XAUUSD')) {
-      const closedGoldPx =
-        getKnownGoldSpotCloseFallback() ??
-        quotes['XAUUSD']?.price ??
-        lastKnownMarketAssets.get('xauusd')?.livePrice;
-      if (typeof closedGoldPx === 'number' && closedGoldPx > 0) {
-        const closedGoldPct = quotes['XAUUSD']?.changePct24h ?? 0;
-        quotes['XAUUSD'] = {
-          price: closedGoldPx,
-          changePct24h: closedGoldPct,
-          changePts24h:
-            quotes['XAUUSD']?.changePts24h ??
-            (closedGoldPct !== 0 && 100 + closedGoldPct !== 0
-              ? Number((closedGoldPx * (closedGoldPct / (100 + closedGoldPct))).toFixed(2))
-              : 0),
-          volume24h: quotes['XAUUSD']?.volume24h,
-        };
-      }
-    }
-
-    const updatedAt = new Date().toISOString();
-    allQuotesCache = {
-      expiresAt: Date.now() + 12_000,
-      quotes,
-      updatedAt,
-    };
-    res.json({ updatedAt, quotes });
+      const data = await computeAllQuotesSnapshot(false);
+      res.json(data);
     } catch (err) {
       console.error('[/api/markets/quotes] failed:', err);
       if (allQuotesCache) {
@@ -1930,6 +2313,34 @@ async function startServer() {
       res.json(calendarCache?.payload ?? buildBuiltinEconomicCalendar());
     }
   });
+
+  app.get('/api/calendar-impact', async (req, res) => {
+    const wantsRefresh = req.query.refresh === '1';
+    const now = Date.now();
+    const canForce = wantsRefresh && now - lastForcedCalendarImpactRefresh > 4_000;
+    if (canForce) {
+      lastForcedCalendarImpactRefresh = now;
+    }
+
+    try {
+      const payload = await fetchCalendarImpact(canForce);
+      res.json(payload);
+    } catch {
+      res.json(
+        calendarImpactCache?.payload ?? {
+          updatedAt: new Date().toISOString(),
+          source: 'Live Economic Calendar',
+          aiPowered: false,
+          todayStartIso: new Date().toISOString(),
+          events: [],
+        }
+      );
+    }
+  });
+
+  setTimeout(() => {
+    void fetchCalendarImpact(false).catch(() => {});
+  }, 1500);
 
   app.post('/api/upload-image', (req, res) => {
     try {
@@ -3311,26 +3722,370 @@ async function startServer() {
     streamHubs.delete(key);
   };
 
-  const isServerMarketOpen = (symbol: string, nowMs = Date.now()): boolean => {
-    const sp = KLINE_SYMBOL_MAP[symbol];
-    if (!sp) return false;
-    if (sp.category === 'Crypto') return true;
-    const d = new Date(nowMs);
-    const day = d.getUTCDay();
-    const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
-    if (sp.category === 'Indian Stocks' || symbol === 'NIFTY50' || symbol === 'BANKNIFTY') {
-      if (day === 0 || day === 6) return false;
-      return mins >= 225 && mins <= 600;
-    }
-    if (sp.category === 'US Stocks') {
-      if (day === 0 || day === 6) return false;
-      return mins >= 810 && mins <= 1200;
-    }
-    if (day === 6) return false;
-    if (day === 0) return mins >= 22 * 60;
-    if (day === 5) return mins < 22 * 60;
-    return true;
+  const quotesWss = new WebSocketServer({ noServer: true });
+  quotesWss.on('error', (err) => {
+    console.error('[quotesWss] error:', err);
+  });
+
+  const TV_QUOTES_SYMBOL_MAP: Record<string, string> = {
+    'OANDA:XAUUSD': 'XAUUSD',
+    'OANDA:XAGUSD': 'XAGUSD',
+    'TVC:USOIL': 'USOIL',
+    'FX:EURUSD': 'EURUSD',
+    'FX:GBPUSD': 'GBPUSD',
+    'FX:USDJPY': 'USDJPY',
+    'FX:AUDUSD': 'AUDUSD',
+    'FX:USDCAD': 'USDCAD',
+    'FOREXCOM:SPXUSD': 'US500',
+    'TVC:DJI': 'US30',
+    'PEPPERSTONE:NAS100': 'NAS100',
+    'NASDAQ:AAPL': 'AAPL',
+    'NASDAQ:TSLA': 'TSLA',
+    'NASDAQ:NVDA': 'NVDA',
+    'NASDAQ:MSFT': 'MSFT',
+    'NASDAQ:AMZN': 'AMZN',
+    'NASDAQ:META': 'META',
   };
+
+  let quotesBinanceWs: WebSocket | null = null;
+  let quotesTvWs: WebSocket | null = null;
+  let quotesSwissTimer: NodeJS.Timeout | null = null;
+  let quotesYahooTimer: NodeJS.Timeout | null = null;
+  let quotesReconnectTimer: NodeJS.Timeout | null = null;
+  let quotesStreamActive = false;
+
+  const broadcastQuoteTick = (
+    symbol: string,
+    price: number,
+    opts?: { changePct24h?: number; changePts24h?: number; volume24h?: number }
+  ) => {
+    if (!Number.isFinite(price) || price <= 0) return;
+    const spec = KLINE_SYMBOL_MAP[symbol];
+    const prec = spec?.precision ?? 2;
+    const roundedPx = Number(price.toFixed(prec));
+    const prev = liveQuotesMap.get(symbol);
+    const pct =
+      typeof opts?.changePct24h === 'number' && Number.isFinite(opts.changePct24h)
+        ? Number(opts.changePct24h.toFixed(2))
+        : prev?.changePct24h ?? 0;
+    const pts =
+      typeof opts?.changePts24h === 'number' && Number.isFinite(opts.changePts24h)
+        ? Number(opts.changePts24h.toFixed(prec))
+        : pct !== 0 && 100 + pct !== 0
+          ? Number((roundedPx * (pct / (100 + pct))).toFixed(prec))
+          : prev?.changePts24h ?? 0;
+    const vol =
+      typeof opts?.volume24h === 'number' && Number.isFinite(opts.volume24h) && opts.volume24h > 0
+        ? opts.volume24h
+        : prev?.volume24h;
+
+    const entry: QuoteSnapshotEntry = {
+      price: roundedPx,
+      changePct24h: pct,
+      changePts24h: pts,
+      ...(vol !== undefined ? { volume24h: vol } : {}),
+    };
+    liveQuotesMap.set(symbol, entry);
+    quotesLastTickAt.set(symbol, Date.now());
+    if (symbol === 'XAUUSD') recordKnownGoldSpotPrice(roundedPx);
+
+    if (quotesWss.clients.size === 0) return;
+    if (prev && prev.price === entry.price && prev.changePct24h === entry.changePct24h) {
+      return;
+    }
+    const payload = JSON.stringify({ type: 'tick', symbol, quote: entry });
+    for (const client of quotesWss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        try {
+          client.send(payload);
+        } catch {
+          // ignore closed socket
+        }
+      }
+    }
+  };
+
+  const stopQuotesStreams = () => {
+    quotesStreamActive = false;
+    if (quotesReconnectTimer) {
+      clearTimeout(quotesReconnectTimer);
+      quotesReconnectTimer = null;
+    }
+    if (quotesSwissTimer) {
+      clearInterval(quotesSwissTimer);
+      quotesSwissTimer = null;
+    }
+    if (quotesYahooTimer) {
+      clearInterval(quotesYahooTimer);
+      quotesYahooTimer = null;
+    }
+    if (quotesBinanceWs) {
+      try {
+        quotesBinanceWs.close();
+      } catch {
+        // ignore
+      }
+      quotesBinanceWs = null;
+    }
+    if (quotesTvWs) {
+      try {
+        quotesTvWs.close();
+      } catch {
+        // ignore
+      }
+      quotesTvWs = null;
+    }
+  };
+
+  const startQuotesStreams = () => {
+    if (quotesStreamActive || quotesWss.clients.size === 0) return;
+    quotesStreamActive = true;
+
+    const connectBinanceCombined = (endpointIdx = 0) => {
+      if (!quotesStreamActive || quotesWss.clients.size === 0) return;
+      const streams = 'btcusdt@miniTicker/ethusdt@miniTicker/solusdt@miniTicker/bnbusdt@miniTicker/xrpusdt@miniTicker';
+      const endpoints = [
+        `wss://stream.binance.com:9443/stream?streams=${streams}`,
+        `wss://data-stream.binance.vision/stream?streams=${streams}`,
+      ];
+      const url = endpoints[endpointIdx % endpoints.length];
+      try {
+        const ws = new WebSocket(url);
+        quotesBinanceWs = ws;
+        ws.on('message', (raw) => {
+          if (!quotesStreamActive) return;
+          try {
+            const msg = JSON.parse(raw.toString()) as {
+              data?: { s?: string; c?: string; o?: string; q?: string; v?: string };
+            };
+            const d = msg?.data;
+            if (!d?.s || !d.c) return;
+            const sym = d.s.toUpperCase();
+            if (!KLINE_SYMBOL_MAP[sym]) return;
+            const close = Number.parseFloat(d.c);
+            const open24 = d.o ? Number.parseFloat(d.o) : NaN;
+            const vol24 = d.q ? Number.parseFloat(d.q) : d.v ? Number.parseFloat(d.v) : NaN;
+            if (!Number.isFinite(close) || close <= 0) return;
+            const hasOpen = Number.isFinite(open24) && open24 > 0;
+            const pct = hasOpen ? ((close - open24) / open24) * 100 : undefined;
+            const pts = hasOpen ? close - open24 : undefined;
+            broadcastQuoteTick(sym, close, {
+              changePct24h: pct,
+              changePts24h: pts,
+              volume24h: Number.isFinite(vol24) ? vol24 : undefined,
+            });
+          } catch {
+            // ignore malformed frame
+          }
+        });
+        const retry = () => {
+          if (quotesBinanceWs === ws) quotesBinanceWs = null;
+          if (quotesStreamActive && quotesWss.clients.size > 0) {
+            setTimeout(() => connectBinanceCombined(endpointIdx + 1), 1500);
+          }
+        };
+        ws.on('error', retry);
+        ws.on('close', retry);
+      } catch {
+        // fallback interval still refreshes
+      }
+    };
+
+    const connectTradingViewQuotes = () => {
+      if (!quotesStreamActive || quotesWss.clients.size === 0) return;
+      try {
+        const ws = new WebSocket('wss://data.tradingview.com/socket.io/websocket', {
+          origin: 'https://www.tradingview.com',
+        });
+        quotesTvWs = ws;
+        const qs = `qs_all_${Math.random().toString(36).slice(2, 8)}`;
+        const tvPacket = (m: string, p: unknown[]) => {
+          const s = JSON.stringify({ m, p });
+          return `~m~${s.length}~m~${s}`;
+        };
+
+        ws.on('open', () => {
+          if (!quotesStreamActive || quotesWss.clients.size === 0) {
+            ws.close();
+            return;
+          }
+          try {
+            ws.send(tvPacket('set_auth_token', ['unauthorized_user_token']));
+            ws.send(tvPacket('quote_create_session', [qs]));
+            ws.send(tvPacket('quote_set_fields', [qs, 'lp', 'ch', 'chp', 'bid', 'ask', 'volume']));
+            ws.send(tvPacket('quote_add_symbols', [qs, ...Object.keys(TV_QUOTES_SYMBOL_MAP)]));
+          } catch {
+            // ignore
+          }
+        });
+
+        ws.on('message', (rawBuf) => {
+          if (!quotesStreamActive) return;
+          const text = rawBuf.toString();
+          const frames: string[] = [];
+          let idx = 0;
+          while (idx < text.length) {
+            if (!text.startsWith('~m~', idx)) break;
+            const lenStart = idx + 3;
+            const lenEnd = text.indexOf('~m~', lenStart);
+            if (lenEnd === -1) break;
+            const len = Number.parseInt(text.slice(lenStart, lenEnd), 10);
+            if (!Number.isFinite(len) || len <= 0) break;
+            const payloadStart = lenEnd + 3;
+            const payloadEnd = payloadStart + len;
+            frames.push(text.slice(payloadStart, payloadEnd));
+            idx = payloadEnd;
+          }
+
+          for (const frame of frames) {
+            if (frame.startsWith('~h~')) {
+              try {
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(`~m~${frame.length}~m~${frame}`);
+                }
+              } catch {
+                // ignore
+              }
+              continue;
+            }
+            if (!frame.startsWith('{')) continue;
+            try {
+              const msg = JSON.parse(frame) as {
+                m?: string;
+                p?: unknown[];
+              };
+              if (msg.m !== 'qsd' || !Array.isArray(msg.p)) continue;
+              const qsd = msg.p[1] as {
+                n?: string;
+                s?: string;
+                v?: {
+                  lp?: number;
+                  ch?: number;
+                  chp?: number;
+                  bid?: number;
+                  ask?: number;
+                  volume?: number;
+                };
+              } | undefined;
+              const tvName = qsd?.n;
+              const sym = tvName ? TV_QUOTES_SYMBOL_MAP[tvName] : undefined;
+              const v = qsd?.v;
+              if (!sym || !v) continue;
+              const bid = typeof v.bid === 'number' && Number.isFinite(v.bid) && v.bid > 0 ? v.bid : null;
+              const ask = typeof v.ask === 'number' && Number.isFinite(v.ask) && v.ask > 0 ? v.ask : null;
+              const lp = typeof v.lp === 'number' && Number.isFinite(v.lp) && v.lp > 0 ? v.lp : null;
+              const mid = bid !== null && ask !== null && ask >= bid ? (bid + ask) * 0.5 : lp;
+              if (mid !== null && mid > 0) {
+                broadcastQuoteTick(sym, mid, {
+                  changePct24h: typeof v.chp === 'number' ? v.chp : undefined,
+                  changePts24h: typeof v.ch === 'number' ? v.ch : undefined,
+                  volume24h: typeof v.volume === 'number' ? v.volume : undefined,
+                });
+              }
+            } catch {
+              // ignore malformed TV frame
+            }
+          }
+        });
+
+        const retryTv = () => {
+          if (quotesTvWs === ws) quotesTvWs = null;
+          if (quotesStreamActive && quotesWss.clients.size > 0) {
+            if (quotesReconnectTimer) clearTimeout(quotesReconnectTimer);
+            quotesReconnectTimer = setTimeout(connectTradingViewQuotes, 2500);
+          }
+        };
+        ws.on('error', retryTv);
+        ws.on('close', retryTv);
+      } catch {
+        // Swissquote & snapshot pollers continue
+      }
+    };
+
+    connectBinanceCombined(0);
+    connectTradingViewQuotes();
+
+    // Fast sub-second Swissquote FX & Metals spot backup whenever TradingView WS is quiet
+    const SWISS_PAIRS: Array<{ sym: string; base: string; quote: string; prec: number; min: number }> = [
+      { sym: 'XAUUSD', base: 'XAU', quote: 'USD', prec: 2, min: 500 },
+      { sym: 'XAGUSD', base: 'XAG', quote: 'USD', prec: 2, min: 5 },
+      { sym: 'EURUSD', base: 'EUR', quote: 'USD', prec: 4, min: 0.2 },
+      { sym: 'GBPUSD', base: 'GBP', quote: 'USD', prec: 4, min: 0.2 },
+      { sym: 'USDJPY', base: 'USD', quote: 'JPY', prec: 2, min: 50 },
+      { sym: 'AUDUSD', base: 'AUD', quote: 'USD', prec: 4, min: 0.2 },
+      { sym: 'USDCAD', base: 'USD', quote: 'CAD', prec: 4, min: 0.5 },
+    ];
+    let swissInFlight = false;
+    quotesSwissTimer = setInterval(() => {
+      if (!quotesStreamActive || quotesWss.clients.size === 0 || swissInFlight) return;
+      const now = Date.now();
+      const stale = SWISS_PAIRS.filter(
+        (p) => isServerMarketOpen(p.sym, now) && now - (quotesLastTickAt.get(p.sym) ?? 0) > 1200
+      );
+      if (stale.length === 0) return;
+      swissInFlight = true;
+      void Promise.allSettled(
+        stale.map(async (p) => {
+          const mid = await fetchSwissquotePairMid(p.base, p.quote, p.prec, p.min);
+          if (mid !== null) {
+            broadcastQuoteTick(p.sym, mid);
+          }
+        })
+      ).finally(() => {
+        swissInFlight = false;
+      });
+    }, 1000);
+
+    // Periodic 10s snapshot refresh for stocks, indices, and oil
+    quotesYahooTimer = setInterval(() => {
+      if (!quotesStreamActive || quotesWss.clients.size === 0) return;
+      void computeAllQuotesSnapshot(true)
+        .then((snap) => {
+          if (!quotesStreamActive || quotesWss.clients.size === 0) return;
+          const msg = JSON.stringify({ type: 'snapshot', quotes: snap.quotes });
+          for (const client of quotesWss.clients) {
+            if (client.readyState === WebSocket.OPEN) {
+              try {
+                client.send(msg);
+              } catch {
+                // ignore
+              }
+            }
+          }
+        })
+        .catch(() => {});
+    }, 10_000);
+  };
+
+  quotesWss.on('connection', (ws) => {
+    if (liveQuotesMap.size > 0) {
+      try {
+        ws.send(JSON.stringify({ type: 'snapshot', quotes: Object.fromEntries(liveQuotesMap.entries()) }));
+      } catch {
+        // ignore
+      }
+    } else {
+      void computeAllQuotesSnapshot(false)
+        .then((snap) => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'snapshot', quotes: snap.quotes }));
+          }
+        })
+        .catch(() => {});
+    }
+    startQuotesStreams();
+
+    ws.on('close', () => {
+      if (quotesWss.clients.size === 0) {
+        stopQuotesStreams();
+      }
+    });
+    ws.on('error', () => {
+      if (quotesWss.clients.size === 0) {
+        stopQuotesStreams();
+      }
+    });
+  });
 
   const startHubFeed = async (key: string, hub: StreamHub) => {
     const spec = KLINE_SYMBOL_MAP[hub.symbol];
@@ -4457,6 +5212,12 @@ async function startServer() {
         });
         return;
       }
+      if (reqUrl.pathname === '/ws/quotes') {
+        quotesWss.handleUpgrade(request, socket, head, (ws) => {
+          quotesWss.emit('connection', ws, request);
+        });
+        return;
+      }
     } catch {
       // ignore invalid URL
     }
@@ -4469,6 +5230,7 @@ async function startServer() {
 
   const shutdown = (signal: string) => {
     console.log(`[server] Received ${signal}, shutting down cleanly...`);
+    stopQuotesStreams();
     for (const [key, hub] of streamHubs.entries()) {
       hub.disposed = true;
       if (hub.pollTimer) clearTimeout(hub.pollTimer);
@@ -4484,6 +5246,7 @@ async function startServer() {
     }
     try {
       marketWss.close();
+      quotesWss.close();
     } catch {
       // ignore
     }

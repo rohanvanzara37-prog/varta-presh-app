@@ -204,6 +204,12 @@
   scrollbar-width: none;
 }
 
+.vp-touch-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+
 @keyframes marqueeScroll {
   0% {
     transform: translateX(0%);
