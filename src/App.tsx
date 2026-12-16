@@ -117,9 +117,9 @@ const DEFAULT_MARKET_ASSETS: MarketAsset[] = [
     displayPair: 'XAU/USD',
     name: 'Gold Spot (Troy Oz)',
     category: 'Metals',
-    livePrice: 3729.28,
-    changePct24h: 0.64,
-    provider: 'Spot Snapshot',
+    livePrice: 0,
+    changePct24h: 0,
+    provider: 'Syncing Live Feed',
     unitLabel: 'oz',
   },
   {
@@ -128,9 +128,9 @@ const DEFAULT_MARKET_ASSETS: MarketAsset[] = [
     displayPair: 'BTC/USD',
     name: 'Bitcoin',
     category: 'Crypto',
-    livePrice: 47768,
+    livePrice: 0,
     changePct24h: 0,
-    provider: 'Spot Snapshot',
+    provider: 'Syncing Live Feed',
   },
   {
     id: 'ethusd',
@@ -138,9 +138,9 @@ const DEFAULT_MARKET_ASSETS: MarketAsset[] = [
     displayPair: 'ETH/USD',
     name: 'Ethereum',
     category: 'Crypto',
-    livePrice: 1580,
+    livePrice: 0,
     changePct24h: 0,
-    provider: 'Spot Snapshot',
+    provider: 'Syncing Live Feed',
   },
   {
     id: 'eurusd',
@@ -148,9 +148,9 @@ const DEFAULT_MARKET_ASSETS: MarketAsset[] = [
     displayPair: 'EUR/USD',
     name: 'Euro / US Dollar',
     category: 'Forex',
-    livePrice: 1.085,
-    changePct24h: 0.14,
-    provider: 'FX Snapshot',
+    livePrice: 0,
+    changePct24h: 0,
+    provider: 'Syncing Live Feed',
   },
   {
     id: 'us500',
@@ -158,9 +158,9 @@ const DEFAULT_MARKET_ASSETS: MarketAsset[] = [
     displayPair: 'S&P 500',
     name: 'S&P 500 Index (US500)',
     category: 'Indices',
-    livePrice: 6910.39,
-    changePct24h: 0.45,
-    provider: 'US Market Snapshot',
+    livePrice: 0,
+    changePct24h: 0,
+    provider: 'Syncing Live Feed',
   },
   {
     id: 'us30',
@@ -168,9 +168,9 @@ const DEFAULT_MARKET_ASSETS: MarketAsset[] = [
     displayPair: 'US30',
     name: 'Dow Jones 30 (US30)',
     category: 'Indices',
-    livePrice: 44250.0,
-    changePct24h: 0.38,
-    provider: 'US Market Snapshot',
+    livePrice: 0,
+    changePct24h: 0,
+    provider: 'Syncing Live Feed',
   },
   {
     id: 'usoil',
@@ -178,9 +178,9 @@ const DEFAULT_MARKET_ASSETS: MarketAsset[] = [
     displayPair: 'US OIL',
     name: 'WTI Crude Oil (bbl)',
     category: 'Commodities',
-    livePrice: 83.41,
-    changePct24h: -0.35,
-    provider: 'Oil Snapshot',
+    livePrice: 0,
+    changePct24h: 0,
+    provider: 'Syncing Live Feed',
     unitLabel: 'bbl',
   },
   {
@@ -189,9 +189,9 @@ const DEFAULT_MARKET_ASSETS: MarketAsset[] = [
     displayPair: 'SOL/USD',
     name: 'Solana',
     category: 'Crypto',
-    livePrice: 218.4,
-    changePct24h: 2.75,
-    provider: 'Spot Snapshot',
+    livePrice: 0,
+    changePct24h: 0,
+    provider: 'Syncing Live Feed',
   },
   {
     id: 'bnbusd',
@@ -199,9 +199,9 @@ const DEFAULT_MARKET_ASSETS: MarketAsset[] = [
     displayPair: 'BNB/USD',
     name: 'BNB',
     category: 'Crypto',
-    livePrice: 624.8,
-    changePct24h: 0.92,
-    provider: 'Spot Snapshot',
+    livePrice: 0,
+    changePct24h: 0,
+    provider: 'Syncing Live Feed',
   },
 ];
 
@@ -519,7 +519,7 @@ export default function App() {
     activeAlerts.forEach(async (alert) => {
       if (!alert.active || alert.triggered || triggeredIdsRef.current.has(alert.id)) return;
       const matched = marketAssets.find((a) => a.tvSymbol === alert.symbol);
-      if (!matched) return;
+      if (!matched || !Number.isFinite(matched.livePrice) || matched.livePrice <= 0) return;
 
       const hit =
         alert.condition === 'above'
@@ -703,6 +703,7 @@ export default function App() {
   const liveSymbolPrices = useMemo<Partial<Record<SmcSymbol, number>>>(() => {
     const merged: Partial<Record<SmcSymbol, number>> = {};
     for (const asset of marketAssets) {
+      if (!Number.isFinite(asset.livePrice) || asset.livePrice <= 0) continue;
       if (asset.tvSymbol.includes('XAU')) merged.XAUUSD = asset.livePrice;
       else if (asset.tvSymbol.includes('EUR')) merged.EURUSD = asset.livePrice;
       else if (asset.tvSymbol.includes('XAG')) merged.XAGUSD = asset.livePrice;
@@ -717,14 +718,19 @@ export default function App() {
     }
     const now = Date.now();
     if (!isMarketOpenForSymbol('XAUUSD', now)) {
-      const closedSpot = merged.XAUUSD ?? liveSymbolPricesRef.current.XAUUSD ?? FRIDAY_REAL_CLOSE_GOLD;
-      merged.XAUUSD = closedSpot;
-      liveSymbolPricesRef.current.XAUUSD = closedSpot;
+      const closedSpot = merged.XAUUSD ?? liveSymbolPricesRef.current.XAUUSD;
+      if (typeof closedSpot === 'number' && closedSpot > 0) {
+        merged.XAUUSD = closedSpot;
+        liveSymbolPricesRef.current.XAUUSD = closedSpot;
+      }
     }
     (Object.keys(merged) as SmcSymbol[]).forEach((sym) => {
       if (!isMarketOpenForSymbol(sym, now)) {
         if (sym === 'XAUUSD') {
-          liveSymbolPricesRef.current.XAUUSD = merged.XAUUSD ?? liveSymbolPricesRef.current.XAUUSD ?? FRIDAY_REAL_CLOSE_GOLD;
+          const xauClosed = merged.XAUUSD ?? liveSymbolPricesRef.current.XAUUSD;
+          if (typeof xauClosed === 'number' && xauClosed > 0) {
+            liveSymbolPricesRef.current.XAUUSD = xauClosed;
+          }
         } else if (liveSymbolPricesRef.current[sym] === undefined && merged[sym] !== undefined) {
           liveSymbolPricesRef.current[sym] = merged[sym];
         }
@@ -775,10 +781,6 @@ export default function App() {
     (sym: SmcSymbol, price: number, isBullHint?: boolean) => {
       if (!Number.isFinite(price) || price <= 0) return;
       if (!isMarketOpenForSymbol(sym)) return;
-      const spec = DEMO_SYMBOL_SPECS[sym];
-      if (spec && (price > spec.defaultPrice * 4 || price < spec.defaultPrice * 0.25)) {
-        return;
-      }
 
       const prevPrice = liveSymbolPricesRef.current[sym];
       const isBull = isBullHint !== undefined ? isBullHint : prevPrice !== undefined ? price >= prevPrice : true;
@@ -1828,6 +1830,8 @@ export default function App() {
           <AiSuiteView
             onNavigateTab={handleSelectTab}
             onSelectSymbolAndJump={handleOpenPairInTerminal}
+            externalTvSymbol={selectedMarketSymbol}
+            onSelectTvSymbol={handleSelectMarketSymbol}
             themeMode={themeMode}
             demoPositions={demoAccount.positions}
             demoMetrics={demoMetrics}

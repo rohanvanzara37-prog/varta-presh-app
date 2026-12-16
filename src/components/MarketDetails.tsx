@@ -511,7 +511,9 @@ export const MarketDetails: React.FC<MarketDetailsProps> = ({
 
         <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
           <div className="flex items-baseline gap-2 font-mono-tabular text-sm">
-            <span className="font-bold">${formatAssetPrice(asset.livePrice)}</span>
+            <span className="font-bold">
+              {asset.livePrice > 0 ? `$${formatAssetPrice(asset.livePrice)}` : '--.--'}
+            </span>
             <span
               className="inline-flex items-center gap-0.5 text-xs font-semibold"
               style={{ color: up24h ? '#089981' : '#F23645' }}

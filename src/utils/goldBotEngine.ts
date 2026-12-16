@@ -5,6 +5,7 @@ import {
   calcMacdSeries,
   calcRsiSeries,
   calcVwapBandsSeries,
+  filterValidCandles,
   type AiScalpAnalysisState,
   type ChartStructureOverlayData,
   type HtfTrendSummary,
@@ -51,19 +52,21 @@ function clamp(val: number, min: number, max: number): number {
  * so Resistance (Red) and Support (Green) lines always match identically.
  */
 export function computeSwingSupportResistance(
-  activeBars: TerminalCandle[],
-  htfBars?: TerminalCandle[] | null,
+  rawActiveBars: TerminalCandle[],
+  rawHtfBars?: TerminalCandle[] | null,
   precision = 2
 ): { support: number; resistance: number } | null {
+  const activeBars = filterValidCandles(rawActiveBars);
+  const htfBars = rawHtfBars ? filterValidCandles(rawHtfBars) : null;
   const sample =
     activeBars.length >= 20
       ? activeBars.slice(-140)
-      : htfBars && htfBars.length >= 10
+      : htfBars && htfBars.length >= 20
         ? htfBars.slice(-120)
         : activeBars;
-  if (sample.length < 10) return null;
+  if (sample.length < 20) return null;
 
-  const price = sample[sample.length - 1].close;
+  const price = sample[sample.length - 1]?.close;
   if (!Number.isFinite(price) || price <= 0) return null;
 
   let trSum = 0;
@@ -117,9 +120,10 @@ export function computeGoldBotSignal(params: {
   keySr: { support: number; resistance: number } | null;
   livePriceOverride?: number | null;
 }): GoldBotSignalOutput {
-  const { bars, precision, struct, htfSummary, keySr, livePriceOverride } = params;
+  const { bars: rawBars, precision, struct, htfSummary, keySr, livePriceOverride } = params;
+  const bars = filterValidCandles(rawBars);
 
-  if (!bars || bars.length < 15) {
+  if (bars.length < 20) {
     return {
       scalpScore: 50,
       scalpStatus: 'HOLD',

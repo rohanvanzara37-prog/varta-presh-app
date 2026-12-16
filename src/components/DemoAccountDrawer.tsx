@@ -355,38 +355,39 @@ export const DemoAccountDrawer: React.FC<DemoAccountDrawerProps> = ({
 
       <aside className="relative h-full w-full max-w-[400px] bg-[var(--vp-canvas)] text-[var(--vp-text)] border-l border-[var(--vp-border)] shadow-2xl flex flex-col overflow-hidden">
         {/* Panel Header */}
-        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--vp-border)] bg-[var(--vp-surface)]">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex items-center rounded border border-[#059669]/35 bg-[#059669]/15 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-[#089981]">
+        <div className="flex items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-[var(--vp-border)] bg-[var(--vp-surface)]">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <span className="inline-flex shrink-0 items-center rounded border border-[#059669]/35 bg-[#059669]/15 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-[#089981] whitespace-nowrap">
               PRO DEMO
             </span>
-            <h2 className="text-sm font-bold tracking-tight text-[var(--vp-text)] truncate">
+            <h2 className="text-[13px] sm:text-sm font-bold tracking-tight text-[var(--vp-text)] whitespace-nowrap">
               Institutional Desk
             </h2>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => onUpdatePropShield({ soundEnabled: !account.propShield.soundEnabled })}
               title={account.propShield.soundEnabled ? 'Mute sound chimes' : 'Enable sound chimes'}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-muted)] hover:text-[var(--vp-text)] cursor-pointer"
+              className="inline-flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] text-[var(--vp-muted)] hover:text-[var(--vp-text)] cursor-pointer"
             >
               {account.propShield.soundEnabled ? <Volume2 className="h-3.5 w-3.5 text-[#089981]" /> : <VolumeX className="h-3.5 w-3.5" />}
             </button>
             <button
               type="button"
               onClick={() => setConfirmingReset((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:opacity-90 px-2.5 py-1.5 text-[11px] font-medium text-[var(--vp-text)] cursor-pointer whitespace-nowrap"
+              title="Reset account balance to $1,000"
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:opacity-90 px-2 py-1.5 text-[10.5px] sm:text-[11px] font-medium text-[var(--vp-text)] cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="h-3 w-3 text-[var(--vp-muted)]" />
-              Reset to $1,000
+              <span>Reset $1K</span>
             </button>
             <button
               type="button"
               onClick={onClose}
               aria-label="Close"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:opacity-90 text-[var(--vp-muted)] cursor-pointer"
+              className="inline-flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:opacity-90 text-[var(--vp-muted)] cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>

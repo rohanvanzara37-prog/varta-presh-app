@@ -584,7 +584,7 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
           <div
             role="tablist"
             aria-label="Market categories"
-            className="flex items-center justify-between gap-1 w-full"
+            className="flex items-center justify-between gap-1 w-full overflow-x-auto no-scrollbar"
           >
             {FILTER_TABS.map((tab) => {
               const active = activeTab === tab;
@@ -656,14 +656,14 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                       onClose();
                     }
                   }}
-                  className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-all cursor-pointer bg-[#FFFFFF] dark:bg-[#111827] active:scale-[0.99] ${
+                  className={`w-full flex items-center justify-between gap-1.5 rounded-xl border px-2.5 sm:px-3 py-2 text-left transition-all cursor-pointer bg-[#FFFFFF] dark:bg-[#111827] active:scale-[0.99] ${
                     isSelected
                       ? 'border-[#0F172A] dark:border-white ring-1 ring-[#0F172A]/12 dark:ring-white/20 shadow-[0_3px_12px_rgba(15,23,42,0.08)]'
                       : 'border-[#E2E8F0] dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
                   {/* Left: Clean Single-Tap Pair Name */}
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={(e) => toggleFavorite(asset.value, e)}
@@ -673,7 +673,7 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                     >
                       <Star className={`h-3.5 w-3.5 ${isFav ? 'fill-amber-400 text-amber-500' : ''}`} />
                     </button>
-                    <span className="text-[13.5px] font-bold tracking-tight text-[#0F172A] dark:text-white truncate">
+                    <span className="text-[13px] sm:text-[13.5px] font-bold tracking-tight text-[#0F172A] dark:text-white whitespace-nowrap">
                       {asset.shortLabel}
                     </span>
                     {isSelected && (
@@ -682,11 +682,11 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                   </div>
 
                   {/* Right: Live Price + Points / % Pill */}
-                  <div className="flex items-center gap-2 shrink-0 font-mono-tabular">
-                    <span className="text-[13px] font-bold tracking-tight text-[#0F172A] dark:text-white whitespace-nowrap">
-                      {quote?.price !== undefined
+                  <div className="flex items-center justify-end gap-1.5 min-w-0 flex-1 font-mono-tabular">
+                    <span className="text-[12.5px] sm:text-[13px] font-bold tracking-tight text-[#0F172A] dark:text-white whitespace-nowrap">
+                      {quote?.price !== undefined && quote.price > 0
                         ? formatMarketPrice(quote.price, asset.value)
-                        : '—'}
+                        : '--.--'}
                     </span>
                     {hasPct ? (
                       <span

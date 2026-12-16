@@ -27,6 +27,7 @@ import {
   Columns2,
   Copy,
   Crosshair,
+  Eraser,
   Eye,
   EyeOff,
   Layers,
@@ -77,6 +78,7 @@ import {
   calcStochRsiSeries,
   computeMultiTimeframeTrend,
   computeOmyeSnapshot,
+  filterValidCandles,
   sanitizeCandles,
   type AiScalpAnalysisState,
   type ChartStructureOverlayData,
@@ -134,7 +136,6 @@ import {
   publishSymbolTickDirect,
 } from '../utils/liveTickBus';
 import {
-  FRIDAY_REAL_CLOSE_GOLD,
   getMarketStatusInfo,
   isMarketOpenForSymbol,
 } from '../utils/marketHours';
@@ -515,29 +516,6 @@ export function formatCandleCountdown(
   const mm = String(Math.floor(remaining / 60)).padStart(2, '0');
   const ss = String(remaining % 60).padStart(2, '0');
   return `${mm}:${ss}`;
-}
-
-function alignXauCandlesSmoothly(
-  candles: TerminalCandle[],
-  targetClose = FRIDAY_REAL_CLOSE_GOLD,
-  precision = 2
-): { candles: TerminalCandle[]; shift: number } {
-  if (candles.length === 0 || !Number.isFinite(targetClose) || targetClose <= 0) {
-    return { candles, shift: 0 };
-  }
-  const latest = candles[candles.length - 1];
-  const shift = Number((targetClose - latest.close).toFixed(precision));
-  if (Math.abs(shift) <= 0.005 || Math.abs(shift) >= targetClose * 0.25) {
-    return { candles, shift: 0 };
-  }
-  const aligned = candles.map((bar) => ({
-    ...bar,
-    open: Number((bar.open + shift).toFixed(precision)),
-    high: Number((bar.high + shift).toFixed(precision)),
-    low: Number((bar.low + shift).toFixed(precision)),
-    close: Number((bar.close + shift).toFixed(precision)),
-  }));
-  return { candles: aligned, shift };
 }
 
 const TERMINAL_CANDLES_CACHE_PREFIX = 'tredaura_terminal_candles_v1_';
@@ -926,7 +904,7 @@ function loadSavedDrawings(): ChartDrawingItem[] {
 }
 
 interface PersistedChartSetup {
-  version: 1;
+  version: 2;
   indicators: Record<string, boolean>;
   indicatorSettings: ChartIndicatorSettings;
   drawings: ChartDrawingItem[];
@@ -938,7 +916,7 @@ function loadSavedChartSetup(): PersistedChartSetup {
     const raw = localStorage.getItem(CHART_SETUP_STORAGE_KEY);
     if (!raw) {
       return {
-        version: 1,
+        version: 2,
         indicators: {},
         indicatorSettings: { ...DEFAULT_CHART_INDICATOR_SETTINGS },
         drawings: fallbackDrawings,
@@ -946,7 +924,7 @@ function loadSavedChartSetup(): PersistedChartSetup {
     }
     const parsed = JSON.parse(raw) as Partial<PersistedChartSetup>;
     const indicators: Record<string, boolean> = {};
-    if (parsed.indicators && typeof parsed.indicators === 'object') {
+    if (parsed.version === 2 && parsed.indicators && typeof parsed.indicators === 'object') {
       for (const [k, v] of Object.entries(parsed.indicators)) {
         if (typeof v === 'boolean') indicators[k] = v;
       }
@@ -959,14 +937,14 @@ function loadSavedChartSetup(): PersistedChartSetup {
       ? sanitizeUserDrawingsList(parsed.drawings)
       : fallbackDrawings;
     return {
-      version: 1,
+      version: 2,
       indicators,
       indicatorSettings,
       drawings,
     };
   } catch {
     return {
-      version: 1,
+      version: 2,
       indicators: {},
       indicatorSettings: { ...DEFAULT_CHART_INDICATOR_SETTINGS },
       drawings: fallbackDrawings,
@@ -1037,6 +1015,27 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
   useEffect(() => {
     setLiveQuote(null);
+    livePriceRef.current = null;
+    latestBarRef.current = null;
+    setLatestBarSnapshot(null);
+    crosshairLockedRef.current = null;
+    crosshairPriceRef.current = null;
+    crosshairYRef.current = null;
+    const prec = SYMBOL_OPTIONS.find((s) => s.value === symbol)?.precision ?? 2;
+    const emptyPrice = '--.--';
+    if (hdrPriceRef.current) hdrPriceRef.current.textContent = `$${emptyPrice}`;
+    if (fsHdrPriceRef.current) fsHdrPriceRef.current.textContent = `$${emptyPrice}`;
+    if (sellPriceSpanRef.current) sellPriceSpanRef.current.textContent = emptyPrice;
+    if (buyPriceSpanRef.current) buyPriceSpanRef.current.textContent = emptyPrice;
+    if (fsSellPriceSpanRef.current) fsSellPriceSpanRef.current.textContent = emptyPrice;
+    if (fsBuyPriceSpanRef.current) fsBuyPriceSpanRef.current.textContent = emptyPrice;
+    if (toolbarCandlePillRef.current) {
+      toolbarCandlePillRef.current.textContent = `Candle: +${(0).toFixed(prec)} pts`;
+    }
+    if (chartTopCandlePillRef.current) {
+      chartTopCandlePillRef.current.textContent = `+${(0).toFixed(prec)} pts`;
+    }
+    headerCountdownSyncRef.current?.();
   }, [symbol]);
   const initialSetupRef = useRef<PersistedChartSetup | null>(null);
   if (!initialSetupRef.current) {
@@ -1118,7 +1117,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   selectedUserDrawingIdRef.current = selectedUserDrawingId;
   const [userDrawStyleOpen, setUserDrawStyleOpen] = useState(false);
   const [liveDrawPreview, setLiveDrawPreview] = useState<{
-    type: Exclude<DrawingToolType, 'none'>;
+    type: Exclude<DrawingToolType, 'none' | 'eraser'>;
     t1: UTCTimestamp;
     p1: number;
     t2?: UTCTimestamp;
@@ -2903,7 +2902,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     }
     try {
       const payload: PersistedChartSetup = {
-        version: 1,
+        version: 2,
         indicators: {
           showGrid,
           showSwingLabels,
@@ -3534,9 +3533,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   }, [isFullScreen, fitCandlesToViewport, themeMode, showGrid]);
 
   const syncTechnicalIndicators = useCallback(
-    (candles: TerminalCandle[], incrementalTickOnly = false) => {
+    (rawCandles: TerminalCandle[], incrementalTickOnly = false) => {
       const chart = chartApiRef.current;
-      if (!chart || candles.length === 0) return;
+      const candles = filterValidCandles(rawCandles);
+      if (!chart || candles.length < 20) return;
 
       const emaFastOn = showEma20 && isTfIndicatorVisible;
       const emaMidOn = showEma50 && isTfIndicatorVisible;
@@ -4380,7 +4380,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         if (symbol === 'XAUUSD' && existing.length > 0) {
           const boundaryDiff = Number((existing[0].open - olderClean[olderClean.length - 1].close).toFixed(2));
           if (Math.abs(boundaryDiff) > 1.5 && Math.abs(boundaryDiff) < existing[0].open * 0.25) {
-            olderClean = alignXauCandlesSmoothly(olderClean, existing[0].open, 2).candles;
+            olderClean = olderClean.map((bar) => ({
+              ...bar,
+              open: Number((bar.open + boundaryDiff).toFixed(2)),
+              high: Number((bar.high + boundaryDiff).toFixed(2)),
+              low: Number((bar.low + boundaryDiff).toFixed(2)),
+              close: Number((bar.close + boundaryDiff).toFixed(2)),
+            }));
           }
         }
         prependChunkToChart(olderClean);
@@ -5381,19 +5387,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         paxgBasisCalibrated = symbol !== 'XAUUSD';
       }
       const tfSec = TIMEFRAME_SECONDS[timeframe] ?? 900;
-      let candles = sanitizeCandles(rawCandles, tfSec);
+      const candles = sanitizeCandles(rawCandles, tfSec);
       if (candles.length === 0) return;
-
+      void apiSource;
       const isSymOpen = isMarketOpenForSymbol(symbol);
-      const isRealSpotSource =
-        typeof apiSource === 'string' && /(oanda|twelvedata|finnhub|swissquote)/i.test(apiSource);
-      if (!isSymOpen && symbol === 'XAUUSD' && candles.length > 0 && !isRealSpotSource) {
-        const aligned = alignXauCandlesSmoothly(candles, FRIDAY_REAL_CLOSE_GOLD, symbolMeta.precision);
-        candles = aligned.candles;
-        if (aligned.shift !== 0) {
-          paxgBasisOffset = Number((paxgBasisOffset + aligned.shift).toFixed(2));
-        }
-      }
 
       const prevCandleCount = fullCandlesRef.current.length;
       const preserveScrolledHistory = warmSeeded && hasUserInteractedRef.current;
@@ -6393,7 +6390,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     setSelectedId: setSelectedUserDrawingId,
   };
 
-  const getDrawingColor = (tool: Exclude<DrawingToolType, 'none'>) =>
+  const getDrawingColor = (tool: Exclude<DrawingToolType, 'none' | 'eraser'>) =>
     tool === 'hline'
       ? '#38BDF8'
       : tool === 'anchored_vwap'
@@ -6406,9 +6403,25 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               ? '#0284C7'
               : '#2563EB';
 
+  const eraseDrawingAtClientPoint = useCallback(
+    (clientX: number, clientY: number) => {
+      const wrap = chartWrapRef.current;
+      if (!wrap) return false;
+      const rect = wrap.getBoundingClientRect();
+      const hit = hitTestUserDrawings(clientX - rect.left, clientY - rect.top);
+      if (!hit) return false;
+      setUserDrawings((prev) => prev.filter((d) => d.id !== hit.drawing.id));
+      if (selectedUserDrawingIdRef.current === hit.drawing.id) {
+        setSelectedUserDrawingId(null);
+      }
+      return true;
+    },
+    [hitTestUserDrawings]
+  );
+
   const commitDrawnShape = useCallback(
     (
-      tool: Exclude<DrawingToolType, 'none'>,
+      tool: Exclude<DrawingToolType, 'none' | 'eraser'>,
       t1: UTCTimestamp,
       p1: number,
       t2?: UTCTimestamp,
@@ -6447,6 +6460,22 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (activeDrawTool === 'none') return;
       e.stopPropagation();
+      if (activeDrawTool === 'eraser') {
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore if capture unavailable
+        }
+        drawGestureRef.current = {
+          startX: e.clientX,
+          startY: e.clientY,
+          t1: 0 as UTCTimestamp,
+          p1: 0,
+          dragged: true,
+        };
+        eraseDrawingAtClientPoint(e.clientX, e.clientY);
+        return;
+      }
       const pt = resolveDrawingPoint(e.clientX, e.clientY);
       if (!pt) return;
 
@@ -6510,12 +6539,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         setHoverMagnetPoint(pt.snappedWick ? { time: pt.time, price: pt.price, snappedWick: true } : null);
       }
     },
-    [activeDrawTool, pendingTrendPoint, resolveDrawingPoint]
+    [activeDrawTool, eraseDrawingAtClientPoint, pendingTrendPoint, resolveDrawingPoint]
   );
 
   const handleDrawingPointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (activeDrawTool === 'none') return;
+      if (activeDrawTool === 'eraser') {
+        if (drawGestureRef.current) {
+          eraseDrawingAtClientPoint(e.clientX, e.clientY);
+        }
+        return;
+      }
       const pt = resolveDrawingPoint(e.clientX, e.clientY);
       if (!pt) return;
 
@@ -6559,13 +6594,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         setHoverMagnetPoint({ time: pt.time, price: pt.price, snappedWick: pt.snappedWick });
       }
     },
-    [activeDrawTool, pendingTrendPoint, resolveDrawingPoint]
+    [activeDrawTool, eraseDrawingAtClientPoint, pendingTrendPoint, resolveDrawingPoint]
   );
 
   const handleDrawingPointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (activeDrawTool === 'none') return;
       e.stopPropagation();
+      if (activeDrawTool === 'eraser') {
+        drawGestureRef.current = null;
+        return;
+      }
       const pt = resolveDrawingPoint(e.clientX, e.clientY);
       const g = drawGestureRef.current;
 
@@ -6889,7 +6928,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     (showLuxAlgo ? 1 : 0) +
     (showMarketCipher ? 1 : 0) +
     (showCvdFootprint ? 1 : 0) +
-    (showSmcLite ? 1 : 0) +
     (showSupertrend ? 1 : 0) +
     (showKillzones ? 1 : 0) +
     (showRsiDivergence ? 1 : 0) +
@@ -6940,7 +6978,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     setShowLuxAlgo(false);
     setShowMarketCipher(false);
     setShowVolumeProfile(false);
-    setShowSmcLite(false);
     setShowSupertrend(false);
     setShowKillzones(false);
     setShowRsiDivergence(false);
@@ -7182,12 +7219,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 </div>
               </div>
 
-              {/* Clean Single Toolbar Row: Timeframes + Countdown + Indicators & Tools */}
-              <div className="flex items-center justify-between gap-1.5 min-w-0">
+              {/* Clean Toolbar Row: Timeframes + Countdown + Indicators & Tools */}
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 min-w-0">
                 <div
                   role="group"
                   aria-label="Chart timeframe selector"
-                  className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1"
+                  className="flex items-center gap-1 overflow-x-auto no-scrollbar w-full sm:w-auto min-w-0 sm:flex-1"
                 >
                   {COMPACT_TIMEFRAMES.map((tf) => {
                     const active = timeframe === tf.value;
@@ -7209,7 +7246,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   })}
                 </div>
 
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center justify-end sm:justify-start gap-1 shrink-0">
                   <span
                     ref={toolbarCandlePillRef}
                     className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] px-1.5 py-0.5 min-h-[26px] font-mono-tabular text-[10px] font-medium whitespace-nowrap shrink-0"
@@ -7594,11 +7631,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   } left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full border border-blue-500/40 bg-white/95 dark:bg-[#0F172A]/95 px-2.5 py-0.5 text-[11px] font-bold text-[#1D4ED8] dark:text-blue-300 shadow-md whitespace-nowrap`}
                 >
                   <span>
-                    {activeDrawTool === 'hline' || activeDrawTool === 'anchored_vwap'
-                      ? `Tap Chart to Place ${activeDrawTool === 'hline' ? 'H-Line' : 'AVWAP'}`
-                      : pendingTrendPoint
-                        ? `Tap End Point (${activeDrawTool.replace('_', ' ').toUpperCase()})`
-                        : `Drag or Tap Start (${activeDrawTool.replace('_', ' ').toUpperCase()})`}
+                    {activeDrawTool === 'eraser'
+                      ? 'Tap or Drag Over Drawing to Erase'
+                      : activeDrawTool === 'hline' || activeDrawTool === 'anchored_vwap'
+                        ? `Tap Chart to Place ${activeDrawTool === 'hline' ? 'H-Line' : 'AVWAP'}`
+                        : pendingTrendPoint
+                          ? `Tap End Point (${activeDrawTool.replace('_', ' ').toUpperCase()})`
+                          : `Drag or Tap Start (${activeDrawTool.replace('_', ' ').toUpperCase()})`}
                   </span>
                   <button
                     type="button"
@@ -8437,6 +8476,25 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       }`}
                     >
                       AVWAP
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={activeDrawTool === 'eraser'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPendingTrendPoint(null);
+                        setLiveDrawPreview(null);
+                        setActiveDrawTool((curr) => (curr === 'eraser' ? 'none' : 'eraser'));
+                        setLayersOpen(false);
+                      }}
+                      className={`inline-flex items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-[9.5px] font-bold cursor-pointer ${
+                        activeDrawTool === 'eraser'
+                          ? 'border-[#E11D48] bg-[#E11D48] text-white'
+                          : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#E11D48] dark:text-rose-400 hover:border-[#E11D48]'
+                      }`}
+                    >
+                      <Eraser className="h-3 w-3 shrink-0" />
+                      <span>Eraser</span>
                     </button>
                   </div>
 
@@ -9304,6 +9362,27 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       </button>
                     );
                   })}
+
+                  <button
+                    type="button"
+                    aria-pressed={activeDrawTool === 'eraser'}
+                    onClick={() => {
+                      if (crosshairEnabledRef.current) clearCrosshair();
+                      setSelectedUserDrawingId(null);
+                      setPendingTrendPoint(null);
+                      setLiveDrawPreview(null);
+                      setActiveDrawTool((curr) => (curr === 'eraser' ? 'none' : 'eraser'));
+                      setBottomDrawMenuOpen(false);
+                    }}
+                    className={`inline-flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1.5 text-[10px] font-semibold cursor-pointer transition-colors ${
+                      activeDrawTool === 'eraser'
+                        ? 'border-[#E11D48] bg-[#E11D48] text-white'
+                        : 'border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E293B] text-[#E11D48] dark:text-rose-400 hover:border-[#E11D48]'
+                    }`}
+                  >
+                    <Eraser className="h-3 w-3 shrink-0" />
+                    <span>Eraser</span>
+                  </button>
 
                   <button
                     type="button"

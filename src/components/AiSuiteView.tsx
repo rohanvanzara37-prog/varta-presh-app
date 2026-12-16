@@ -54,7 +54,6 @@ import {
 } from '../utils/goldBotEngine';
 import { publishSymbolTickDirect } from '../utils/liveTickBus';
 import {
-  FRIDAY_REAL_CLOSE_GOLD,
   getMarketStatusInfo,
   isMarketOpenForSymbol,
 } from '../utils/marketHours';
@@ -94,6 +93,8 @@ function getSmtPeerSpec(sym: SmcSymbol): { peerSymbol: SmcSymbol; peerLabel: str
 }
 
 interface AiSuiteViewProps {
+  externalTvSymbol?: string;
+  onSelectTvSymbol?: (tvSymbol: string) => void;
   onNavigateTab: (tab: AppTab) => void;
   onSelectSymbolAndJump: (tvSymbol: string) => void;
   themeMode?: ThemeMode;
@@ -510,6 +511,8 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
+  externalTvSymbol,
+  onSelectTvSymbol,
   themeMode = 'light',
   demoPositions = [],
   demoBalance,
@@ -535,7 +538,24 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const [riskPct, setRiskPct] = useState<1 | 2>(() => loadAiEnginePrefs().defaultRiskPct);
   const equityForRisk = demoMetrics.equity > 0 ? demoMetrics.equity : demoBalance;
 
-  const [symbol, setSymbol] = useState<SmcSymbol>('XAUUSD');
+  const mapTvToAiSymbol = useCallback((tvSym?: string): SmcSymbol | null => {
+    if (!tvSym) return null;
+    const u = tvSym.toUpperCase();
+    const matched = AI_SUITE_ASSETS.find(
+      (a) => a.tvSymbol.toUpperCase() === u || a.symbol.toUpperCase() === u || u.endsWith(`:${a.symbol.toUpperCase()}`)
+    );
+    return matched ? matched.symbol : null;
+  }, []);
+
+  const [symbol, setSymbol] = useState<SmcSymbol>(
+    () => mapTvToAiSymbol(externalTvSymbol) ?? 'BTCUSDT'
+  );
+  useEffect(() => {
+    const mapped = mapTvToAiSymbol(externalTvSymbol);
+    if (mapped && mapped !== symbol) {
+      setSymbol(mapped);
+    }
+  }, [externalTvSymbol, mapTvToAiSymbol, symbol]);
   const [timeframe, setTimeframe] = useState<SmcTimeframe>('1m');
   const [candles, setCandles] = useState<TerminalCandle[]>([]);
   const [structureOverlay, setStructureOverlay] = useState<ChartStructureOverlayData | null>(null);
@@ -691,7 +711,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       hasUserInteractedRef.current = false;
       isScrolledHistoryRef.current = false;
       lockedLogicalRangeRef.current = null;
-      shiftOnNewBarRef.current = true;
+      shiftOnNewBarRef.current = false;
       manualPriceScaleRef.current = false;
       setIsScrolledHistory(false);
 
@@ -706,7 +726,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         barSpacing: idealSpacing,
         rightOffset: rightPad,
         fixLeftEdge: total >= fitCount,
-        shiftVisibleRangeOnNewBar: true,
+        shiftVisibleRangeOnNewBar: false,
       });
       chart.priceScale('right').applyOptions({
         autoScale: true,
@@ -865,7 +885,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         fixLeftEdge: false,
         fixRightEdge: false,
         lockVisibleTimeRangeOnResize: false,
-        shiftVisibleRangeOnNewBar: true,
+        shiftVisibleRangeOnNewBar: false,
       },
       rightPriceScale: {
         borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
@@ -1288,10 +1308,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           lockedLogicalRangeRef.current = scrolledBack
             ? { from: logicalRange.from, to: logicalRange.to }
             : null;
-          const desiredShift = !scrolledBack;
-          if (shiftOnNewBarRef.current !== desiredShift) {
-            shiftOnNewBarRef.current = desiredShift;
-            chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: desiredShift });
+          if (shiftOnNewBarRef.current) {
+            shiftOnNewBarRef.current = false;
+            chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
           }
           setIsScrolledHistory((prev) => (prev === scrolledBack ? prev : scrolledBack));
         }
@@ -1339,7 +1358,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         barSpacing: idealSpacing,
         rightOffset: rightPad,
         fixLeftEdge: false,
-        shiftVisibleRangeOnNewBar: true,
+        shiftVisibleRangeOnNewBar: false,
       });
       if (!manualPriceScaleRef.current) {
         chart.priceScale('right').applyOptions({
@@ -1670,23 +1689,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         }
       }
 
-      let cleaned = sanitizeCandles(raw, tfSec);
-      const isRealSpotSource =
-        typeof source === 'string' && /(oanda|twelvedata|finnhub|swissquote)/i.test(source);
-      if (sym === 'XAUUSD' && !opts?.before && !isMarketOpenForSymbol('XAUUSD') && cleaned.length > 0 && !isRealSpotSource) {
-        const lastRawClose = cleaned[cleaned.length - 1].close;
-        const shift = Number((FRIDAY_REAL_CLOSE_GOLD - lastRawClose).toFixed(2));
-        if (Math.abs(shift) > 0.005 && Math.abs(shift) < FRIDAY_REAL_CLOSE_GOLD * 0.25) {
-          cleaned = cleaned.map((bar) => ({
-            ...bar,
-            open: Number((bar.open + shift).toFixed(2)),
-            high: Number((bar.high + shift).toFixed(2)),
-            low: Number((bar.low + shift).toFixed(2)),
-            close: Number((bar.close + shift).toFixed(2)),
-          }));
-          paxgBasis = Number(((paxgBasis ?? 0) + shift).toFixed(2));
-        }
-      }
+      const cleaned = sanitizeCandles(raw, tfSec);
 
       return {
         candles: cleaned,
@@ -2259,22 +2262,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         return;
       }
       const loadedSource = mainRes.status === 'fulfilled' ? mainRes.value.source : undefined;
-      const isRealSpotSource =
-        typeof loadedSource === 'string' && /(oanda|twelvedata|finnhub|swissquote)/i.test(loadedSource);
-      let cleaned = mainValue.map((b) => ({ ...b }));
+      void loadedSource;
+      const cleaned = mainValue.map((b) => ({ ...b }));
       const symMarketOpen = isMarketOpenForSymbol(currentSymbol);
-      if (!symMarketOpen && currentSymbol === 'XAUUSD' && cleaned.length > 0 && !isRealSpotSource) {
-        const shift = Number((FRIDAY_REAL_CLOSE_GOLD - cleaned[cleaned.length - 1].close).toFixed(currentPrecision));
-        if (Math.abs(shift) > 0.005 && Math.abs(shift) < FRIDAY_REAL_CLOSE_GOLD * 0.25) {
-          cleaned = cleaned.map((bar) => ({
-            ...bar,
-            open: Number((bar.open + shift).toFixed(currentPrecision)),
-            high: Number((bar.high + shift).toFixed(currentPrecision)),
-            low: Number((bar.low + shift).toFixed(currentPrecision)),
-            close: Number((bar.close + shift).toFixed(currentPrecision)),
-          }));
-        }
-      }
       hasMoreHistoryRef.current = mainHasMore;
       apiExhaustedForHistoryRef.current = !mainHasMore;
       historicalLoadedRef.current = true;
@@ -2513,9 +2503,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           const scrolledBack = shiftedRange.to < merged.length - 2.5;
           isScrolledHistoryRef.current = scrolledBack;
           lockedLogicalRangeRef.current = scrolledBack ? shiftedRange : null;
-          if (shiftOnNewBarRef.current !== !scrolledBack) {
-            shiftOnNewBarRef.current = !scrolledBack;
-            chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: !scrolledBack });
+          if (shiftOnNewBarRef.current) {
+            shiftOnNewBarRef.current = false;
+            chart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: false });
           }
           chart.timeScale().setVisibleLogicalRange(shiftedRange);
         } else if (chartApiRef.current === chart && !hasUserInteractedRef.current) {
@@ -3172,6 +3162,10 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     setTradeConfirmBusy(false);
     lockedSetupRef.current = null;
     setSymbol(nextSymbol);
+    const matchedAst = AI_SUITE_ASSETS.find((a) => a.symbol === nextSymbol);
+    if (matchedAst) {
+      onSelectTvSymbol?.(matchedAst.tvSymbol);
+    }
     if (!aiPlan.isPro && aiPlan.scansUsedToday >= FREE_DAILY_AI_SCANS) {
       updateAiPlan((prev) => ({ ...prev, limitLocked: true }));
     }

@@ -811,9 +811,9 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
                     { key: 'supertrendDownColor', label: 'Supertrend Bearish', val: cfg.supertrendDownColor },
                   ] as const
                 ).map((row) => (
-                  <div key={row.key} className="flex items-center justify-between gap-2">
+                  <div key={row.key} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                     <span className="text-xs font-semibold truncate">{row.label}</span>
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center flex-wrap gap-1.5">
                       {STYLE_COLOR_SWATCHES.map((hex) => (
                         <button
                           key={`${row.key}-${hex}`}

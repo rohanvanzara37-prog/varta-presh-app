@@ -4,6 +4,7 @@ import {
   calcEmaSeries,
   calcRsiSeries,
   computeAiScalpAnalysis,
+  filterValidCandles,
   type AiScalpAnalysisState,
   type ChartStructureOverlayData,
   type TerminalCandle,
@@ -21,12 +22,13 @@ export type DrawingToolType =
   | 'ruler'
   | 'anchored_vwap'
   | 'fib'
-  | 'zone_box';
+  | 'zone_box'
+  | 'eraser';
 
 export interface ChartDrawingItem {
   id: string;
   symbol: SmcSymbol;
-  type: Exclude<DrawingToolType, 'none'>;
+  type: Exclude<DrawingToolType, 'none' | 'eraser'>;
   t1: UTCTimestamp;
   p1: number;
   t2?: UTCTimestamp;
@@ -207,7 +209,8 @@ export const DEFAULT_CUSTOM_STRATEGY: CustomStrategyFlags = {
   requireEmaAlign: true,
 };
 
-export function toHeikinAshi(candles: TerminalCandle[]): TerminalCandle[] {
+export function toHeikinAshi(rawCandles: TerminalCandle[]): TerminalCandle[] {
+  const candles = filterValidCandles(rawCandles);
   if (candles.length === 0) return [];
   const out: TerminalCandle[] = [];
   let prevHaOpen = (candles[0].open + candles[0].close) / 2;
@@ -238,10 +241,11 @@ export function toHeikinAshi(candles: TerminalCandle[]): TerminalCandle[] {
 }
 
 export function detectLiquidityPools(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   precision: number,
   timeframe = '15m'
 ): LiquidityPool[] {
+  const candles = filterValidCandles(rawCandles);
   if (candles.length < 24) return [];
   const tf = timeframe.toLowerCase();
   const winLen =
@@ -289,8 +293,9 @@ export function detectLiquidityPools(
   return pools;
 }
 
-export function computeOrderFlowMetrics(candles: TerminalCandle[]): OrderFlowMetrics {
-  if (candles.length < 15) {
+export function computeOrderFlowMetrics(rawCandles: TerminalCandle[]): OrderFlowMetrics {
+  const candles = filterValidCandles(rawCandles);
+  if (candles.length < 20) {
     return {
       deltaPct: 0,
       buyPressurePct: 50,
@@ -352,8 +357,9 @@ export function computeOrderFlowMetrics(candles: TerminalCandle[]): OrderFlowMet
   };
 }
 
-export function computeKeyLevels(candles: TerminalCandle[], precision: number): KeyLevelMarkers {
-  if (candles.length < 10) {
+export function computeKeyLevels(rawCandles: TerminalCandle[], precision: number): KeyLevelMarkers {
+  const candles = filterValidCandles(rawCandles);
+  if (candles.length < 20) {
     return {
       pdh: null,
       pdl: null,
@@ -394,10 +400,11 @@ export function computeKeyLevels(candles: TerminalCandle[], precision: number): 
 }
 
 export function computeFibConfluence(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   precision: number,
   timeframe = '15m'
 ): FibConfluenceData | null {
+  const candles = filterValidCandles(rawCandles);
   if (candles.length < 20) return null;
   const tf = timeframe.toLowerCase();
   const fibLookback =
@@ -463,9 +470,10 @@ export function computeFibConfluence(
 }
 
 export function computeElliottWyckoff(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   structure: ChartStructureOverlayData | null
 ): ElliottWyckoffData {
+  const candles = filterValidCandles(rawCandles);
   const waves: Array<{ label: string; time: UTCTimestamp; price: number }> = [];
   if (structure && structure.swings.length >= 5) {
     const pts = structure.swings.slice(-6);
@@ -479,6 +487,14 @@ export function computeElliottWyckoff(
     });
   }
 
+  if (candles.length < 20) {
+    return {
+      waves,
+      wyckoffPhase: 'Accumulation',
+      wyckoffDetail: 'Collecting price history for Wyckoff structure...',
+      harmonicPattern: null,
+    };
+  }
   const recent = candles.slice(-30);
   const firstClose = recent[0]?.close ?? 0;
   const lastClose = recent[recent.length - 1]?.close ?? 0;
@@ -525,10 +541,11 @@ export function computeElliottWyckoff(
 }
 
 export function evaluateBreakoutVsFakeout(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   pools: LiquidityPool[]
 ): BreakoutFilterBadge {
-  if (candles.length < 10) {
+  const candles = filterValidCandles(rawCandles);
+  if (candles.length < 20) {
     return { status: 'RANGE_WAIT', label: 'Range Equilibrium', detail: 'Await displacement candle close.' };
   }
   const last = candles[candles.length - 1];
@@ -558,7 +575,8 @@ export function evaluateBreakoutVsFakeout(
   };
 }
 
-export function detectSpikeCatalysts(candles: TerminalCandle[]): SpikeCatalystMarker[] {
+export function detectSpikeCatalysts(rawCandles: TerminalCandle[]): SpikeCatalystMarker[] {
+  const candles = filterValidCandles(rawCandles);
   if (candles.length < 20) return [];
   const avgRange = candles.slice(-60).reduce((s, c) => s + (c.high - c.low), 0) / Math.min(60, candles.length);
   if (avgRange <= 0) return [];
@@ -583,10 +601,23 @@ export function detectSpikeCatalysts(candles: TerminalCandle[]): SpikeCatalystMa
   return out.slice(-4);
 }
 
-export function computeMtfMatrix(candles: TerminalCandle[]): {
+export function computeMtfMatrix(rawCandles: TerminalCandle[]): {
   rows: MtfMatrixRow[];
   regime: 'Trending' | 'Choppy';
 } {
+  const candles = filterValidCandles(rawCandles);
+  if (candles.length < 20) {
+    return {
+      rows: (['1m', '5m', '15m', '1h', '4h'] as const).map((tf) => ({
+        tf,
+        rsi: 50,
+        macdBias: 'BULL',
+        stochK: 50,
+        trend: 'CHOP',
+      })),
+      regime: 'Choppy',
+    };
+  }
   const ema20 = calcEmaSeries(candles, 20);
   const ema50 = calcEmaSeries(candles, 50);
   const rsiSeries = calcRsiSeries(candles, 14);
@@ -674,11 +705,12 @@ export function computeZoneMitigations(
 }
 
 export function buildGhostCandles(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   analysis: AiScalpAnalysisState | null,
   precision: number
 ): GhostPath | null {
-  if (candles.length < 5) return null;
+  const candles = filterValidCandles(rawCandles);
+  if (candles.length < 20) return null;
   const last = candles[candles.length - 1];
   const dt = candles.length >= 2 ? Math.max(1, candles[candles.length - 1].time - candles[candles.length - 2].time) : 900;
   const recent = candles.slice(-Math.min(14, candles.length));
@@ -728,7 +760,8 @@ export function buildGhostCandles(
   return { primary, invalidation };
 }
 
-export function findHistoricalTwin(candles: TerminalCandle[]): HistoricalTwinMatch | null {
+export function findHistoricalTwin(rawCandles: TerminalCandle[]): HistoricalTwinMatch | null {
+  const candles = filterValidCandles(rawCandles);
   if (candles.length < 60) return null;
   const win = 10;
   const curSlice = candles.slice(-win);
@@ -813,10 +846,11 @@ export function applyCustomStrategyScore(
 export function generateCoPilotSuggestions(
   positions: DemoPosition[],
   livePrices: Partial<Record<SmcSymbol, number>>,
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   currentSymbol: SmcSymbol
 ): Array<{ positionId: string; symbol: SmcSymbol; suggestion: string; action: 'MOVE_BE' | 'PARTIAL_50' | 'EARLY_EXIT' | 'HOLD' }> {
   if (positions.length === 0) return [];
+  const candles = filterValidCandles(rawCandles);
   const struct = candles.length >= 20 ? analyzeChartStructure(candles) : null;
   const trendBias = struct?.smc.trend ?? 0;
 

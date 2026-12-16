@@ -1,5 +1,5 @@
 import type { UTCTimestamp } from 'lightweight-charts';
-import type { TerminalCandle } from './chartAnalysis';
+import { filterValidCandles, type TerminalCandle } from './chartAnalysis';
 
 export interface SwingPivot {
   idx: number;
@@ -139,7 +139,8 @@ export interface SmtAndMidnightOutput {
   divergences: SmtDivergenceItem[];
 }
 
-function calcAtr(candles: TerminalCandle[], period = 14): number {
+function calcAtr(rawCandles: TerminalCandle[], period = 14): number {
+  const candles = filterValidCandles(rawCandles);
   if (candles.length === 0) return 0;
   const start = Math.max(1, candles.length - period);
   let sum = 0;
@@ -166,13 +167,14 @@ function calcAtr(candles: TerminalCandle[], period = 14): number {
  * Only depends on confirmed OHLC bars — zero future leak, zero random noise.
  */
 export function findStrictSwings(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   leftBars = 5,
   rightBars = 5
 ): { highs: SwingPivot[]; lows: SwingPivot[] } {
   const highs: SwingPivot[] = [];
   const lows: SwingPivot[] = [];
-  if (candles.length < leftBars + rightBars + 3) {
+  const candles = filterValidCandles(rawCandles);
+  if (candles.length < Math.max(20, leftBars + rightBars + 3)) {
     return { highs, lows };
   }
 
@@ -217,7 +219,8 @@ export function findStrictSwings(
  * strictly between their exact start candle and breakout/completion candle.
  * Zero infinite future projection lines.
  */
-export function detectProChartPatterns(rawCandles: TerminalCandle[]): ProChartPattern[] {
+export function detectProChartPatterns(rawCandlesInput: TerminalCandle[]): ProChartPattern[] {
+  const rawCandles = filterValidCandles(rawCandlesInput);
   if (rawCandles.length < 24) return [];
   const candles = rawCandles.length > 300 ? rawCandles.slice(-300) : rawCandles;
   const n = candles.length;
@@ -728,11 +731,12 @@ export function detectProChartPatterns(rawCandles: TerminalCandle[]): ProChartPa
  * Uses strict (Typical Price * Volume) / Cumulative Volume.
  */
 export function calcAnchoredVwapSeries(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   visFromIdx: number,
   visToIdx: number
 ): AnchoredVwapOutput {
-  if (candles.length < 6) {
+  const candles = filterValidCandles(rawCandles);
+  if (candles.length < 20) {
     return { highAnchor: null, lowAnchor: null };
   }
   const fromIdx = Math.max(0, Math.min(candles.length - 1, visFromIdx));
@@ -790,9 +794,10 @@ export function calcAnchoredVwapSeries(
  * Mitigated zones stop extending strictly at the mitigation candle.
  */
 export function calcMtfSmcEngine(
-  rawCandles: TerminalCandle[],
+  rawCandlesInput: TerminalCandle[],
   timeframe = '15m'
 ): MtfSmcOutput {
+  const rawCandles = filterValidCandles(rawCandlesInput);
   if (rawCandles.length < 20) return { breaks: [], zones: [] };
   const candles = rawCandles.length > 300 ? rawCandles.slice(-300) : rawCandles;
   const n = candles.length;
@@ -1163,11 +1168,12 @@ export function calcMtfSmcEngine(
  * Liquidity Sweep (wick pierce + body close back inside) & Auto Fib Golden Pocket (0.618 - 0.786).
  */
 export function calcSweepAndGoldenPocket(
-  rawCandles: TerminalCandle[],
+  rawCandlesInput: TerminalCandle[],
   visFromIdx?: number,
   visToIdx?: number
 ): SweepAndFibOutput {
-  if (rawCandles.length < 18) return { sweeps: [], goldenPocket: null };
+  const rawCandles = filterValidCandles(rawCandlesInput);
+  if (rawCandles.length < 20) return { sweeps: [], goldenPocket: null };
   const candles = rawCandles.length > 300 ? rawCandles.slice(-300) : rawCandles;
   const n = candles.length;
   const pivotLen = n < 34 ? 3 : 5;
@@ -1288,9 +1294,10 @@ export function calcSweepAndGoldenPocket(
  * Real High-Volume Cluster Bands (>2x SMA20 Volume Spikes) + Institutional S/R Walls.
  */
 export function calcLiquidityVolumeHeatmap(
-  rawCandles: TerminalCandle[],
+  rawCandlesInput: TerminalCandle[],
   precision = 2
 ): VolumeClusterBand[] {
+  const rawCandles = filterValidCandles(rawCandlesInput);
   if (rawCandles.length < 24) return [];
   const candles = rawCandles.length > 300 ? rawCandles.slice(-300) : rawCandles;
   const n = candles.length;
@@ -1412,14 +1419,16 @@ function getNyParts(unixSec: number): { dateKey: string; hour: number } {
  * Real Cross-Pair SMT Divergence (BTC<->ETH or XAU<->XAG).
  */
 export function calcSmtAndMidnightOpen(
-  primaryCandles: TerminalCandle[],
-  corrCandles: TerminalCandle[],
+  rawPrimaryCandles: TerminalCandle[],
+  rawCorrCandles: TerminalCandle[],
   corrSymbol: string,
   timeframe = '15m'
 ): SmtAndMidnightOutput {
   const midnightLevels: MidnightOpenLevel[] = [];
   const divergences: SmtDivergenceItem[] = [];
-  if (primaryCandles.length < 6) return { midnightLevels, divergences };
+  const primaryCandles = filterValidCandles(rawPrimaryCandles);
+  const corrCandles = filterValidCandles(rawCorrCandles);
+  if (primaryCandles.length < 20) return { midnightLevels, divergences };
 
   const candles = primaryCandles.length > 300 ? primaryCandles.slice(-300) : primaryCandles;
   const latestTime = candles[candles.length - 1].time;

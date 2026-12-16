@@ -164,12 +164,16 @@ export interface VolumeProfileBucket {
   isPoc: boolean;
 }
 
-export function sanitizeCandles(raw: TerminalCandle[], intervalSec?: number): TerminalCandle[] {
-  const byTime = new Map<number, TerminalCandle>();
-  for (const c of raw) {
+export function filterValidCandles(raw: TerminalCandle[] | null | undefined): TerminalCandle[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const valid: TerminalCandle[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const c = raw[i];
     if (
-      !Number.isFinite(c.time) ||
-      c.time <= 0 ||
+      !c ||
+      typeof c !== 'object' ||
+      !Number.isFinite(Number(c.time)) ||
+      Number(c.time) <= 0 ||
       !Number.isFinite(c.open) ||
       !Number.isFinite(c.high) ||
       !Number.isFinite(c.low) ||
@@ -181,6 +185,16 @@ export function sanitizeCandles(raw: TerminalCandle[], intervalSec?: number): Te
     ) {
       continue;
     }
+    valid.push(c);
+  }
+  return valid;
+}
+
+export function sanitizeCandles(raw: TerminalCandle[], intervalSec?: number): TerminalCandle[] {
+  const cleaned = filterValidCandles(raw);
+  if (cleaned.length === 0) return [];
+  const byTime = new Map<number, TerminalCandle>();
+  for (const c of cleaned) {
     const rawT = Number(c.time);
     const alignedT =
       intervalSec && intervalSec > 0 ? Math.floor(rawT / intervalSec) * intervalSec : rawT;
@@ -233,11 +247,12 @@ export function sanitizeCandles(raw: TerminalCandle[], intervalSec?: number): Te
  * (or progressive SMA warmup if fewer than `period` bars are loaded).
  */
 export function calcEmaSeries(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   period: number
 ): Array<{ time: UTCTimestamp; value: number }> {
+  const candles = filterValidCandles(rawCandles);
   const n = candles.length;
-  if (n === 0) return [];
+  if (n < 20 || period <= 0) return [];
   const k = 2 / (period + 1);
   const out: Array<{ time: UTCTimestamp; value: number }> = [];
 
@@ -267,11 +282,12 @@ export function calcEmaSeries(
 /**
  * O(N) Sliding-Window Bollinger Bands (SMA20 +/- 2*stdev)
  */
-export function calcBollingerSeries(candles: TerminalCandle[], period = 20, mult = 2) {
+export function calcBollingerSeries(rawCandles: TerminalCandle[], period = 20, mult = 2) {
   const upper: Array<{ time: UTCTimestamp; value: number }> = [];
   const basis: Array<{ time: UTCTimestamp; value: number }> = [];
   const lower: Array<{ time: UTCTimestamp; value: number }> = [];
-  if (candles.length === 0) return { upper, basis, lower };
+  const candles = filterValidCandles(rawCandles);
+  if (candles.length < Math.max(20, period)) return { upper, basis, lower };
 
   let sum = 0;
   let sumSq = 0;
@@ -300,10 +316,11 @@ export function calcBollingerSeries(candles: TerminalCandle[], period = 20, mult
  * Wilder's Smoothed RSI(14)
  */
 export function calcRsiSeries(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   period = 14
 ): Array<{ time: UTCTimestamp; value: number }> {
-  if (candles.length <= period) return [];
+  const candles = filterValidCandles(rawCandles);
+  if (candles.length < Math.max(20, period + 1)) return [];
   const out: Array<{ time: UTCTimestamp; value: number }> = [];
   let avgGain = 0;
   let avgLoss = 0;
@@ -333,7 +350,7 @@ export function calcRsiSeries(
 }
 
 export function computeVisibleVolumeProfile(
-  visibleCandles: TerminalCandle[],
+  rawVisibleCandles: TerminalCandle[],
   bucketCount = 24
 ): {
   buckets: VolumeProfileBucket[];
@@ -342,7 +359,8 @@ export function computeVisibleVolumeProfile(
   vahPrice: number | null;
   valPrice: number | null;
 } {
-  if (visibleCandles.length === 0) {
+  const visibleCandles = filterValidCandles(rawVisibleCandles);
+  if (visibleCandles.length < 20 || bucketCount <= 0) {
     return { buckets: [], maxVol: 0, pocPrice: null, vahPrice: null, valPrice: null };
   }
   let minLow = Infinity;
@@ -449,10 +467,11 @@ export function computeVisibleVolumeProfile(
 }
 
 export function computeOmyeSnapshot(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   streamStatus: 'LIVE 1m WS' | 'SYNCING'
 ): OmyeEngineState | null {
-  if (candles.length < 16) return null;
+  const candles = filterValidCandles(rawCandles);
+  if (candles.length < 20) return null;
   const recent = candles.slice(-30);
   const closes = recent.map((c) => c.close);
   const last = recent[recent.length - 1];
@@ -578,16 +597,18 @@ function getTimeframeAnalysisProfile(timeframe = '15m'): TimeframeProfile {
  * purely from actual OHLC candle data and calibrated by timeframe.
  */
 export function analyzeChartStructure(
-  rawCandles: TerminalCandle[],
+  rawCandlesInput: TerminalCandle[],
   timeframe = '15m'
 ): ChartStructureOverlayData | null {
-  if (rawCandles.length < 14) return null;
+  const rawCandles = filterValidCandles(rawCandlesInput);
+  if (rawCandles.length < 20) return null;
 
   const tfProfile = getTimeframeAnalysisProfile(timeframe);
   const candles =
     rawCandles.length > tfProfile.lookback ? rawCandles.slice(-tfProfile.lookback) : rawCandles;
   const latestIdx = candles.length - 1;
   const latestBar = candles[latestIdx];
+  if (!latestBar) return null;
   const lastClose = latestBar.close;
 
   const atrSample = candles.slice(-Math.min(20, candles.length));
@@ -1295,7 +1316,8 @@ export interface HtfTrendSummary {
   tf4hBias?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
 }
 
-function evalSingleTfBias(rawCandles: TerminalCandle[]): 'BULLISH' | 'BEARISH' | 'NEUTRAL' {
+function evalSingleTfBias(rawCandlesInput: TerminalCandle[]): 'BULLISH' | 'BEARISH' | 'NEUTRAL' {
+  const rawCandles = filterValidCandles(rawCandlesInput);
   if (rawCandles.length < 25) return 'NEUTRAL';
   const candles = rawCandles.length > 140 ? rawCandles.slice(-140) : rawCandles;
   const lastClose = candles[candles.length - 1].close;
@@ -1419,16 +1441,18 @@ export interface AiUltraMaxContext {
 }
 
 export function computeAiScalpAnalysis(
-  rawCandles: TerminalCandle[],
+  rawCandlesInput: TerminalCandle[],
   structure: ChartStructureOverlayData | null,
   timeframe: string,
   precision = 2,
   htfTrend?: HtfTrendSummary | null,
   context?: AiUltraMaxContext | null
 ): AiScalpAnalysisState | null {
+  const rawCandles = filterValidCandles(rawCandlesInput);
   if (rawCandles.length < 25) return null;
   const candles = rawCandles.length > 260 ? rawCandles.slice(-260) : rawCandles;
   const last = candles[candles.length - 1];
+  if (!last) return null;
   const lastClose = last.close;
 
   // Dynamic True Range ATR (14)
@@ -2210,7 +2234,8 @@ export function computeAiScalpAnalysis(
  * Causal 100-candle historical backtest simulating AI Sniper setups (TP1 1.5R vs SL 1.0R)
  * purely on real historical OHLC bars with zero look-ahead bias.
  */
-export function run100CandleBacktest(rawCandles: TerminalCandle[]): BacktestSummary {
+export function run100CandleBacktest(rawCandlesInput: TerminalCandle[]): BacktestSummary {
+  const rawCandles = filterValidCandles(rawCandlesInput);
   const windowCandles = rawCandles.length > 145 ? rawCandles.slice(-145) : rawCandles;
   const scanned = Math.min(100, Math.max(0, windowCandles.length - 30));
   if (windowCandles.length < 40) {
@@ -2489,12 +2514,13 @@ export interface SupertrendPoint {
 }
 
 export function calcSupertrendSeries(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   period = 10,
   multiplier = 3
 ): SupertrendPoint[] {
+  const candles = filterValidCandles(rawCandles);
   const n = candles.length;
-  if (n < period + 2) return [];
+  if (n < Math.max(20, period + 2)) return [];
 
   const tr: number[] = new Array(n).fill(0);
   tr[0] = Math.max(0, candles[0].high - candles[0].low);
@@ -2572,13 +2598,14 @@ export interface IchimokuPoint {
 }
 
 export function calcIchimokuSeries(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   tenkanPeriod = 9,
   kijunPeriod = 26,
   spanBPeriod = 52
 ): IchimokuPoint[] {
+  const candles = filterValidCandles(rawCandles);
   const n = candles.length;
-  if (n < 10) return [];
+  if (n < 20) return [];
 
   const donchianMid = (endIdx: number, len: number): number | null => {
     if (endIdx < len - 1) return null;
@@ -2627,14 +2654,15 @@ export function calcIchimokuSeries(
 }
 
 export function calcBollingerSqueezeTimes(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   period = 20,
   bbMult = 2,
   kcMult = 1.5
 ): Map<number, boolean> {
   const squeezeMap = new Map<number, boolean>();
+  const candles = filterValidCandles(rawCandles);
   const n = candles.length;
-  if (n < period) return squeezeMap;
+  if (n < Math.max(20, period)) return squeezeMap;
 
   const tr: number[] = new Array(n).fill(0);
   tr[0] = Math.max(0, candles[0].high - candles[0].low);
@@ -2683,9 +2711,10 @@ export interface VwapBandPoint {
   sd2Lower: number;
 }
 
-export function calcVwapBandsSeries(candles: TerminalCandle[]): VwapBandPoint[] {
+export function calcVwapBandsSeries(rawCandles: TerminalCandle[]): VwapBandPoint[] {
+  const candles = filterValidCandles(rawCandles);
   const n = candles.length;
-  if (n < 2) return [];
+  if (n < 20) return [];
 
   const out: VwapBandPoint[] = [];
   let currentDay = '';
@@ -2739,12 +2768,13 @@ export interface MacdDataPoint {
 }
 
 export function calcMacdSeries(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   fastPeriod = 12,
   slowPeriod = 26,
   signalPeriod = 9
 ): MacdDataPoint[] {
-  if (candles.length < slowPeriod + 2) return [];
+  const candles = filterValidCandles(rawCandles);
+  if (candles.length < Math.max(20, slowPeriod + 2)) return [];
   const emaFast = calcEmaSeries(candles, fastPeriod);
   const emaSlow = calcEmaSeries(candles, slowPeriod);
   const fastMap = new Map<number, number>(emaFast.map((p) => [Number(p.time), p.value]));
@@ -2870,9 +2900,10 @@ export interface LuxAlgoEngineOutput {
 }
 
 export function calcLuxAlgoEngine(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   precision = 2
 ): LuxAlgoEngineOutput {
+  const candles = filterValidCandles(rawCandles);
   const n = candles.length;
   if (n < 28) {
     return { cloud: [], signals: [], activeLevels: null };
@@ -3066,12 +3097,13 @@ export interface MarketCipherOutput {
 }
 
 export function calcMarketCipherEngine(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   n1 = 9,
   n2 = 12
 ): MarketCipherOutput {
+  const candles = filterValidCandles(rawCandles);
   const n = candles.length;
-  if (n < 12) {
+  if (n < 20) {
     return { points: [], latestWt1: 0, latestWt2: 0, latestMoneyFlow: 0 };
   }
 
@@ -3174,12 +3206,13 @@ export interface CvdFootprintSummary {
 }
 
 export function calcCvdFootprintEngine(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   liveDeltaMap?: Map<number, LiveTickDeltaEntry>
 ): CvdFootprintSummary {
+  const candles = filterValidCandles(rawCandles);
   const n = candles.length;
   const imbalanceByTime = new Map<number, 'BUY' | 'SELL'>();
-  if (n === 0) {
+  if (n < 20) {
     return {
       points: [],
       imbalanceByTime,
@@ -3425,9 +3458,10 @@ function aggregateBarsBySeconds(candles: TerminalCandle[], bucketSec: number): T
 }
 
 export function calcLiquidityMagnetZones(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   precision: number
 ): LiquidityMagnetPool[] {
+  const candles = filterValidCandles(rawCandles);
   const n = candles.length;
   if (n < 24) return [];
   const atr = Math.max(1e-6, calcAtr14Value(candles));
@@ -3531,10 +3565,11 @@ export function calcLiquidityMagnetZones(
 }
 
 export function calcHtfKeyZones(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   timeframe: string,
   precision: number
 ): HtfKeyZoneItem[] {
+  const candles = filterValidCandles(rawCandles);
   if (candles.length < 24) return [];
   const currentPrice = candles[candles.length - 1].close;
   const isAlreadyHtf = timeframe === '1h' || timeframe === '4h' || timeframe === '1d';
@@ -3633,10 +3668,11 @@ export function calcHtfKeyZones(
 }
 
 export function calcPredictiveBiasSummary(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   htfSummary: HtfTrendSummary | null,
   precision: number
 ): PredictiveBiasSummary {
+  const candles = filterValidCandles(rawCandles);
   if (candles.length < 20) {
     return {
       shortTermBias: 'NEUTRAL',
@@ -3716,7 +3752,8 @@ export function calcPredictiveBiasSummary(
   };
 }
 
-export function calcOrbAndExhaustion(candles: TerminalCandle[]): OrbExhaustionOutput {
+export function calcOrbAndExhaustion(rawCandles: TerminalCandle[]): OrbExhaustionOutput {
+  const candles = filterValidCandles(rawCandles);
   const n = candles.length;
   if (n < 20) {
     return {
@@ -3856,12 +3893,13 @@ export interface RsiDivergenceItem {
 }
 
 export function calcRsiDivergenceEngine(
-  candles: TerminalCandle[],
+  rawCandles: TerminalCandle[],
   rsiPeriod = 14,
   pivotLen = 4
 ): RsiDivergenceItem[] {
+  const candles = filterValidCandles(rawCandles);
   const n = candles.length;
-  if (n < rsiPeriod + pivotLen * 2 + 6) return [];
+  if (n < Math.max(20, rsiPeriod + pivotLen * 2 + 6)) return [];
 
   const rsiSeries = calcRsiSeries(candles, rsiPeriod);
   if (rsiSeries.length === 0) return [];

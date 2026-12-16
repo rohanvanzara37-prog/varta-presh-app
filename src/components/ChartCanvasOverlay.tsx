@@ -13,6 +13,7 @@ import {
   calcSupertrendSeries,
   calcVwapBandsSeries,
   computeVisibleVolumeProfile,
+  filterValidCandles,
   type ChartStructureOverlayData,
   type CvdFootprintSummary,
   type HtfKeyZoneItem,
@@ -301,8 +302,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       indicatorSettings = DEFAULT_CHART_INDICATOR_SETTINGS,
     } = propsRef.current;
 
-    const candles =
+    const rawCandles =
       candlesRef?.current && candlesRef.current.length > 0 ? candlesRef.current : candlesProp;
+    const candles = filterValidCandles(rawCandles);
     const activeLivePrice = livePriceRef?.current ?? livePrice;
     const activeBullTick = isBullTickRef?.current ?? isBullTick;
     const indCfg = indicatorSettings ?? DEFAULT_CHART_INDICATOR_SETTINGS;
@@ -604,11 +606,12 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     placedBoxes.push({ x1: 0, y1: Math.max(0, height - 58), x2: Math.min(width - 40, 165), y2: height });
 
     if (!focusMode) {
+      try {
       const latestCandle = candles.length > 0 ? candles[candles.length - 1] : null;
       const seriesCacheKey = `${symbol}:${timeframe}:${candles.length}:${latestCandle?.time ?? 0}:${latestCandle?.high ?? 0}:${latestCandle?.low ?? 0}:${latestCandle?.close ?? 0}`;
 
       // 0. ICT Killzones & Previous Session High/Low (Asian 00-05, London 08-11, NY 13-16 UTC)
-      if (showKillzones && candles.length >= 6 && timeframe !== '1d' && timeframe !== '1w') {
+      if (showKillzones && candles.length >= 20 && timeframe !== '1d' && timeframe !== '1w') {
         const range = ts.getVisibleLogicalRange();
         const fromIdx = range ? Math.max(0, Math.floor(range.from) - 10) : Math.max(0, candles.length - 180);
         const toIdx = range ? Math.min(candles.length - 1, Math.ceil(range.to) + 4) : candles.length - 1;
@@ -1513,7 +1516,7 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
       }
 
       // 2. Visible Range Volume Profile (VPVR: 24-bucket blue/yellow bars, solid red POC, dashed VAH/VAL)
-      if (showVolumeProfile && candles.length > 0) {
+      if (showVolumeProfile && candles.length >= 20) {
         const range = ts.getVisibleLogicalRange();
         const fromIdx = range ? Math.max(0, Math.floor(range.from)) : 0;
         const toIdx = range ? Math.min(candles.length - 1, Math.ceil(range.to)) : candles.length - 1;
@@ -3080,6 +3083,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
             );
           }
         }
+      }
+      } catch (overlayErr) {
+        console.warn('[TREDAURA Overlay] Guarded indicator exception:', overlayErr);
       }
     }
 

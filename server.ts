@@ -9,7 +9,6 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   ALLOWED_KLINE_INTERVALS,
-  FRIDAY_REAL_CLOSE_GOLD,
   INTERVAL_SECONDS,
   KLINE_SYMBOL_MAP,
   fetchAllTimePaginatedKlines,
@@ -53,6 +52,10 @@ interface LiveMarketsPayload {
 }
 
 let marketsCache: { expiresAt: number; payload: LiveMarketsPayload } | null = null;
+const lastKnownMarketAssets = new Map<
+  string,
+  { livePrice: number; changePct24h: number; provider: string }
+>();
 
 async function fetchJsonWithTimeout<T>(url: string, ms = 4500, headers?: Record<string, string>): Promise<T | null> {
   const controller = new AbortController();
@@ -212,36 +215,53 @@ async function getLiveMarketsPayload(): Promise<LiveMarketsPayload> {
       fetchYahooQuote('CL=F'),
     ]);
 
+  const cachedPx = (id: string) => lastKnownMarketAssets.get(id)?.livePrice ?? 0;
+  const cachedPct = (id: string) => lastKnownMarketAssets.get(id)?.changePct24h ?? 0;
+
   const xauMarketOpen = isServerXauMarketOpen();
-  const xauUsd = !xauMarketOpen
-    ? spotGoldInfo?.price ?? getKnownGoldSpotCloseFallback() ?? FRIDAY_REAL_CLOSE_GOLD
-    : spotGoldInfo?.price ?? xauYQuote?.price ?? FRIDAY_REAL_CLOSE_GOLD;
-  recordKnownGoldSpotPrice(xauUsd);
-  const xagUsd =
+  const xauRaw = !xauMarketOpen
+    ? spotGoldInfo?.price ?? getKnownGoldSpotCloseFallback() ?? xauYQuote?.price ?? cachedPx('xauusd')
+    : spotGoldInfo?.price ?? xauYQuote?.price ?? cachedPx('xauusd');
+  const xauUsd = Number.isFinite(xauRaw) && xauRaw > 0 ? Number(xauRaw.toFixed(2)) : 0;
+  if (xauUsd > 0) recordKnownGoldSpotPrice(xauUsd);
+
+  const xagRaw =
     typeof xagRes?.price === 'number' && xagRes.price > 5
       ? Number(xagRes.price.toFixed(2))
-      : xagYQuote?.price ?? 31.42;
-  const eurUsd = sqEur ?? eurYQuote?.price ?? 1.085;
+      : xagYQuote?.price ?? cachedPx('xagusd');
+  const xagUsd = Number.isFinite(xagRaw) && xagRaw > 0 ? Number(xagRaw.toFixed(2)) : 0;
+
+  const eurRaw = sqEur ?? eurYQuote?.price ?? cachedPx('eurusd');
+  const eurUsd = Number.isFinite(eurRaw) && eurRaw > 0 ? Number(eurRaw.toFixed(4)) : 0;
 
   const btcFromBin = binanceCrypto.BTCUSDT?.price;
   const btcFromCg = cgRes?.bitcoin?.usd;
   const btcFromCb = Number(btcCbRes?.data?.amount);
-  const btcUsd =
+  const btcRaw =
     typeof btcFromBin === 'number' && btcFromBin > 100
       ? Number(btcFromBin.toFixed(2))
       : typeof btcFromCg === 'number' && btcFromCg > 100
         ? Number(btcFromCg.toFixed(2))
         : Number.isFinite(btcFromCb) && btcFromCb > 100
           ? Number(btcFromCb.toFixed(2))
-          : 47768.0;
+          : cachedPx('btcusd');
+  const btcUsd = Number.isFinite(btcRaw) && btcRaw > 0 ? Number(btcRaw.toFixed(2)) : 0;
 
-  const ethUsd = Number((binanceCrypto.ETHUSDT?.price ?? cgRes?.ethereum?.usd ?? 1580.0).toFixed(2));
-  const solUsd = Number((binanceCrypto.SOLUSDT?.price ?? cgRes?.solana?.usd ?? 95.0).toFixed(2));
-  const bnbUsd = Number((binanceCrypto.BNBUSDT?.price ?? cgRes?.binancecoin?.usd ?? 380.0).toFixed(2));
-  const xrpUsd = Number((binanceCrypto.XRPUSDT?.price ?? cgRes?.ripple?.usd ?? 0.62).toFixed(4));
-  const sp500Val = sp500Quote?.price ?? 5980.0;
-  const us30Val = us30Quote?.price ?? 44250.0;
-  const oilVal = oilQuote?.price ?? 71.25;
+  const ethRaw = binanceCrypto.ETHUSDT?.price ?? cgRes?.ethereum?.usd ?? cachedPx('ethusd');
+  const ethUsd = Number.isFinite(ethRaw) && ethRaw > 0 ? Number(ethRaw.toFixed(2)) : 0;
+
+  const solRaw = binanceCrypto.SOLUSDT?.price ?? cgRes?.solana?.usd ?? cachedPx('solusd');
+  const solUsd = Number.isFinite(solRaw) && solRaw > 0 ? Number(solRaw.toFixed(2)) : 0;
+
+  const bnbRaw = binanceCrypto.BNBUSDT?.price ?? cgRes?.binancecoin?.usd ?? cachedPx('bnbusd');
+  const bnbUsd = Number.isFinite(bnbRaw) && bnbRaw > 0 ? Number(bnbRaw.toFixed(2)) : 0;
+
+  const xrpRaw = binanceCrypto.XRPUSDT?.price ?? cgRes?.ripple?.usd ?? cachedPx('xrpusd');
+  const xrpUsd = Number.isFinite(xrpRaw) && xrpRaw > 0 ? Number(xrpRaw.toFixed(4)) : 0;
+
+  const sp500Val = sp500Quote?.price ?? cachedPx('us500');
+  const us30Val = us30Quote?.price ?? cachedPx('us30');
+  const oilVal = oilQuote?.price ?? cachedPx('usoil');
 
   const anyLive = Boolean(
     spotGoldInfo?.price ||
@@ -251,8 +271,187 @@ async function getLiveMarketsPayload(): Promise<LiveMarketsPayload> {
       cgRes?.bitcoin?.usd ||
       btcCbRes?.data?.amount ||
       sp500Quote ||
-      oilQuote
+      us30Quote ||
+      oilQuote ||
+      sqEur ||
+      eurYQuote
   );
+
+  const assets: LiveMarketsPayload['assets'] = [
+    {
+      id: 'xauusd',
+      tvSymbol: 'OANDA:XAUUSD',
+      displayPair: 'XAU/USD',
+      name: 'Gold Spot (Troy Oz)',
+      category: 'Metals',
+      livePrice: xauUsd,
+      changePct24h: xauYQuote?.changePct ?? cachedPct('xauusd'),
+      provider: !xauMarketOpen
+        ? 'Market Closed (Fri Close)'
+        : spotGoldInfo?.provider === 'swissquote'
+          ? 'Swissquote Spot'
+          : spotGoldInfo?.provider === 'oanda'
+            ? 'OANDA Spot'
+            : spotGoldInfo?.provider === 'gold-api'
+              ? 'Gold-API Spot'
+              : xauYQuote
+                ? 'COMEX Live'
+                : lastKnownMarketAssets.get('xauusd')?.provider ?? 'Feed Syncing',
+      unitLabel: 'oz',
+    },
+    {
+      id: 'btcusd',
+      tvSymbol: 'BINANCE:BTCUSDT',
+      displayPair: 'BTC/USD',
+      name: 'Bitcoin',
+      category: 'Crypto',
+      livePrice: btcUsd,
+      changePct24h: Number(
+        (binanceCrypto.BTCUSDT?.pct ?? cgRes?.bitcoin?.usd_24h_change ?? cachedPct('btcusd')).toFixed(2)
+      ),
+      provider: binanceCrypto.BTCUSDT
+        ? 'Binance Live'
+        : cgRes?.bitcoin?.usd
+          ? 'CoinGecko Live'
+          : btcCbRes?.data?.amount
+            ? 'Coinbase Live'
+            : lastKnownMarketAssets.get('btcusd')?.provider ?? 'Feed Syncing',
+    },
+    {
+      id: 'ethusd',
+      tvSymbol: 'BINANCE:ETHUSDT',
+      displayPair: 'ETH/USD',
+      name: 'Ethereum',
+      category: 'Crypto',
+      livePrice: ethUsd,
+      changePct24h: Number(
+        (binanceCrypto.ETHUSDT?.pct ?? cgRes?.ethereum?.usd_24h_change ?? cachedPct('ethusd')).toFixed(2)
+      ),
+      provider: binanceCrypto.ETHUSDT
+        ? 'Binance Live'
+        : cgRes?.ethereum?.usd
+          ? 'CoinGecko Live'
+          : lastKnownMarketAssets.get('ethusd')?.provider ?? 'Feed Syncing',
+    },
+    {
+      id: 'us500',
+      tvSymbol: 'FOREXCOM:SPXUSD',
+      displayPair: 'S&P 500',
+      name: 'S&P 500 Index (US500)',
+      category: 'Indices',
+      livePrice: sp500Val,
+      changePct24h: sp500Quote?.changePct ?? cachedPct('us500'),
+      provider: sp500Quote ? 'US Market Live' : lastKnownMarketAssets.get('us500')?.provider ?? 'Feed Syncing',
+    },
+    {
+      id: 'us30',
+      tvSymbol: 'TVC:DJI',
+      displayPair: 'US30',
+      name: 'Dow Jones 30 (US30)',
+      category: 'Indices',
+      livePrice: us30Val,
+      changePct24h: us30Quote?.changePct ?? cachedPct('us30'),
+      provider: us30Quote ? 'US Market Live' : lastKnownMarketAssets.get('us30')?.provider ?? 'Feed Syncing',
+    },
+    {
+      id: 'usoil',
+      tvSymbol: 'TVC:USOIL',
+      displayPair: 'US OIL',
+      name: 'WTI Crude Oil (bbl)',
+      category: 'Commodities',
+      livePrice: oilVal,
+      changePct24h: oilQuote?.changePct ?? cachedPct('usoil'),
+      provider: oilQuote ? 'NYMEX Live' : lastKnownMarketAssets.get('usoil')?.provider ?? 'Feed Syncing',
+      unitLabel: 'bbl',
+    },
+    {
+      id: 'solusd',
+      tvSymbol: 'BINANCE:SOLUSDT',
+      displayPair: 'SOL/USD',
+      name: 'Solana',
+      category: 'Crypto',
+      livePrice: solUsd,
+      changePct24h: Number(
+        (binanceCrypto.SOLUSDT?.pct ?? cgRes?.solana?.usd_24h_change ?? cachedPct('solusd')).toFixed(2)
+      ),
+      provider: binanceCrypto.SOLUSDT
+        ? 'Binance Live'
+        : cgRes?.solana?.usd
+          ? 'CoinGecko Live'
+          : lastKnownMarketAssets.get('solusd')?.provider ?? 'Feed Syncing',
+    },
+    {
+      id: 'bnbusd',
+      tvSymbol: 'BINANCE:BNBUSDT',
+      displayPair: 'BNB/USD',
+      name: 'BNB',
+      category: 'Crypto',
+      livePrice: bnbUsd,
+      changePct24h: Number(
+        (binanceCrypto.BNBUSDT?.pct ?? cgRes?.binancecoin?.usd_24h_change ?? cachedPct('bnbusd')).toFixed(2)
+      ),
+      provider: binanceCrypto.BNBUSDT
+        ? 'Binance Live'
+        : cgRes?.binancecoin?.usd
+          ? 'CoinGecko Live'
+          : lastKnownMarketAssets.get('bnbusd')?.provider ?? 'Feed Syncing',
+    },
+    {
+      id: 'xrpusd',
+      tvSymbol: 'BINANCE:XRPUSDT',
+      displayPair: 'XRP/USD',
+      name: 'Ripple XRP',
+      category: 'Crypto',
+      livePrice: xrpUsd,
+      changePct24h: Number(
+        (binanceCrypto.XRPUSDT?.pct ?? cgRes?.ripple?.usd_24h_change ?? cachedPct('xrpusd')).toFixed(2)
+      ),
+      provider: binanceCrypto.XRPUSDT
+        ? 'Binance Live'
+        : cgRes?.ripple?.usd
+          ? 'CoinGecko Live'
+          : lastKnownMarketAssets.get('xrpusd')?.provider ?? 'Feed Syncing',
+    },
+    {
+      id: 'eurusd',
+      tvSymbol: 'FX:EURUSD',
+      displayPair: 'EUR/USD',
+      name: 'Euro / US Dollar',
+      category: 'Forex',
+      livePrice: eurUsd,
+      changePct24h: eurYQuote?.changePct ?? cachedPct('eurusd'),
+      provider: sqEur
+        ? 'Swissquote Spot'
+        : eurYQuote
+          ? 'FX Live'
+          : lastKnownMarketAssets.get('eurusd')?.provider ?? 'Feed Syncing',
+    },
+    {
+      id: 'xagusd',
+      tvSymbol: 'OANDA:XAGUSD',
+      displayPair: 'XAG/USD',
+      name: 'Silver Spot (Troy Oz)',
+      category: 'Metals',
+      livePrice: xagUsd,
+      changePct24h: xagYQuote?.changePct ?? cachedPct('xagusd'),
+      provider: xagRes?.price
+        ? 'Gold-API Spot'
+        : xagYQuote
+          ? 'COMEX Live'
+          : lastKnownMarketAssets.get('xagusd')?.provider ?? 'Feed Syncing',
+      unitLabel: 'oz',
+    },
+  ];
+
+  for (const a of assets) {
+    if (a.livePrice > 0) {
+      lastKnownMarketAssets.set(a.id, {
+        livePrice: a.livePrice,
+        changePct24h: a.changePct24h,
+        provider: a.provider,
+      });
+    }
+  }
 
   const payload: LiveMarketsPayload = {
     updatedAt: new Date().toISOString(),
@@ -260,131 +459,7 @@ async function getLiveMarketsPayload(): Promise<LiveMarketsPayload> {
     xauUsd,
     xagUsd,
     btcUsd,
-    assets: [
-      {
-        id: 'xauusd',
-        tvSymbol: 'OANDA:XAUUSD',
-        displayPair: 'XAU/USD',
-        name: 'Gold Spot (Troy Oz)',
-        category: 'Metals',
-        livePrice: xauUsd,
-        changePct24h: xauYQuote?.changePct ?? 0.64,
-        provider: !xauMarketOpen
-          ? 'Market Closed (Fri Close)'
-          : spotGoldInfo?.provider === 'swissquote'
-            ? 'Swissquote Spot'
-            : spotGoldInfo?.provider === 'oanda'
-              ? 'OANDA Spot'
-              : spotGoldInfo?.provider === 'gold-api'
-                ? 'Gold-API Spot'
-                : xauYQuote
-                  ? 'COMEX Live'
-                  : 'Bullion Snapshot',
-        unitLabel: 'oz',
-      },
-      {
-        id: 'btcusd',
-        tvSymbol: 'BINANCE:BTCUSDT',
-        displayPair: 'BTC/USD',
-        name: 'Bitcoin',
-        category: 'Crypto',
-        livePrice: btcUsd,
-        changePct24h: Number((binanceCrypto.BTCUSDT?.pct ?? cgRes?.bitcoin?.usd_24h_change ?? 0).toFixed(2)),
-        provider: binanceCrypto.BTCUSDT ? 'Binance Live' : cgRes?.bitcoin?.usd ? 'CoinGecko Live' : btcCbRes?.data?.amount ? 'Coinbase Live' : 'Crypto Snapshot',
-      },
-      {
-        id: 'ethusd',
-        tvSymbol: 'BINANCE:ETHUSDT',
-        displayPair: 'ETH/USD',
-        name: 'Ethereum',
-        category: 'Crypto',
-        livePrice: ethUsd,
-        changePct24h: Number((binanceCrypto.ETHUSDT?.pct ?? cgRes?.ethereum?.usd_24h_change ?? 0).toFixed(2)),
-        provider: binanceCrypto.ETHUSDT ? 'Binance Live' : cgRes?.ethereum?.usd ? 'CoinGecko Live' : 'Crypto Snapshot',
-      },
-      {
-        id: 'us500',
-        tvSymbol: 'FOREXCOM:SPXUSD',
-        displayPair: 'S&P 500',
-        name: 'S&P 500 Index (US500)',
-        category: 'Indices',
-        livePrice: sp500Val,
-        changePct24h: sp500Quote?.changePct ?? 0.45,
-        provider: sp500Quote ? 'US Market Live' : 'Index Snapshot',
-      },
-      {
-        id: 'us30',
-        tvSymbol: 'TVC:DJI',
-        displayPair: 'US30',
-        name: 'Dow Jones 30 (US30)',
-        category: 'Indices',
-        livePrice: us30Val,
-        changePct24h: us30Quote?.changePct ?? 0.38,
-        provider: us30Quote ? 'US Market Live' : 'Index Snapshot',
-      },
-      {
-        id: 'usoil',
-        tvSymbol: 'TVC:USOIL',
-        displayPair: 'US OIL',
-        name: 'WTI Crude Oil (bbl)',
-        category: 'Commodities',
-        livePrice: oilVal,
-        changePct24h: oilQuote?.changePct ?? -0.35,
-        provider: oilQuote ? 'NYMEX Live' : 'Oil Snapshot',
-        unitLabel: 'bbl',
-      },
-      {
-        id: 'solusd',
-        tvSymbol: 'BINANCE:SOLUSDT',
-        displayPair: 'SOL/USD',
-        name: 'Solana',
-        category: 'Crypto',
-        livePrice: solUsd,
-        changePct24h: Number((binanceCrypto.SOLUSDT?.pct ?? cgRes?.solana?.usd_24h_change ?? 0).toFixed(2)),
-        provider: binanceCrypto.SOLUSDT ? 'Binance Live' : cgRes?.solana?.usd ? 'CoinGecko Live' : 'Crypto Snapshot',
-      },
-      {
-        id: 'bnbusd',
-        tvSymbol: 'BINANCE:BNBUSDT',
-        displayPair: 'BNB/USD',
-        name: 'BNB',
-        category: 'Crypto',
-        livePrice: bnbUsd,
-        changePct24h: Number((binanceCrypto.BNBUSDT?.pct ?? cgRes?.binancecoin?.usd_24h_change ?? 0).toFixed(2)),
-        provider: binanceCrypto.BNBUSDT ? 'Binance Live' : cgRes?.binancecoin?.usd ? 'CoinGecko Live' : 'Crypto Snapshot',
-      },
-      {
-        id: 'xrpusd',
-        tvSymbol: 'BINANCE:XRPUSDT',
-        displayPair: 'XRP/USD',
-        name: 'Ripple XRP',
-        category: 'Crypto',
-        livePrice: xrpUsd,
-        changePct24h: Number((binanceCrypto.XRPUSDT?.pct ?? cgRes?.ripple?.usd_24h_change ?? 0).toFixed(2)),
-        provider: binanceCrypto.XRPUSDT ? 'Binance Live' : cgRes?.ripple?.usd ? 'CoinGecko Live' : 'Crypto Snapshot',
-      },
-      {
-        id: 'eurusd',
-        tvSymbol: 'FX:EURUSD',
-        displayPair: 'EUR/USD',
-        name: 'Euro / US Dollar',
-        category: 'Forex',
-        livePrice: eurUsd,
-        changePct24h: eurYQuote?.changePct ?? 0.14,
-        provider: sqEur ? 'Swissquote Spot' : eurYQuote ? 'FX Live' : 'FX Snapshot',
-      },
-      {
-        id: 'xagusd',
-        tvSymbol: 'OANDA:XAGUSD',
-        displayPair: 'XAG/USD',
-        name: 'Silver Spot (Troy Oz)',
-        category: 'Metals',
-        livePrice: xagUsd,
-        changePct24h: xagYQuote?.changePct ?? 0.42,
-        provider: xagRes?.price ? 'Gold-API Spot' : xagYQuote ? 'COMEX Live' : 'Bullion Snapshot',
-        unitLabel: 'oz',
-      },
-    ],
+    assets,
   };
 
   marketsCache = {
@@ -1608,18 +1683,23 @@ async function startServer() {
     };
 
     if (!isServerMarketOpen('XAUUSD')) {
-      const closedGoldPx = getKnownGoldSpotCloseFallback() ?? quotes['XAUUSD']?.price ?? FRIDAY_REAL_CLOSE_GOLD;
-      const closedGoldPct = quotes['XAUUSD']?.changePct24h ?? 0;
-      quotes['XAUUSD'] = {
-        price: closedGoldPx,
-        changePct24h: closedGoldPct,
-        changePts24h:
-          quotes['XAUUSD']?.changePts24h ??
-          (closedGoldPct !== 0 && 100 + closedGoldPct !== 0
-            ? Number((closedGoldPx * (closedGoldPct / (100 + closedGoldPct))).toFixed(2))
-            : 0),
-        volume24h: quotes['XAUUSD']?.volume24h,
-      };
+      const closedGoldPx =
+        getKnownGoldSpotCloseFallback() ??
+        quotes['XAUUSD']?.price ??
+        lastKnownMarketAssets.get('xauusd')?.livePrice;
+      if (typeof closedGoldPx === 'number' && closedGoldPx > 0) {
+        const closedGoldPct = quotes['XAUUSD']?.changePct24h ?? 0;
+        quotes['XAUUSD'] = {
+          price: closedGoldPx,
+          changePct24h: closedGoldPct,
+          changePts24h:
+            quotes['XAUUSD']?.changePts24h ??
+            (closedGoldPct !== 0 && 100 + closedGoldPct !== 0
+              ? Number((closedGoldPx * (closedGoldPct / (100 + closedGoldPct))).toFixed(2))
+              : 0),
+          volume24h: quotes['XAUUSD']?.volume24h,
+        };
+      }
     }
 
     const updatedAt = new Date().toISOString();
@@ -1755,7 +1835,14 @@ async function startServer() {
     try {
       if (!isServerXauMarketOpen()) {
         const closedSpot = await fetchLiveGoldCfdPriceWithProvider();
-        const mid = closedSpot?.price ?? getKnownGoldSpotCloseFallback() ?? FRIDAY_REAL_CLOSE_GOLD;
+        const mid =
+          closedSpot?.price ??
+          getKnownGoldSpotCloseFallback() ??
+          lastKnownMarketAssets.get('xauusd')?.livePrice;
+        if (!mid || !Number.isFinite(mid) || mid <= 0) {
+          res.status(502).json({ error: 'Unable to fetch closed spot gold price.' });
+          return;
+        }
         res.json({
           symbol: 'XAUUSD',
           bid: closedSpot?.bid ?? Number((mid - 0.14).toFixed(2)),
@@ -3261,19 +3348,16 @@ async function startServer() {
         paxgBasisCalibrated = true;
       }
       if (seedRes.candles.length > 0 && !hub.disposed) {
-        let last = { ...seedRes.candles[seedRes.candles.length - 1] };
+        const last = { ...seedRes.candles[seedRes.candles.length - 1] };
         const usedProxyFeed = seedRes.source.includes('paxg') || seedRes.source.includes('yahoo');
-        if (!marketOpen && hub.symbol === 'XAUUSD' && usedProxyFeed) {
-          const targetFri = getKnownGoldSpotCloseFallback() ?? FRIDAY_REAL_CLOSE_GOLD;
+        const targetFri = getKnownGoldSpotCloseFallback();
+        if (!marketOpen && hub.symbol === 'XAUUSD' && usedProxyFeed && targetFri && targetFri > 0) {
           const delta = Number((targetFri - last.close).toFixed(2));
           if (Math.abs(delta) > 0.005 && Math.abs(delta) < targetFri * 0.25) {
-            last = {
-              ...last,
-              open: Number((last.open + delta).toFixed(2)),
-              high: Number((last.high + delta).toFixed(2)),
-              low: Number((last.low + delta).toFixed(2)),
-              close: targetFri,
-            };
+            last.open = Number((last.open + delta).toFixed(2));
+            last.high = Number((last.high + delta).toFixed(2));
+            last.low = Number((last.low + delta).toFixed(2));
+            last.close = targetFri;
           }
         }
         hub.lastBar = last;

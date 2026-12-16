@@ -7,11 +7,13 @@ export interface XauSpotResult {
   updatedAt: string;
 }
 
-const FALLBACK_XAU_USD = 3729.28;
+let lastKnownXauSpot: { priceUsd: number; provider: string } | null = null;
+let lastKnownBtcSpot: { priceUsd: number; provider: string } | null = null;
+let lastKnownMarketsSnapshot: LiveMarketsSnapshot | null = null;
 
 /**
  * Fetches real live XAU/USD spot gold price from public CORS-friendly APIs.
- * Falls back cleanly to a baseline snapshot if network access is restricted.
+ * Uses last verified live quote if upstream is temporarily unavailable.
  */
 export async function fetchRealXauGoldPrice(): Promise<XauSpotResult> {
   const nowLabel = new Date().toLocaleTimeString([], {
@@ -38,10 +40,13 @@ export async function fetchRealXauGoldPrice(): Promise<XauSpotResult> {
             ? (data.bid + data.ask) * 0.5
             : NaN;
       if (Number.isFinite(px) && px > 500 && px < 15000) {
+        const rounded = Number(px.toFixed(2));
+        const prov = data.provider || 'Spot FX Feed';
+        lastKnownXauSpot = { priceUsd: rounded, provider: prov };
         return {
-          priceUsd: Number(px.toFixed(2)),
+          priceUsd: rounded,
           source: 'live',
-          provider: data.provider || 'Spot FX Feed',
+          provider: prov,
           updatedAt: nowLabel,
         };
       }
@@ -76,8 +81,10 @@ export async function fetchRealXauGoldPrice(): Promise<XauSpotResult> {
         }
       }
       if (bestMid !== null && Number.isFinite(bestMid)) {
+        const rounded = Number(bestMid.toFixed(2));
+        lastKnownXauSpot = { priceUsd: rounded, provider: 'Swissquote Spot' };
         return {
-          priceUsd: Number(bestMid.toFixed(2)),
+          priceUsd: rounded,
           source: 'live',
           provider: 'Swissquote Spot',
           updatedAt: nowLabel,
@@ -100,8 +107,10 @@ export async function fetchRealXauGoldPrice(): Promise<XauSpotResult> {
     if (res.ok) {
       const data = (await res.json()) as { price?: number };
       if (typeof data?.price === 'number' && data.price > 500 && data.price < 15000) {
+        const rounded = Number(data.price.toFixed(2));
+        lastKnownXauSpot = { priceUsd: rounded, provider: 'Gold-API Spot' };
         return {
-          priceUsd: Number(data.price.toFixed(2)),
+          priceUsd: rounded,
           source: 'live',
           provider: 'Gold-API Spot',
           updatedAt: nowLabel,
@@ -126,8 +135,10 @@ export async function fetchRealXauGoldPrice(): Promise<XauSpotResult> {
       const data = (await res.json()) as { xau?: { usd?: number } };
       const usdVal = data?.xau?.usd;
       if (typeof usdVal === 'number' && usdVal > 500 && usdVal < 15000) {
+        const rounded = Number(usdVal.toFixed(2));
+        lastKnownXauSpot = { priceUsd: rounded, provider: 'Global Bullion Feed' };
         return {
-          priceUsd: Number(usdVal.toFixed(2)),
+          priceUsd: rounded,
           source: 'live',
           provider: 'Global Bullion Feed',
           updatedAt: nowLabel,
@@ -135,13 +146,13 @@ export async function fetchRealXauGoldPrice(): Promise<XauSpotResult> {
       }
     }
   } catch {
-    // Fall back to snapshot
+    // Fall back to last cached live quote
   }
 
   return {
-    priceUsd: FALLBACK_XAU_USD,
+    priceUsd: lastKnownXauSpot?.priceUsd ?? 0,
     source: 'snapshot',
-    provider: 'Spot Snapshot',
+    provider: lastKnownXauSpot ? lastKnownXauSpot.provider : 'Feed Syncing',
     updatedAt: nowLabel,
   };
 }
@@ -153,10 +164,8 @@ export interface BtcSpotResult {
   updatedAt: string;
 }
 
-const FALLBACK_BTC_USD = 47768;
-
 /**
- * Fetches live BTC/USD spot price from Binance/Bybit/Coinbase with safe fallback.
+ * Fetches live BTC/USD spot price from Binance/Bybit/Coinbase with last-verified cache.
  */
 export async function fetchRealBtcPrice(): Promise<BtcSpotResult> {
   const nowLabel = new Date().toLocaleTimeString([], {
@@ -180,8 +189,10 @@ export async function fetchRealBtcPrice(): Promise<BtcSpotResult> {
         const bid = Number(json?.bidPrice);
         const ask = Number(json?.askPrice);
         if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 100 && ask >= bid) {
+          const rounded = Number(((bid + ask) * 0.5).toFixed(2));
+          lastKnownBtcSpot = { priceUsd: rounded, provider: 'Binance Spot' };
           return {
-            priceUsd: Number(((bid + ask) * 0.5).toFixed(2)),
+            priceUsd: rounded,
             source: 'live',
             provider: 'Binance Spot',
             updatedAt: nowLabel,
@@ -216,8 +227,10 @@ export async function fetchRealBtcPrice(): Promise<BtcSpotResult> {
             ? (bid + ask) * 0.5
             : last;
         if (Number.isFinite(px) && px > 100) {
+          const rounded = Number(px.toFixed(2));
+          lastKnownBtcSpot = { priceUsd: rounded, provider: 'Bybit Spot' };
           return {
-            priceUsd: Number(px.toFixed(2)),
+            priceUsd: rounded,
             source: 'live',
             provider: 'Bybit Spot',
             updatedAt: nowLabel,
@@ -242,8 +255,10 @@ export async function fetchRealBtcPrice(): Promise<BtcSpotResult> {
       const json = (await res.json()) as { data?: { amount?: string } };
       const parsed = Number(json?.data?.amount);
       if (Number.isFinite(parsed) && parsed > 100) {
+        const rounded = Number(parsed.toFixed(2));
+        lastKnownBtcSpot = { priceUsd: rounded, provider: 'Coinbase Spot' };
         return {
-          priceUsd: Number(parsed.toFixed(2)),
+          priceUsd: rounded,
           source: 'live',
           provider: 'Coinbase Spot',
           updatedAt: nowLabel,
@@ -268,8 +283,10 @@ export async function fetchRealBtcPrice(): Promise<BtcSpotResult> {
       const data = (await res.json()) as { btc?: { usd?: number } };
       const usdVal = data?.btc?.usd;
       if (typeof usdVal === 'number' && usdVal > 1000) {
+        const rounded = Number(usdVal.toFixed(2));
+        lastKnownBtcSpot = { priceUsd: rounded, provider: 'Global Crypto Feed' };
         return {
-          priceUsd: Number(usdVal.toFixed(2)),
+          priceUsd: rounded,
           source: 'live',
           provider: 'Global Crypto Feed',
           updatedAt: nowLabel,
@@ -277,13 +294,13 @@ export async function fetchRealBtcPrice(): Promise<BtcSpotResult> {
       }
     }
   } catch {
-    // Fallback to snapshot
+    // Fallback to last cached live quote
   }
 
   return {
-    priceUsd: FALLBACK_BTC_USD,
+    priceUsd: lastKnownBtcSpot?.priceUsd ?? 0,
     source: 'snapshot',
-    provider: 'BTC Snapshot',
+    provider: lastKnownBtcSpot ? lastKnownBtcSpot.provider : 'Feed Syncing',
     updatedAt: nowLabel,
   };
 }
@@ -497,6 +514,7 @@ export async function fetchAllLiveMarkets(): Promise<LiveMarketsSnapshot> {
     if (res.ok) {
       const json = (await res.json()) as LiveMarketsSnapshot;
       if (Array.isArray(json.assets) && json.assets.length > 0) {
+        lastKnownMarketsSnapshot = json;
         return json;
       }
     }
@@ -504,14 +522,79 @@ export async function fetchAllLiveMarkets(): Promise<LiveMarketsSnapshot> {
     // Fallback to direct client-side public endpoints
   }
 
-  const [xau, btc] = await Promise.all([fetchRealXauGoldPrice(), fetchRealBtcPrice()]);
+  const fetchCrypto24h = async (): Promise<Record<string, { price: number; pct: number }>> => {
+    const syms = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'];
+    const param = encodeURIComponent(JSON.stringify(syms));
+    for (const url of [
+      `https://api.binance.com/api/v3/ticker/24hr?symbols=${param}`,
+      `https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${param}`,
+    ]) {
+      try {
+        const controller = new AbortController();
+        const t = setTimeout(() => controller.abort(), 3200);
+        const r = await fetch(url, { signal: controller.signal });
+        clearTimeout(t);
+        if (!r.ok) continue;
+        const rows = (await r.json()) as Array<{ symbol?: string; lastPrice?: string; priceChangePercent?: string }>;
+        if (Array.isArray(rows) && rows.length > 0) {
+          const map: Record<string, { price: number; pct: number }> = {};
+          for (const row of rows) {
+            const p = Number(row.lastPrice);
+            const pct = Number(row.priceChangePercent);
+            if (row.symbol && Number.isFinite(p) && p > 0) {
+              map[row.symbol] = { price: Number(p.toFixed(2)), pct: Number.isFinite(pct) ? Number(pct.toFixed(2)) : 0 };
+            }
+          }
+          if (Object.keys(map).length > 0) return map;
+        }
+      } catch {
+        // try next
+      }
+    }
+    return {};
+  };
 
-  return {
+  const fetchXagDirect = async (): Promise<number> => {
+    try {
+      const controller = new AbortController();
+      const t = setTimeout(() => controller.abort(), 3200);
+      const r = await fetch('https://api.gold-api.com/price/XAG', { signal: controller.signal });
+      clearTimeout(t);
+      if (r.ok) {
+        const j = (await r.json()) as { price?: number };
+        if (typeof j?.price === 'number' && j.price > 5) return Number(j.price.toFixed(2));
+      }
+    } catch {
+      // ignore
+    }
+    return 0;
+  };
+
+  const [xau, btc, cryptoMap, xagPrice] = await Promise.all([
+    fetchRealXauGoldPrice(),
+    fetchRealBtcPrice(),
+    fetchCrypto24h(),
+    fetchXagDirect(),
+  ]);
+
+  const prevPx = (id: string) =>
+    lastKnownMarketsSnapshot?.assets.find((a) => a.id === id)?.livePrice ?? 0;
+  const prevPct = (id: string) =>
+    lastKnownMarketsSnapshot?.assets.find((a) => a.id === id)?.changePct24h ?? 0;
+
+  const resolvedXau = xau.priceUsd > 0 ? xau.priceUsd : prevPx('xauusd');
+  const resolvedXag = xagPrice > 0 ? xagPrice : prevPx('xagusd');
+  const resolvedBtc = cryptoMap.BTCUSDT?.price ?? (btc.priceUsd > 0 ? btc.priceUsd : prevPx('btcusd'));
+  const resolvedEth = cryptoMap.ETHUSDT?.price ?? prevPx('ethusd');
+  const resolvedSol = cryptoMap.SOLUSDT?.price ?? prevPx('solusd');
+  const resolvedBnb = cryptoMap.BNBUSDT?.price ?? prevPx('bnbusd');
+
+  const snapshot: LiveMarketsSnapshot = {
     updatedAt: new Date().toISOString(),
-    source: xau.source === 'live' || btc.source === 'live' ? 'live' : 'snapshot',
-    xauUsd: xau.priceUsd,
-    xagUsd: 31.42,
-    btcUsd: btc.priceUsd,
+    source: xau.source === 'live' || btc.source === 'live' || Object.keys(cryptoMap).length > 0 ? 'live' : 'snapshot',
+    xauUsd: resolvedXau,
+    xagUsd: resolvedXag,
+    btcUsd: resolvedBtc,
     assets: [
       {
         id: 'xauusd',
@@ -519,8 +602,8 @@ export async function fetchAllLiveMarkets(): Promise<LiveMarketsSnapshot> {
         displayPair: 'XAU/USD',
         name: 'Gold Spot (Troy Oz)',
         category: 'Metals',
-        livePrice: xau.priceUsd,
-        changePct24h: 0.64,
+        livePrice: resolvedXau,
+        changePct24h: prevPct('xauusd'),
         provider: xau.provider,
         unitLabel: 'oz',
       },
@@ -530,9 +613,9 @@ export async function fetchAllLiveMarkets(): Promise<LiveMarketsSnapshot> {
         displayPair: 'XAG/USD',
         name: 'Silver Spot (Troy Oz)',
         category: 'Metals',
-        livePrice: 31.42,
-        changePct24h: 0.42,
-        provider: 'Bullion Snapshot',
+        livePrice: resolvedXag,
+        changePct24h: prevPct('xagusd'),
+        provider: xagPrice > 0 ? 'Gold-API Spot' : 'Feed Syncing',
         unitLabel: 'oz',
       },
       {
@@ -541,9 +624,9 @@ export async function fetchAllLiveMarkets(): Promise<LiveMarketsSnapshot> {
         displayPair: 'BTC/USD',
         name: 'Bitcoin',
         category: 'Crypto',
-        livePrice: btc.priceUsd,
-        changePct24h: 1.84,
-        provider: btc.provider,
+        livePrice: resolvedBtc,
+        changePct24h: cryptoMap.BTCUSDT?.pct ?? prevPct('btcusd'),
+        provider: cryptoMap.BTCUSDT ? 'Binance Live' : btc.provider,
       },
       {
         id: 'ethusd',
@@ -551,9 +634,9 @@ export async function fetchAllLiveMarkets(): Promise<LiveMarketsSnapshot> {
         displayPair: 'ETH/USD',
         name: 'Ethereum',
         category: 'Crypto',
-        livePrice: 3145.5,
-        changePct24h: 1.21,
-        provider: 'Crypto Snapshot',
+        livePrice: resolvedEth,
+        changePct24h: cryptoMap.ETHUSDT?.pct ?? prevPct('ethusd'),
+        provider: cryptoMap.ETHUSDT ? 'Binance Live' : 'Feed Syncing',
       },
       {
         id: 'solusd',
@@ -561,9 +644,9 @@ export async function fetchAllLiveMarkets(): Promise<LiveMarketsSnapshot> {
         displayPair: 'SOL/USD',
         name: 'Solana',
         category: 'Crypto',
-        livePrice: 218.4,
-        changePct24h: 2.75,
-        provider: 'Crypto Snapshot',
+        livePrice: resolvedSol,
+        changePct24h: cryptoMap.SOLUSDT?.pct ?? prevPct('solusd'),
+        provider: cryptoMap.SOLUSDT ? 'Binance Live' : 'Feed Syncing',
       },
       {
         id: 'bnbusd',
@@ -571,12 +654,18 @@ export async function fetchAllLiveMarkets(): Promise<LiveMarketsSnapshot> {
         displayPair: 'BNB/USD',
         name: 'BNB',
         category: 'Crypto',
-        livePrice: 624.8,
-        changePct24h: 0.92,
-        provider: 'Crypto Snapshot',
+        livePrice: resolvedBnb,
+        changePct24h: cryptoMap.BNBUSDT?.pct ?? prevPct('bnbusd'),
+        provider: cryptoMap.BNBUSDT ? 'Binance Live' : 'Feed Syncing',
       },
     ],
   };
+
+  if (snapshot.source === 'live') {
+    lastKnownMarketsSnapshot = snapshot;
+  }
+
+  return snapshot;
 }
 
 

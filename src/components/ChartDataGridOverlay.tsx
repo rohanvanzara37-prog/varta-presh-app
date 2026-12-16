@@ -7,7 +7,6 @@ interface ChartDataGridOverlayProps {
     low: string;
     close: string;
     range: string;
-    pips: string;
     point: { x: number; y: number };
   } | null;
   containerWidth?: number;
@@ -19,7 +18,7 @@ export const ChartDataGridOverlay: React.FC<ChartDataGridOverlayProps> = ({
 }) => {
   if (!crosshairData) return null;
 
-  const { open, high, low, close, range, pips, point } = crosshairData;
+  const { open, high, low, close, range, point } = crosshairData;
 
   return (
     <div

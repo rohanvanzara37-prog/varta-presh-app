@@ -116,7 +116,7 @@ export const DEFAULT_AUTO_DRAW_CONFIG: AutoDrawingConfig = {
   },
 };
 
-const AUTO_DRAW_CFG_KEY = 'tredaura_auto_drawings_cfg_v4';
+const AUTO_DRAW_CFG_KEY = 'tredaura_auto_drawings_cfg_v5';
 const AUTO_DRAW_EDITS_KEY = 'tredaura_auto_drawings_edits_v1';
 
 export function loadAutoDrawConfig(): AutoDrawingConfig {
@@ -194,11 +194,21 @@ export function buildEditableAutoDrawings(params: {
     overrides,
   } = params;
 
-  if (!config.enabled || candles.length === 0) return [];
+  if (!config.enabled || !candles || candles.length < 20) return [];
+
+  const validTail = candles.filter(
+    (c) =>
+      c &&
+      Number.isFinite(Number(c.time)) &&
+      Number.isFinite(c.high) &&
+      Number.isFinite(c.low) &&
+      Number.isFinite(c.close)
+  );
+  if (validTail.length < 20) return [];
 
   const items: AutoDrawingItem[] = [];
-  const latestBar = candles[candles.length - 1];
-  const firstVisibleTime = candles[Math.max(0, candles.length - 80)].time;
+  const latestBar = validTail[validTail.length - 1];
+  const firstVisibleTime = validTail[Math.max(0, validTail.length - 80)].time;
 
   const applyOverride = (base: AutoDrawingItem): AutoDrawingItem | null => {
     const ov = overrides[base.id];

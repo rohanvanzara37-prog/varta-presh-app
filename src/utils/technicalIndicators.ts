@@ -162,9 +162,13 @@ export function calculateMACD(
 }
 
 export function calculateVWAP(candles: CandleInput[]): number[] {
+  if (!Array.isArray(candles) || candles.length === 0) return [];
   let cumulativePV = 0;
   let cumulativeVol = 0;
   return candles.map((c) => {
+    if (!c || !Number.isFinite(c.high) || !Number.isFinite(c.low) || !Number.isFinite(c.close)) {
+      return cumulativeVol > 0 ? Number((cumulativePV / cumulativeVol).toFixed(4)) : 0;
+    }
     const typicalPrice = (c.high + c.low + c.close) / 3;
     const vol = Math.max(1, c.vol ?? 10);
     cumulativePV += typicalPrice * vol;
@@ -214,8 +218,17 @@ function roundPrice(value: number, reference: number): number {
   return Number(safe.toFixed(4));
 }
 
-export function computeSmartChartSummary(candles: CandleInput[]): SmartChartSummary | null {
-  if (candles.length < 15) return null;
+export function computeSmartChartSummary(rawCandles: CandleInput[]): SmartChartSummary | null {
+  if (!Array.isArray(rawCandles)) return null;
+  const candles = rawCandles.filter(
+    (c) =>
+      c &&
+      Number.isFinite(c.open) &&
+      Number.isFinite(c.high) &&
+      Number.isFinite(c.low) &&
+      Number.isFinite(c.close)
+  );
+  if (candles.length < 20) return null;
   const closes = candles.map((c) => c.close);
   const lastIdx = closes.length - 1;
   const latestClose = closes[lastIdx];
