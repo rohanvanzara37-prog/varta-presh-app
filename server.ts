@@ -579,6 +579,22 @@ export interface CalendarPairDirection {
   direction: 'Bullish' | 'Bearish' | 'Neutral';
 }
 
+export interface GoldCryptoPredictor {
+  goldDirection: 'Bullish' | 'Bearish' | 'Neutral';
+  btcDirection: 'Bullish' | 'Bearish' | 'Neutral';
+  goldBullishPct: number;
+  btcBullishPct: number;
+  goldSupport: number | null;
+  goldResistance: number | null;
+  btcSupport: number | null;
+  btcResistance: number | null;
+  volatility: 'High' | 'Moderate' | 'Low';
+  reason: string;
+  expectedOutcome: string;
+  guideBullets: string[];
+  cautionNote: string;
+}
+
 export interface EnrichedCalendarEvent {
   id: string;
   kind: 'economic' | 'catalyst';
@@ -595,6 +611,7 @@ export interface EnrichedCalendarEvent {
   outcomeBias: 'Bullish' | 'Bearish' | 'Neutral';
   pairSignals: CalendarPairDirection[];
   aiAnalysis: string;
+  goldCryptoPredictor: GoldCryptoPredictor;
   source: string;
   url?: string;
   aiPowered: boolean;
@@ -605,6 +622,8 @@ export interface CalendarImpactPayload {
   source: string;
   aiPowered: boolean;
   todayStartIso: string;
+  xauSpotPrice?: number | null;
+  btcSpotPrice?: number | null;
   events: EnrichedCalendarEvent[];
 }
 
@@ -622,8 +641,19 @@ const geminiCalendarImpactCache = new Map<
     outcomeBias: 'Bullish' | 'Bearish' | 'Neutral';
     pairSignals: CalendarPairDirection[];
     aiAnalysis: string;
+    goldDirection: 'Bullish' | 'Bearish' | 'Neutral';
+    btcDirection: 'Bullish' | 'Bearish' | 'Neutral';
+    goldBullishPct: number;
+    btcBullishPct: number;
+    volatility: 'High' | 'Moderate' | 'Low';
+    goldCryptoReason: string;
+    expectedOutcome: string;
+    guideBullets: string[];
+    cautionNote: string;
   }
 >();
+let geminiImpactInFlight: Promise<void> | null = null;
+let geminiCooldownUntil = 0;
 
 function inferRssCategory(title: string): NewsTickerCategory {
   if (/\b(gold|xau|bullion|silver|xag)\b/i.test(title)) return 'GOLD';
@@ -946,12 +976,77 @@ function getAssetTagForCurrency(currency: string, title: string): string {
   return c || 'USD';
 }
 
-function evaluateEconomicImpactRule(ev: EconomicCalendarEvent, nowMs: number): EnrichedCalendarEvent {
+function buildGoldZonesFromSpot(
+  xauSpotPrice: number | null | undefined,
+  volatility: 'High' | 'Moderate' | 'Low'
+): { goldSupport: number | null; goldResistance: number | null } {
+  if (typeof xauSpotPrice !== 'number' || !Number.isFinite(xauSpotPrice) || xauSpotPrice <= 100) {
+    return { goldSupport: null, goldResistance: null };
+  }
+  const pctSpread = volatility === 'High' ? 0.0065 : volatility === 'Moderate' ? 0.0038 : 0.0022;
+  const delta = Math.max(4, Math.round(xauSpotPrice * pctSpread));
+  return {
+    goldSupport: Math.round(xauSpotPrice - delta),
+    goldResistance: Math.round(xauSpotPrice + delta),
+  };
+}
+
+function buildBtcZonesFromSpot(
+  btcSpotPrice: number | null | undefined,
+  volatility: 'High' | 'Moderate' | 'Low'
+): { btcSupport: number | null; btcResistance: number | null } {
+  if (typeof btcSpotPrice !== 'number' || !Number.isFinite(btcSpotPrice) || btcSpotPrice <= 100) {
+    return { btcSupport: null, btcResistance: null };
+  }
+  const pctSpread = volatility === 'High' ? 0.0175 : volatility === 'Moderate' ? 0.0105 : 0.0055;
+  const rawDelta = Math.max(150, btcSpotPrice * pctSpread);
+  const delta = Math.round(rawDelta / 50) * 50;
+  return {
+    btcSupport: Math.round((btcSpotPrice - delta) / 10) * 10,
+    btcResistance: Math.round((btcSpotPrice + delta) / 10) * 10,
+  };
+}
+
+function clampBullishPct(raw: number): number {
+  return Math.max(15, Math.min(85, Math.round(raw)));
+}
+
+function computeBullishProbability(
+  direction: 'Bullish' | 'Bearish' | 'Neutral',
+  hasActual: boolean,
+  volatility: 'High' | 'Moderate' | 'Low',
+  currency: string,
+  primaryNum: number | null,
+  refNum: number | null
+): number {
+  if (direction === 'Neutral') return 50;
+  const tierBonus = volatility === 'High' ? 12 : volatility === 'Moderate' ? 8 : 5;
+  const statusBonus = hasActual ? 10 : 4;
+  const curWeight = currency === 'USD' || currency === 'BTC' || currency === 'XAU' ? 5 : 2;
+  let surpriseBonus = 3;
+  if (primaryNum !== null && refNum !== null) {
+    const rel = Math.abs(primaryNum - refNum) / Math.max(Math.abs(refNum), 0.5);
+    surpriseBonus = Math.min(12, Math.max(2, Math.round(rel * 30)));
+  }
+  const edge = Math.min(34, tierBonus + statusBonus + curWeight + surpriseBonus);
+  return clampBullishPct(direction === 'Bullish' ? 50 + edge : 50 - edge);
+}
+
+function invertDirection(dir: 'Bullish' | 'Bearish' | 'Neutral'): 'Bullish' | 'Bearish' | 'Neutral' {
+  return dir === 'Bullish' ? 'Bearish' : dir === 'Bearish' ? 'Bullish' : 'Neutral';
+}
+
+function evaluateEconomicImpactRule(
+  ev: EconomicCalendarEvent,
+  nowMs: number,
+  xauSpotPrice: number | null = null,
+  btcSpotPrice: number | null = null
+): EnrichedCalendarEvent {
   const cur = ev.currency.toUpperCase();
   const impact: 'High' | 'Medium' | 'Low' =
     ev.impact === 'High' || ev.impact === 'Medium' ? ev.impact : 'Low';
-  const status: 'released' | 'upcoming' =
-    Boolean(ev.actual && ev.actual.trim() !== '') || ev.timestampMs <= nowMs ? 'released' : 'upcoming';
+  const hasActual = Boolean(ev.actual && ev.actual.trim() !== '');
+  const status: 'released' | 'upcoming' = hasActual || ev.timestampMs <= nowMs ? 'released' : 'upcoming';
   const assetTag = getAssetTagForCurrency(cur, ev.title);
 
   const actualNum = parseCalendarMetricNumber(ev.actual);
@@ -959,7 +1054,11 @@ function evaluateEconomicImpactRule(ev: EconomicCalendarEvent, nowMs: number): E
   const prevNum = parseCalendarMetricNumber(ev.previous);
   const isInvertedMetric =
     /unemployment|jobless\s*claims|claimant|deficit|layoff|inventories|stocks/i.test(ev.title);
-  const volLabel = impact === 'High' ? 'High volatility' : impact === 'Medium' ? 'Moderate volatility' : 'Low volatility';
+  const isRateEvent = /interest\s*rate|fomc|federal\s*funds|rate\s*decision/i.test(ev.title);
+  const isRetailOrCpiOrNfp = /retail\s*sales|cpi|pce|payroll|nfp|employment|gdp|ism|pmi/i.test(ev.title);
+  const volatility: 'High' | 'Moderate' | 'Low' =
+    impact === 'High' ? 'High' : impact === 'Medium' ? 'Moderate' : 'Low';
+  const volLabel = `${volatility} volatility`;
 
   let curDirection: 'Bullish' | 'Bearish' | 'Neutral' = 'Neutral';
   let aiAnalysis = '';
@@ -1017,24 +1116,19 @@ function evaluateEconomicImpactRule(ev: EconomicCalendarEvent, nowMs: number): E
 
   let pairSignals: CalendarPairDirection[];
   if (cur === 'USD') {
-    const inv: 'Bullish' | 'Bearish' | 'Neutral' =
-      curDirection === 'Bullish' ? 'Bearish' : curDirection === 'Bearish' ? 'Bullish' : 'Neutral';
+    const inv = invertDirection(curDirection);
     pairSignals = [
       { pair: 'XAU/USD', direction: inv },
       { pair: 'USD', direction: curDirection },
     ];
   } else if (cur === 'EUR' || cur === 'GBP' || cur === 'AUD' || cur === 'NZD') {
-    const usdSide: 'Bullish' | 'Bearish' | 'Neutral' =
-      curDirection === 'Bullish' ? 'Bearish' : curDirection === 'Bearish' ? 'Bullish' : 'Neutral';
     pairSignals = [
       { pair: assetTag, direction: curDirection },
-      { pair: 'USD', direction: usdSide },
+      { pair: 'USD', direction: invertDirection(curDirection) },
     ];
   } else if (cur === 'JPY' || cur === 'CAD' || cur === 'CHF') {
-    const fxPairDir: 'Bullish' | 'Bearish' | 'Neutral' =
-      curDirection === 'Bullish' ? 'Bearish' : curDirection === 'Bearish' ? 'Bullish' : 'Neutral';
     pairSignals = [
-      { pair: assetTag, direction: fxPairDir },
+      { pair: assetTag, direction: invertDirection(curDirection) },
       { pair: cur, direction: curDirection },
     ];
   } else {
@@ -1043,6 +1137,154 @@ function evaluateEconomicImpactRule(ev: EconomicCalendarEvent, nowMs: number): E
       { pair: 'USD', direction: 'Neutral' },
     ];
   }
+
+  // Gold (XAU/USD) & Crypto (BTC/USD) AI Impact Predictor logic
+  let goldDirection: 'Bullish' | 'Bearish' | 'Neutral' = 'Neutral';
+  let btcDirection: 'Bullish' | 'Bearish' | 'Neutral' = 'Neutral';
+  let reason = '';
+
+  if (cur === 'USD') {
+    const inv = invertDirection(curDirection);
+    goldDirection = inv;
+    btcDirection = inv;
+
+    if (hasActual && actualNum !== null && forecastNum !== null && curDirection !== 'Neutral') {
+      if (curDirection === 'Bullish') {
+        reason = isRateEvent
+          ? `Hawkish USD rate stance (${ev.actual} vs ${ev.forecast}) lifts yields, pressuring XAU/USD & BTC/USD.`
+          : `Stronger USD print (${ev.actual} vs ${ev.forecast}) boosts Dollar yields, pushing Gold & Crypto lower.`;
+      } else {
+        reason = isRateEvent
+          ? `Dovish Fed signal (${ev.actual} vs ${ev.forecast}) weakens USD, fueling Gold & Bitcoin breakout.`
+          : `Weaker USD print (${ev.actual} vs ${ev.forecast}) lifts Fed cut bets, pushing Gold & Crypto higher.`;
+      }
+    } else if (!hasActual && curDirection !== 'Neutral') {
+      if (curDirection === 'Bullish') {
+        reason = isRetailOrCpiOrNfp
+          ? `Pre-release consensus (${ev.forecast} vs ${ev.previous}) favors firmer USD; softer miss sparks Gold & BTC rally.`
+          : `Firm USD forecast (${ev.forecast} vs ${ev.previous}) caps Gold & Crypto upside unless data misses.`;
+      } else {
+        reason = isRetailOrCpiOrNfp
+          ? `Cooling US forecast (${ev.forecast} vs ${ev.previous}) weighs on USD yields, favoring Gold & Crypto upside.`
+          : `Softer USD expectation (${ev.forecast} vs ${ev.previous}) boosts liquidity tailwinds for XAU/USD & BTC/USD.`;
+      }
+    } else {
+      reason = isRateEvent
+        ? `FOMC rate/dot-plot tone steers USD yields: hawkish USD sinks Gold & BTC, dovish sparks rally.`
+        : `Two-way USD liquidity: watch Actual vs ${ev.forecast || 'Forecast'} — USD spike pressures Gold & BTC.`;
+    }
+  } else if (cur === 'EUR' || cur === 'GBP' || cur === 'AUD' || cur === 'NZD') {
+    goldDirection = curDirection;
+    btcDirection = curDirection;
+    if (curDirection === 'Bullish') {
+      reason = `Stronger ${cur} weighs on DXY Dollar Index, creating mild upside spillover for Gold & Crypto.`;
+    } else if (curDirection === 'Bearish') {
+      reason = `Softer ${cur} lifts USD safe-haven demand (DXY), adding downward pressure on Gold & BTC.`;
+    } else {
+      reason = `In-line ${cur} release keeps DXY steady, leaving Gold & Crypto driven by US yield flows.`;
+    }
+  } else if (cur === 'JPY') {
+    if (curDirection === 'Bullish') {
+      goldDirection = 'Bullish';
+      btcDirection = impact === 'High' ? 'Bearish' : 'Neutral';
+      reason = `Firmer JPY softens USD/JPY (helping XAU/USD), while yen carry-trade unwind caps BTC/USD risk.`;
+    } else if (curDirection === 'Bearish') {
+      goldDirection = 'Bearish';
+      btcDirection = 'Bullish';
+      reason = `Weaker JPY lifts risk appetite for BTC/USD, while firmer USD puts mild drag on XAU/USD.`;
+    } else {
+      reason = `Steady JPY tone keeps carry flows calm with minimal net shock to Gold or Crypto.`;
+    }
+  } else if (cur === 'CAD' || cur === 'CHF') {
+    goldDirection = curDirection === 'Bullish' ? 'Bullish' : curDirection === 'Bearish' ? 'Bearish' : 'Neutral';
+    btcDirection = curDirection === 'Bullish' ? 'Bullish' : 'Neutral';
+    reason =
+      curDirection === 'Bullish'
+        ? `Firmer ${cur} eases DXY strength slightly, lending modest support to XAU/USD & BTC/USD.`
+        : curDirection === 'Bearish'
+          ? `Softer ${cur} gives USD a slight DXY bid, keeping minor pressure on XAU/USD.`
+          : `Muted ${cur} cross-currency flow leaves Gold & Bitcoin awaiting primary USD catalysts.`;
+  } else if (cur === 'CNY' || cur === 'CNH') {
+    goldDirection = curDirection;
+    btcDirection = curDirection;
+    reason =
+      curDirection === 'Bullish'
+        ? `Stronger China macro print boosts physical Gold demand & global risk sentiment for BTC/USD.`
+        : curDirection === 'Bearish'
+          ? `Soft China data dampens global risk appetite, weighing on BTC/USD while Dollar steadies.`
+          : `Neutral China data leaves Gold & Crypto focused on upcoming US macro releases.`;
+  } else {
+    reason = `Limited direct USD spillover — Gold & Crypto remain anchored to Treasury yields and DXY.`;
+  }
+
+  const { goldSupport, goldResistance } = buildGoldZonesFromSpot(xauSpotPrice, volatility);
+  const { btcSupport, btcResistance } = buildBtcZonesFromSpot(btcSpotPrice, volatility);
+
+  const primaryNum = hasActual ? actualNum : forecastNum;
+  const refNum = hasActual ? (forecastNum ?? prevNum) : prevNum;
+  const goldBullishPct = computeBullishProbability(goldDirection, hasActual, volatility, cur, primaryNum, refNum);
+  const btcBullishPct = computeBullishProbability(
+    btcDirection,
+    hasActual,
+    volatility,
+    cur,
+    primaryNum,
+    refNum
+  );
+
+  // Institutional pre-release expectation & guide bullets
+  let expectedOutcome = '';
+  if (hasActual) {
+    expectedOutcome = ev.forecast
+      ? `Released ${ev.actual} vs ${ev.forecast} consensus (Prev ${ev.previous || 'N/A'}) — ${
+          curDirection === 'Bullish'
+            ? `favorable beat for ${cur}`
+            : curDirection === 'Bearish'
+              ? `downside miss for ${cur}`
+              : `in-line ${cur} print`
+        }.`
+      : `Actual printed ${ev.actual} (Prev ${ev.previous || 'N/A'}), confirming ${curDirection.toLowerCase()} ${cur} momentum.`;
+  } else if (ev.forecast && ev.previous) {
+    if (cur === 'USD') {
+      expectedOutcome =
+        curDirection === 'Bullish'
+          ? `Consensus eyes ${ev.forecast} (vs ${ev.previous} prior), pricing mild USD support; a miss below ${ev.forecast} sparks Gold & BTC rebound.`
+          : curDirection === 'Bearish'
+            ? `Street expects softer ${ev.forecast} (vs ${ev.previous} prior), tilting pre-release positioning toward XAU/USD & BTC/USD upside.`
+            : `Consensus expects ${ev.forecast} matching ${ev.previous} prior; deviation above ${ev.forecast} boosts USD, miss lifts Gold & BTC.`;
+    } else {
+      expectedOutcome =
+        curDirection === 'Bullish'
+          ? `Forecast ${ev.forecast} vs ${ev.previous} points to firmer ${cur}, easing DXY pressure ahead of release.`
+          : curDirection === 'Bearish'
+            ? `Softer consensus ${ev.forecast} vs ${ev.previous} risks ${cur} weakness and modest USD/DXY safe-haven bid.`
+            : `Market expects steady ${ev.forecast} vs ${ev.previous} with breakout triggered only by a clear headline surprise.`;
+    }
+  } else {
+    expectedOutcome = `Pre-release positioning balanced around ${ev.forecast || 'headline guidance'}; watch initial institutional order flow.`;
+  }
+
+  const xauRangeText =
+    goldSupport !== null && goldResistance !== null
+      ? `Gold key zones: Support $${goldSupport.toLocaleString()} · Resistance $${goldResistance.toLocaleString()}.`
+      : `Watch Gold reaction against intraday VWAP and London/NY liquidity highs.`;
+  const btcRangeText =
+    btcSupport !== null && btcResistance !== null
+      ? `Crypto pivot levels: BTC Support $${btcSupport.toLocaleString()} · Resistance $${btcResistance.toLocaleString()}.`
+      : `Track BTC/USD spot absorption alongside DXY 15m candle close.`;
+
+  const guideBullets = [
+    reason,
+    xauRangeText,
+    btcRangeText,
+  ];
+
+  const cautionNote =
+    volatility === 'High'
+      ? `High-impact fakeout risk: expect sharp 1–5m spread widening and liquidity wick sweeps (plus prior-month revisions) before true direction holds.`
+      : volatility === 'Moderate'
+        ? `Moderate volatility: wait for the first 5m candle close above/below key S/R to avoid whipsaw fills.`
+        : `Low volatility catalyst: unlikely to break major daily structure unless paired with breaking US yield headlines.`;
 
   return {
     id: ev.id,
@@ -1060,12 +1302,33 @@ function evaluateEconomicImpactRule(ev: EconomicCalendarEvent, nowMs: number): E
     outcomeBias: curDirection,
     pairSignals,
     aiAnalysis,
+    goldCryptoPredictor: {
+      goldDirection,
+      btcDirection,
+      goldBullishPct,
+      btcBullishPct,
+      goldSupport,
+      goldResistance,
+      btcSupport,
+      btcResistance,
+      volatility,
+      reason,
+      expectedOutcome,
+      guideBullets,
+      cautionNote,
+    },
     source: 'Forex Factory / Economic Wire',
     aiPowered: false,
   };
 }
 
-function buildCatalystEventFromRss(item: Omit<RawRssHeadline, 'id'>, idx: number, nowMs: number): EnrichedCalendarEvent {
+function buildCatalystEventFromRss(
+  item: Omit<RawRssHeadline, 'id'>,
+  idx: number,
+  nowMs: number,
+  xauSpotPrice: number | null = null,
+  btcSpotPrice: number | null = null
+): EnrichedCalendarEvent {
   const hay = `${item.title} ${item.source}`;
   const isGold = /\b(gold|xau|bullion|silver|fed|powell|fomc|yield|cpi|retail sales)\b/i.test(hay);
   const isCrypto = /\b(bitcoin|btc|ethereum|eth|crypto|etf|stablecoin|tether|cftc|solana|quantum)\b/i.test(hay);
@@ -1077,6 +1340,10 @@ function buildCatalystEventFromRss(item: Omit<RawRssHeadline, 'id'>, idx: number
   const direction: 'Bullish' | 'Bearish' | 'Neutral' =
     isBullHeadline && !isBearHeadline ? 'Bullish' : isBearHeadline && !isBullHeadline ? 'Bearish' : 'Neutral';
 
+  const impact: 'High' | 'Medium' | 'Low' =
+    isGold || /\b(bitcoin|btc|etf|fed|cpi|cftc)\b/i.test(item.title) ? 'High' : 'Medium';
+  const volatility: 'High' | 'Moderate' | 'Low' = impact === 'High' ? 'High' : 'Moderate';
+
   const ts = typeof item.publishedAtMs === 'number' && Number.isFinite(item.publishedAtMs) ? item.publishedAtMs : nowMs;
   const pairSignals: CalendarPairDirection[] =
     assetTag === 'BTC/USD'
@@ -1087,11 +1354,11 @@ function buildCatalystEventFromRss(item: Omit<RawRssHeadline, 'id'>, idx: number
       : assetTag === 'XAU/USD'
         ? [
             { pair: 'XAU/USD', direction },
-            { pair: 'USD', direction: direction === 'Bullish' ? 'Bearish' : direction === 'Bearish' ? 'Bullish' : 'Neutral' },
+            { pair: 'USD', direction: invertDirection(direction) },
           ]
         : [
             { pair: 'USD', direction },
-            { pair: 'XAU/USD', direction: direction === 'Bullish' ? 'Bearish' : direction === 'Bearish' ? 'Bullish' : 'Neutral' },
+            { pair: 'XAU/USD', direction: invertDirection(direction) },
           ];
 
   const aiAnalysis =
@@ -1100,6 +1367,56 @@ function buildCatalystEventFromRss(item: Omit<RawRssHeadline, 'id'>, idx: number
       : direction === 'Bearish'
         ? `Cautious headline pressure increases downside risk for ${assetTag} · High volatility.`
         : `Developing market headline watched for breakout direction on ${assetTag} · Moderate volatility.`;
+
+  let goldDirection: 'Bullish' | 'Bearish' | 'Neutral' = direction;
+  let btcDirection: 'Bullish' | 'Bearish' | 'Neutral' = direction;
+  let reason = '';
+
+  if (assetTag === 'BTC/USD') {
+    btcDirection = direction;
+    goldDirection = direction === 'Bearish' && /\b(risk|fear|crash|rout)\b/i.test(item.title) ? 'Bullish' : 'Neutral';
+    reason =
+      direction === 'Bullish'
+        ? `Constructive crypto/ETF sentiment fuels BTC/USD inflows while Gold holds macro range.`
+        : direction === 'Bearish'
+          ? `Crypto headline drag weighs on BTC/USD risk appetite; safe-haven flows favor Gold.`
+          : `Developing digital-asset catalyst watched by BTC/USD spot & ETF desks.`;
+  } else if (assetTag === 'XAU/USD') {
+    goldDirection = direction;
+    btcDirection = direction;
+    reason =
+      direction === 'Bullish'
+        ? `Softer USD/yield pressure lifts XAU/USD demand and improves liquidity sentiment for BTC/USD.`
+        : direction === 'Bearish'
+          ? `Firmer USD yields cap Gold bullion strength and restrain upside risk in BTC/USD.`
+          : `Live macro & bullion headline sets intraday tone for XAU/USD and USD liquidity.`;
+  } else {
+    goldDirection = invertDirection(direction);
+    btcDirection = invertDirection(direction);
+    reason =
+      direction === 'Bullish'
+        ? `USD strength headline pressures XAU/USD and weighs on BTC/USD upside.`
+        : direction === 'Bearish'
+          ? `USD weakness boosts XAU/USD safe-haven bids and supports BTC/USD rally.`
+          : `Macro wire watched for next Dollar yield move driving Gold & Bitcoin.`;
+  }
+
+  const { goldSupport, goldResistance } = buildGoldZonesFromSpot(xauSpotPrice, volatility);
+  const { btcSupport, btcResistance } = buildBtcZonesFromSpot(btcSpotPrice, volatility);
+
+  const goldBullishPct = computeBullishProbability(goldDirection, true, volatility, currency, null, null);
+  const btcBullishPct = computeBullishProbability(btcDirection, true, volatility, currency, null, null);
+  const expectedOutcome = `Live Wire (${item.source}): Headline bias leans ${direction.toLowerCase()} for ${assetTag}; track institutional follow-through.`;
+  const guideBullets = [
+    reason,
+    goldSupport !== null && goldResistance !== null
+      ? `XAU/USD levels: Support $${goldSupport.toLocaleString()} · Resistance $${goldResistance.toLocaleString()}.`
+      : `Monitor Gold & DXY intraday correlation around NY/London liquidity.`,
+    btcSupport !== null && btcResistance !== null
+      ? `BTC/USD levels: Support $${btcSupport.toLocaleString()} · Resistance $${btcResistance.toLocaleString()}.`
+      : `Watch Crypto perp funding & spot volume confirmation.`,
+  ];
+  const cautionNote = `Breaking headline risk: initial spikes often mean-revert if follow-up wires soften tone.`;
 
   const slug = item.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16);
   return {
@@ -1110,7 +1427,7 @@ function buildCatalystEventFromRss(item: Omit<RawRssHeadline, 'id'>, idx: number
     assetTag,
     dateIso: new Date(ts).toISOString(),
     timestampMs: ts,
-    impact: isGold || /\b(bitcoin|btc|etf|fed|cpi|cftc)\b/i.test(item.title) ? 'High' : 'Medium',
+    impact,
     actual: direction === 'Bullish' ? 'Bullish' : direction === 'Bearish' ? 'Bearish' : 'Live',
     forecast: 'Wire',
     previous: item.source.slice(0, 14),
@@ -1118,158 +1435,319 @@ function buildCatalystEventFromRss(item: Omit<RawRssHeadline, 'id'>, idx: number
     outcomeBias: direction,
     pairSignals,
     aiAnalysis,
+    goldCryptoPredictor: {
+      goldDirection,
+      btcDirection,
+      goldBullishPct,
+      btcBullishPct,
+      goldSupport,
+      goldResistance,
+      btcSupport,
+      btcResistance,
+      volatility,
+      reason,
+      expectedOutcome,
+      guideBullets,
+      cautionNote,
+    },
     source: item.source,
     url: item.url || undefined,
     aiPowered: false,
   };
 }
 
-async function enrichEventsWithGeminiInteractions(events: EnrichedCalendarEvent[]): Promise<boolean> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || events.length === 0) return false;
+function selectGeminiPriorityEvents(events: EnrichedCalendarEvent[]): EnrichedCalendarEvent[] {
+  const priorityScore = (ev: EnrichedCalendarEvent): number => {
+    let score = 0;
+    if (ev.currency === 'USD') score += 4;
+    if (ev.impact === 'High') score += 3;
+    if (/retail\s*sales|cpi|payroll|nfp|fomc|interest\s*rate|pce|jobless/i.test(ev.title)) score += 5;
+    if (ev.actual) score += 2;
+    return score;
+  };
+  const ecoCandidates = [...events.filter((ev) => ev.kind === 'economic' && (ev.impact === 'High' || ev.actual !== ''))]
+    .sort((a, b) => priorityScore(b) - priorityScore(a))
+    .slice(0, 6);
+  const catCandidates = events.filter((ev) => ev.kind === 'catalyst').slice(0, 4);
+  return [...ecoCandidates, ...catCandidates];
+}
 
+function getCalendarEventSig(ev: EnrichedCalendarEvent): string {
+  return `${ev.id}|${ev.actual}|${ev.forecast}|${ev.previous}`;
+}
+
+function applyGeminiImpactCache(events: EnrichedCalendarEvent[]): boolean {
   const now = Date.now();
-  const ecoCandidates = events
-    .filter((ev) => ev.kind === 'economic' && (ev.impact === 'High' || ev.actual !== ''))
-    .slice(0, 8);
-  const catCandidates = events.filter((ev) => ev.kind === 'catalyst').slice(0, 6);
-  const candidates = [...ecoCandidates, ...catCandidates];
-
-  const uncached: Array<{ ev: EnrichedCalendarEvent; sig: string }> = [];
-  for (const ev of candidates) {
-    const sig = `${ev.id}|${ev.actual}|${ev.forecast}|${ev.previous}`;
-    const hit = geminiCalendarImpactCache.get(sig);
+  let anyAiPowered = false;
+  for (const ev of events) {
+    const hit = geminiCalendarImpactCache.get(getCalendarEventSig(ev));
     if (hit && hit.expiresAt > now) {
       ev.outcomeBias = hit.outcomeBias;
       ev.pairSignals = hit.pairSignals;
       ev.aiAnalysis = hit.aiAnalysis;
+      ev.goldCryptoPredictor = {
+        ...ev.goldCryptoPredictor,
+        goldDirection: hit.goldDirection,
+        btcDirection: hit.btcDirection,
+        goldBullishPct: hit.goldBullishPct,
+        btcBullishPct: hit.btcBullishPct,
+        volatility: hit.volatility,
+        reason: hit.goldCryptoReason,
+        expectedOutcome: hit.expectedOutcome,
+        guideBullets: hit.guideBullets,
+        cautionNote: hit.cautionNote,
+      };
       ev.aiPowered = true;
-    } else {
+      anyAiPowered = true;
+    }
+  }
+  return anyAiPowered;
+}
+
+function triggerBackgroundGeminiEnrichment(events: EnrichedCalendarEvent[]): void {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const now = Date.now();
+  if (!apiKey || events.length === 0 || geminiImpactInFlight || now < geminiCooldownUntil) {
+    return;
+  }
+
+  const candidates = selectGeminiPriorityEvents(events);
+  const uncached: Array<{ ev: EnrichedCalendarEvent; sig: string }> = [];
+  for (const ev of candidates) {
+    const sig = getCalendarEventSig(ev);
+    const hit = geminiCalendarImpactCache.get(sig);
+    if (!hit || hit.expiresAt <= now) {
       uncached.push({ ev, sig });
     }
   }
 
-  if (uncached.length === 0) {
-    return candidates.some((c) => c.aiPowered);
-  }
+  if (uncached.length === 0) return;
 
-  try {
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
+  geminiImpactInFlight = (async () => {
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
 
-    const lines = uncached
-      .map(
-        ({ ev }, idx) =>
-          `[${idx}] kind=${ev.kind} cur=${ev.currency} tag=${ev.assetTag} impact=${ev.impact} title="${ev.title}" actual="${ev.actual || 'Pending'}" forecast="${ev.forecast || '-'}" prev="${ev.previous || '-'}"`
-      )
-      .join('\n');
+      const lines = uncached
+        .map(
+          ({ ev }, idx) =>
+            `[${idx}] kind=${ev.kind} cur=${ev.currency} tag=${ev.assetTag} impact=${ev.impact} title="${ev.title}" actual="${ev.actual || 'Pending'}" forecast="${ev.forecast || '-'}" prev="${ev.previous || '-'}"`
+        )
+        .join('\n');
 
-    const interaction = await Promise.race([
-      ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        system_instruction:
-          'You are an institutional FX, Gold (XAU/USD), and Crypto macro analyst. For each numbered event/headline, compare Actual vs Forecast (or consensus vs Previous if Pending) and output JSON with exact index, primary bias (Bullish, Bearish, or Neutral), exactly 2 affected pairs (e.g. XAU/USD, USD, EUR/USD, GBP/USD, USD/JPY, BTC/USD) with Bullish/Bearish/Neutral direction, and a sharp 1-line analysis (12-20 words) stating whether market rises/falls and expected volatility (High/Moderate/Low).',
-        input: `Analyze these live events:\n${lines}`,
-        generation_config: { thinking_level: 'low' },
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              items: {
-                type: 'array',
+      const interaction = await Promise.race([
+        ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          system_instruction:
+            'You are an institutional FX, Gold (XAU/USD), and Crypto (BTC/USD) macro analyst. For each numbered event, analyze Actual vs Forecast (or pre-release Forecast vs Previous & DXY positioning if Pending) and output JSON with exact index: outcomeBias (Bullish/Bearish/Neutral), 2 affected pairs (pairSignals), concise aiAnalysis (12-18 words), goldDirection & btcDirection (Bullish/Bearish/Neutral), goldBullishPct & btcBullishPct (integers 15-85 representing bullish probability), volatility (High/Moderate/Low), expectedOutcome (1 sharp sentence stating expected print/surprise scenario), goldCryptoReason (1 sentence linking USD yields/DXY to Gold & Crypto), guideBullets (2 concise tactical bullets on catalyst drivers & liquidity targets), and cautionNote (1 concise warning on fakeouts/revisions).',
+          input: `Analyze these live events:\n${lines}`,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
                 items: {
-                  type: 'object',
-                  properties: {
-                    idx: { type: 'integer' },
-                    outcomeBias: { type: 'string' },
-                    pairSignals: {
-                      type: 'array',
-                      items: {
-                        type: 'object',
-                        properties: {
-                          pair: { type: 'string' },
-                          direction: { type: 'string' },
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      idx: { type: 'integer' },
+                      outcomeBias: { type: 'string' },
+                      pairSignals: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            pair: { type: 'string' },
+                            direction: { type: 'string' },
+                          },
+                          required: ['pair', 'direction'],
                         },
-                        required: ['pair', 'direction'],
                       },
+                      aiAnalysis: { type: 'string' },
+                      goldDirection: { type: 'string' },
+                      btcDirection: { type: 'string' },
+                      goldBullishPct: { type: 'integer' },
+                      btcBullishPct: { type: 'integer' },
+                      volatility: { type: 'string' },
+                      expectedOutcome: { type: 'string' },
+                      goldCryptoReason: { type: 'string' },
+                      guideBullets: {
+                        type: 'array',
+                        items: { type: 'string' },
+                      },
+                      cautionNote: { type: 'string' },
                     },
-                    aiAnalysis: { type: 'string' },
+                    required: [
+                      'idx',
+                      'outcomeBias',
+                      'pairSignals',
+                      'aiAnalysis',
+                      'goldDirection',
+                      'btcDirection',
+                      'goldBullishPct',
+                      'btcBullishPct',
+                      'volatility',
+                      'expectedOutcome',
+                      'goldCryptoReason',
+                      'guideBullets',
+                      'cautionNote',
+                    ],
                   },
-                  required: ['idx', 'outcomeBias', 'pairSignals', 'aiAnalysis'],
                 },
               },
+              required: ['items'],
             },
-            required: ['items'],
           },
-        },
-      }),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Gemini calendar analysis timed out')), 10_000)
-      ),
-    ]);
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Gemini calendar analysis timed out')), 15_000)
+        ),
+      ]);
 
-    const rawText = (interaction.output_text ?? '').trim();
-    if (!rawText) return false;
-    const parsed = JSON.parse(rawText) as {
-      items?: Array<{
-        idx?: number;
-        outcomeBias?: string;
-        pairSignals?: Array<{ pair?: string; direction?: string }>;
-        aiAnalysis?: string;
-      }>;
-    };
+      const rawText = (interaction.output_text ?? '').trim();
+      if (!rawText) {
+        geminiCooldownUntil = Date.now() + 30_000;
+        return;
+      }
 
-    let applied = false;
-    for (const row of parsed.items ?? []) {
-      const idx = typeof row.idx === 'number' ? row.idx : -1;
-      const target = uncached[idx];
-      if (!target) continue;
+      const parsed = JSON.parse(rawText) as {
+        items?: Array<{
+          idx?: number;
+          outcomeBias?: string;
+          pairSignals?: Array<{ pair?: string; direction?: string }>;
+          aiAnalysis?: string;
+          goldDirection?: string;
+          btcDirection?: string;
+          goldBullishPct?: number;
+          btcBullishPct?: number;
+          volatility?: string;
+          expectedOutcome?: string;
+          goldCryptoReason?: string;
+          guideBullets?: string[];
+          cautionNote?: string;
+        }>;
+      };
 
+      const writeNow = Date.now();
+      let applied = false;
       const normalizeDir = (d?: string): 'Bullish' | 'Bearish' | 'Neutral' =>
         d === 'Bullish' || d === 'Bearish' ? d : 'Neutral';
+      const normalizeVol = (v?: string): 'High' | 'Moderate' | 'Low' =>
+        v === 'High' || v === 'Low' ? v : 'Moderate';
 
-      const bias = normalizeDir(row.outcomeBias);
-      const pairs = (row.pairSignals ?? [])
-        .filter((p) => typeof p.pair === 'string' && p.pair.trim().length > 0)
-        .slice(0, 2)
-        .map((p) => ({
-          pair: p.pair!.trim().slice(0, 12),
-          direction: normalizeDir(p.direction),
-        }));
-      const cleanAnalysis = (row.aiAnalysis ?? '').replace(/\s+/g, ' ').trim().slice(0, 150);
-      if (!cleanAnalysis || pairs.length === 0) continue;
+      for (const row of parsed.items ?? []) {
+        const idx = typeof row.idx === 'number' ? row.idx : -1;
+        const target = uncached[idx];
+        if (!target) continue;
 
-      target.ev.outcomeBias = bias;
-      target.ev.pairSignals = pairs;
-      target.ev.aiAnalysis = cleanAnalysis;
-      target.ev.aiPowered = true;
-      geminiCalendarImpactCache.set(target.sig, {
-        expiresAt: now + 15 * 60_000,
-        outcomeBias: bias,
-        pairSignals: pairs,
-        aiAnalysis: cleanAnalysis,
-      });
-      applied = true;
-    }
+        const bias = normalizeDir(row.outcomeBias);
+        const pairs = (row.pairSignals ?? [])
+          .filter((p) => typeof p.pair === 'string' && p.pair.trim().length > 0)
+          .slice(0, 2)
+          .map((p) => ({
+            pair: p.pair!.trim().slice(0, 12),
+            direction: normalizeDir(p.direction),
+          }));
+        const cleanAnalysis = (row.aiAnalysis ?? '').replace(/\s+/g, ' ').trim().slice(0, 150);
+        const cleanReason = (row.goldCryptoReason ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
+        const cleanExpected = (row.expectedOutcome ?? '').replace(/\s+/g, ' ').trim().slice(0, 180);
+        const cleanCaution = (row.cautionNote ?? '').replace(/\s+/g, ' ').trim().slice(0, 170);
+        const cleanBullets = Array.isArray(row.guideBullets)
+          ? row.guideBullets
+              .map((b) => String(b || '').replace(/\s+/g, ' ').trim().slice(0, 140))
+              .filter(Boolean)
+              .slice(0, 3)
+          : [];
+        if (!cleanAnalysis || pairs.length === 0) continue;
 
-    if (geminiCalendarImpactCache.size > 400) {
-      for (const [k, v] of geminiCalendarImpactCache.entries()) {
-        if (v.expiresAt <= now) geminiCalendarImpactCache.delete(k);
+        const goldDir = normalizeDir(row.goldDirection);
+        const btcDir = normalizeDir(row.btcDirection);
+        const vol = normalizeVol(row.volatility);
+        const goldPct = clampBullishPct(
+          typeof row.goldBullishPct === 'number' ? row.goldBullishPct : target.ev.goldCryptoPredictor.goldBullishPct
+        );
+        const btcPct = clampBullishPct(
+          typeof row.btcBullishPct === 'number' ? row.btcBullishPct : target.ev.goldCryptoPredictor.btcBullishPct
+        );
+        const finalReason = cleanReason || target.ev.goldCryptoPredictor.reason;
+        const finalExpected = cleanExpected || target.ev.goldCryptoPredictor.expectedOutcome;
+        const finalBullets =
+          cleanBullets.length > 0 ? cleanBullets : target.ev.goldCryptoPredictor.guideBullets;
+        const finalCaution = cleanCaution || target.ev.goldCryptoPredictor.cautionNote;
+
+        target.ev.outcomeBias = bias;
+        target.ev.pairSignals = pairs;
+        target.ev.aiAnalysis = cleanAnalysis;
+        target.ev.goldCryptoPredictor = {
+          ...target.ev.goldCryptoPredictor,
+          goldDirection: goldDir,
+          btcDirection: btcDir,
+          goldBullishPct: goldPct,
+          btcBullishPct: btcPct,
+          volatility: vol,
+          reason: finalReason,
+          expectedOutcome: finalExpected,
+          guideBullets: finalBullets,
+          cautionNote: finalCaution,
+        };
+        target.ev.aiPowered = true;
+
+        geminiCalendarImpactCache.set(target.sig, {
+          expiresAt: writeNow + 15 * 60_000,
+          outcomeBias: bias,
+          pairSignals: pairs,
+          aiAnalysis: cleanAnalysis,
+          goldDirection: goldDir,
+          btcDirection: btcDir,
+          goldBullishPct: goldPct,
+          btcBullishPct: btcPct,
+          volatility: vol,
+          goldCryptoReason: finalReason,
+          expectedOutcome: finalExpected,
+          guideBullets: finalBullets,
+          cautionNote: finalCaution,
+        });
+        applied = true;
       }
+
+      if (geminiCalendarImpactCache.size > 400) {
+        for (const [k, v] of geminiCalendarImpactCache.entries()) {
+          if (v.expiresAt <= writeNow) geminiCalendarImpactCache.delete(k);
+        }
+      }
+
+      if (applied && calendarImpactCache?.payload) {
+        applyGeminiImpactCache(calendarImpactCache.payload.events);
+        calendarImpactCache.payload.aiPowered = true;
+      }
+
+      geminiCooldownUntil = Date.now() + (applied ? 180_000 : 30_000);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isRateLimit = /429|rate limit|quota|resource_exhausted/i.test(msg);
+      geminiCooldownUntil = Date.now() + (isRateLimit ? 90_000 : 30_000);
+    } finally {
+      geminiImpactInFlight = null;
     }
-    return applied || candidates.some((c) => c.aiPowered);
-  } catch {
-    return false;
-  }
+  })();
 }
 
 async function fetchCalendarImpact(forceRefresh = false): Promise<CalendarImpactPayload> {
   if (!forceRefresh && calendarImpactCache && calendarImpactCache.expiresAt > Date.now()) {
+    if (!calendarImpactCache.payload.aiPowered) {
+      const patched = applyGeminiImpactCache(calendarImpactCache.payload.events);
+      if (patched) {
+        calendarImpactCache.payload.aiPowered = true;
+      } else {
+        triggerBackgroundGeminiEnrichment(calendarImpactCache.payload.events);
+      }
+    }
     return calendarImpactCache.payload;
   }
   if (calendarImpactInFlight) {
@@ -1289,10 +1767,27 @@ async function fetchCalendarImpact(forceRefresh = false): Promise<CalendarImpact
       0
     );
 
-    const [calPayload, rssBodies] = await Promise.all([
+    const needsMarketsPrime =
+      !(lastKnownMarketAssets.get('xauusd')?.livePrice) ||
+      !(lastKnownMarketAssets.get('btcusd')?.livePrice);
+
+    const [calPayload, rssBodies, liveMkts] = await Promise.all([
       fetchEconomicCalendar(forceRefresh),
       Promise.all(RSS_FEED_URLS.map((u) => fetchRssXml(u, 3200))),
+      needsMarketsPrime
+        ? getLiveMarketsPayload().catch(() => null)
+        : Promise.resolve(marketsCache?.payload ?? null),
     ]);
+
+    const xauSpotPrice =
+      lastKnownMarketAssets.get('xauusd')?.livePrice ||
+      liveMkts?.assets?.find((a) => a.id === 'xauusd')?.livePrice ||
+      getKnownGoldSpotCloseFallback() ||
+      null;
+    const btcSpotPrice =
+      lastKnownMarketAssets.get('btcusd')?.livePrice ||
+      liveMkts?.assets?.find((a) => a.id === 'btcusd')?.livePrice ||
+      null;
 
     const todayCalEvents = (calPayload.events ?? []).filter(
       (ev) => ev.timestampMs >= utcTodayStartMs && ev.impact !== 'Holiday'
@@ -1300,7 +1795,7 @@ async function fetchCalendarImpact(forceRefresh = false): Promise<CalendarImpact
 
     const enrichedEconomic: EnrichedCalendarEvent[] = todayCalEvents
       .slice(0, 95)
-      .map((ev) => evaluateEconomicImpactRule(ev, now));
+      .map((ev) => evaluateEconomicImpactRule(ev, now, xauSpotPrice, btcSpotPrice));
 
     // Extract fresh live Crypto & Gold/USD catalysts from RSS (no fake hardcoded entries)
     const parsedFeeds = rssBodies.map((xml) => parseRssItems(xml));
@@ -1318,7 +1813,7 @@ async function fetchCalendarImpact(forceRefresh = false): Promise<CalendarImpact
       const key = item.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 42);
       if (!key || seenRss.has(key)) continue;
       seenRss.add(key);
-      const catEv = buildCatalystEventFromRss(item, catalysts.length, now);
+      const catEv = buildCatalystEventFromRss(item, catalysts.length, now, xauSpotPrice, btcSpotPrice);
       if (catEv.currency === 'BTC' || catEv.currency === 'XAU' || catEv.currency === 'USD') {
         catalysts.push(catEv);
       }
@@ -1328,13 +1823,16 @@ async function fetchCalendarImpact(forceRefresh = false): Promise<CalendarImpact
     // Order Dec 16+ economic events chronologically, placing today's fresh breaking catalysts smoothly in today's stream
     const merged = [...enrichedEconomic, ...catalysts].sort((a, b) => a.timestampMs - b.timestampMs);
 
-    const aiPowered = await enrichEventsWithGeminiInteractions(merged);
+    const aiPowered = applyGeminiImpactCache(merged);
+    triggerBackgroundGeminiEnrichment(merged);
 
     const payload: CalendarImpactPayload = {
       updatedAt: new Date().toISOString(),
       source: calPayload.source || 'Live Economic Calendar & Market Catalysts',
       aiPowered,
       todayStartIso: new Date(utcTodayStartMs).toISOString(),
+      xauSpotPrice,
+      btcSpotPrice,
       events: merged,
     };
 

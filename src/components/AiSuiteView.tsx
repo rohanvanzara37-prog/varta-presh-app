@@ -3392,17 +3392,16 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               ${latestClose !== null ? latestClose.toFixed(activeAssetSpec.precision) : '--.--'}
             </span>
 
-            <span
-              aria-label="Market status and spread"
-              title={marketStatus.isOpen ? `${isLiveFeed ? 'Live' : 'Connecting'} • ${spreadPips} pts` : marketStatus.badgeTooltip}
-              className={`inline-flex items-center gap-1 rounded-full px-1.5 sm:px-2.5 py-0.5 text-[9.5px] sm:text-[11px] font-medium whitespace-nowrap shrink-0 ${
-                marketStatus.isOpen ? 'bg-emerald-50 dark:bg-emerald-500/15 text-[#059669] dark:text-emerald-400' : 'bg-slate-100 dark:bg-[#0F172A] text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#059669]' : 'bg-slate-400'}`} />
-              <span>{marketStatus.isOpen ? 'Live' : marketStatus.badgeShortText}</span>
-              {marketStatus.isOpen && <span className="hidden sm:inline">· {spreadPips} pts</span>}
-            </span>
+            {!marketStatus.isOpen && (
+              <span
+                aria-label="Market status"
+                title={marketStatus.badgeTooltip}
+                className="inline-flex items-center gap-1 rounded-full px-1.5 sm:px-2.5 py-0.5 text-[9.5px] sm:text-[11px] font-medium whitespace-nowrap shrink-0 bg-slate-100 dark:bg-[#0F172A] text-slate-600 dark:text-slate-300"
+              >
+                <span className="h-1.5 w-1.5 rounded-full shrink-0 bg-slate-400" />
+                <span>{marketStatus.badgeShortText}</span>
+              </span>
+            )}
 
             <span
               ref={headerRangeRef}

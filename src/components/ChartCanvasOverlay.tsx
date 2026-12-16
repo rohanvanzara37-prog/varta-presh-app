@@ -3933,12 +3933,9 @@ const ChartCanvasOverlayInner: React.FC<ChartCanvasOverlayProps> = (props) => {
     props.defaultLot,
     props.precision,
     props.themeMode,
-    props.livePrice,
-    props.isBullTick,
     props.simMode,
     props.onTapAiEntry,
     props.indicatorSettings,
-    props.keySupportResistance,
   ]);
 
   return (

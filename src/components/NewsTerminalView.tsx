@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ExternalLink, RefreshCw, Search, X } from 'lucide-react';
+import { Clock, ExternalLink, RefreshCw, Search, ShieldAlert, TrendingDown, TrendingUp, X } from 'lucide-react';
 import type { ThemeMode } from '../types/news';
 import type { SmcSymbol } from './ProSmcTerminal';
 import {
@@ -7,6 +7,7 @@ import {
   saveCachedCalendarImpact,
   type CalendarImpactResponse,
   type EnrichedCalendarEvent,
+  type GoldCryptoPredictor,
 } from '../utils/newsCalendarFallback';
 import { apiUrl } from '../utils/apiConfig';
 
@@ -44,6 +45,9 @@ const MONTHS_SHORT = [
 
 const DAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
+const IST_OFFSET_MS = 330 * 60 * 1000;
+const EST_OFFSET_MS = -300 * 60 * 1000;
+
 function isSafeHttpUrl(rawUrl?: string): boolean {
   if (!rawUrl) return false;
   try {
@@ -54,8 +58,8 @@ function isSafeHttpUrl(rawUrl?: string): boolean {
   }
 }
 
-function getUtcDayKey(ts: number): string {
-  const d = new Date(ts);
+function getIstDayKey(ts: number): string {
+  const d = new Date(ts + IST_OFFSET_MS);
   const y = d.getUTCFullYear();
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');
   const day = String(d.getUTCDate()).padStart(2, '0');
@@ -73,11 +77,21 @@ function formatDayGroupLabel(dayKey: string, todayKey: string, tomorrowKey: stri
   return base;
 }
 
-function formatUtcTimeLabel(ts: number): string {
-  const d = new Date(ts);
-  const hh = String(d.getUTCHours()).padStart(2, '0');
-  const mm = String(d.getUTCMinutes()).padStart(2, '0');
-  return `${hh}:${mm} UTC`;
+function formatOffsetTime12h(ts: number, offsetMs: number, zoneLabel: string): string {
+  const d = new Date(ts + offsetMs);
+  const hrs24 = d.getUTCHours();
+  const mins = String(d.getUTCMinutes()).padStart(2, '0');
+  const suffix = hrs24 >= 12 ? 'PM' : 'AM';
+  const hrs12 = hrs24 % 12 === 0 ? 12 : hrs24 % 12;
+  return `${hrs12}:${mins} ${suffix} ${zoneLabel}`;
+}
+
+function formatIstTimeLabel(ts: number): string {
+  return formatOffsetTime12h(ts, IST_OFFSET_MS, 'IST');
+}
+
+function formatEstTimeLabel(ts: number): string {
+  return formatOffsetTime12h(ts, EST_OFFSET_MS, 'EST');
 }
 
 function formatRelativeStatus(ts: number, actual: string, kind: 'economic' | 'catalyst', nowMs: number): string {
@@ -99,6 +113,163 @@ function formatRelativeStatus(ts: number, actual: string, kind: 'economic' | 'ca
     return `in ${days}d ${hrs % 24}h`;
   }
   return actual && actual.trim() !== '' ? 'Released' : 'Published';
+}
+
+function computeGoldZones(
+  xauSpot: number | null | undefined,
+  volatility: 'High' | 'Moderate' | 'Low'
+): { goldSupport: number | null; goldResistance: number | null } {
+  if (typeof xauSpot !== 'number' || !Number.isFinite(xauSpot) || xauSpot <= 100) {
+    return { goldSupport: null, goldResistance: null };
+  }
+  const pct = volatility === 'High' ? 0.0065 : volatility === 'Moderate' ? 0.0038 : 0.0022;
+  const delta = Math.max(4, Math.round(xauSpot * pct));
+  return {
+    goldSupport: Math.round(xauSpot - delta),
+    goldResistance: Math.round(xauSpot + delta),
+  };
+}
+
+function computeBtcZones(
+  btcSpot: number | null | undefined,
+  volatility: 'High' | 'Moderate' | 'Low'
+): { btcSupport: number | null; btcResistance: number | null } {
+  if (typeof btcSpot !== 'number' || !Number.isFinite(btcSpot) || btcSpot <= 100) {
+    return { btcSupport: null, btcResistance: null };
+  }
+  const pct = volatility === 'High' ? 0.0175 : volatility === 'Moderate' ? 0.0105 : 0.0055;
+  const rawDelta = Math.max(150, btcSpot * pct);
+  const delta = Math.round(rawDelta / 50) * 50;
+  return {
+    btcSupport: Math.round((btcSpot - delta) / 10) * 10,
+    btcResistance: Math.round((btcSpot + delta) / 10) * 10,
+  };
+}
+
+function fallbackBullishPct(
+  dir: 'Bullish' | 'Bearish' | 'Neutral',
+  vol: 'High' | 'Moderate' | 'Low',
+  hasActual: boolean
+): number {
+  if (dir === 'Neutral') return 50;
+  const delta = (vol === 'High' ? 18 : vol === 'Moderate' ? 13 : 9) + (hasActual ? 8 : 3);
+  return dir === 'Bullish' ? Math.min(85, 50 + delta) : Math.max(15, 50 - delta);
+}
+
+function formatCountdown(targetMs: number, nowMs: number): string {
+  const diff = Math.max(0, targetMs - nowMs);
+  const totalSec = Math.floor(diff / 1000);
+  const days = Math.floor(totalSec / 86400);
+  const hrs = Math.floor((totalSec % 86400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (days > 0) {
+    return `${days}d ${String(hrs).padStart(2, '0')}h ${String(mins).padStart(2, '0')}m`;
+  }
+  return `${String(hrs).padStart(2, '0')}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`;
+}
+
+function resolveGoldCryptoPredictor(
+  ev: EnrichedCalendarEvent,
+  liveXauSpot: number | null,
+  liveBtcSpot: number | null
+): Required<GoldCryptoPredictor> {
+  const baseVol: 'High' | 'Moderate' | 'Low' =
+    ev.goldCryptoPredictor?.volatility ??
+    (ev.impact === 'High' ? 'High' : ev.impact === 'Medium' ? 'Moderate' : 'Low');
+  const hasActual = Boolean(ev.actual && ev.actual.trim() !== '' && ev.actual !== 'Live');
+
+  const liveGoldZones = computeGoldZones(liveXauSpot, baseVol);
+  const liveBtcZones = computeBtcZones(liveBtcSpot, baseVol);
+
+  const goldSupport = liveGoldZones.goldSupport ?? ev.goldCryptoPredictor?.goldSupport ?? null;
+  const goldResistance = liveGoldZones.goldResistance ?? ev.goldCryptoPredictor?.goldResistance ?? null;
+  const btcSupport = liveBtcZones.btcSupport ?? ev.goldCryptoPredictor?.btcSupport ?? null;
+  const btcResistance = liveBtcZones.btcResistance ?? ev.goldCryptoPredictor?.btcResistance ?? null;
+
+  const existing = ev.goldCryptoPredictor;
+  const xauSig = ev.pairSignals.find((p) => p.pair.includes('XAU'))?.direction;
+  const btcSig = ev.pairSignals.find((p) => p.pair.includes('BTC'))?.direction;
+  const usdSig = ev.pairSignals.find((p) => p.pair === 'USD')?.direction;
+  const invUsd = usdSig === 'Bullish' ? 'Bearish' : usdSig === 'Bearish' ? 'Bullish' : 'Neutral';
+  const cur = ev.currency.toUpperCase();
+  const fallbackDir =
+    cur === 'USD'
+      ? invUsd
+      : cur === 'EUR' || cur === 'GBP' || cur === 'AUD' || cur === 'NZD'
+        ? ev.outcomeBias
+        : 'Neutral';
+
+  const goldDirection = existing?.goldDirection ?? xauSig ?? fallbackDir;
+  const btcDirection = existing?.btcDirection ?? btcSig ?? fallbackDir;
+  const goldBullishPct =
+    typeof existing?.goldBullishPct === 'number' && Number.isFinite(existing.goldBullishPct)
+      ? Math.max(15, Math.min(85, Math.round(existing.goldBullishPct)))
+      : fallbackBullishPct(goldDirection, baseVol, hasActual);
+  const btcBullishPct =
+    typeof existing?.btcBullishPct === 'number' && Number.isFinite(existing.btcBullishPct)
+      ? Math.max(15, Math.min(85, Math.round(existing.btcBullishPct)))
+      : fallbackBullishPct(btcDirection, baseVol, hasActual);
+
+  const reason =
+    existing?.reason ||
+    (cur === 'USD'
+      ? usdSig === 'Bullish'
+        ? 'Stronger USD & yields pressure Gold (XAU/USD) and Crypto (BTC/USD) lower.'
+        : usdSig === 'Bearish'
+          ? 'Weaker USD & yields support upside inflows across Gold (XAU/USD) and Crypto (BTC/USD).'
+          : 'Neutral USD data keeps Gold and Crypto waiting for breakout confirmation.'
+      : ev.aiAnalysis || 'Macro spillover watched across Dollar liquidity, Gold, and Bitcoin.');
+
+  const expectedOutcome =
+    existing?.expectedOutcome ||
+    (hasActual
+      ? `Actual ${ev.actual} vs ${ev.forecast || 'N/A'} forecast (Prev ${ev.previous || 'N/A'}) drives immediate institutional repricing.`
+      : ev.forecast
+        ? `Pre-release consensus expects ${ev.forecast} vs ${ev.previous || 'N/A'} prior; surprise deviation triggers breakout.`
+        : `Markets await headline print for confirmation of short-term USD and risk-asset direction.`);
+
+  const xauZoneBullet =
+    goldSupport !== null && goldResistance !== null
+      ? `Gold key zones: Support $${goldSupport.toLocaleString()} · Resistance $${goldResistance.toLocaleString()}.`
+      : 'Track XAU/USD reaction against intraday VWAP and NY session highs/lows.';
+  const btcZoneBullet =
+    btcSupport !== null && btcResistance !== null
+      ? `Crypto pivot levels: BTC Support $${btcSupport.toLocaleString()} · Resistance $${btcResistance.toLocaleString()}.`
+      : 'Monitor BTC/USD spot absorption alongside DXY 15m close.';
+
+  const guideBullets =
+    Array.isArray(existing?.guideBullets) && existing.guideBullets.length > 0
+      ? existing.guideBullets.map((b, idx) => {
+          if (idx === 1 && goldSupport !== null && goldResistance !== null) return xauZoneBullet;
+          if (idx === 2 && btcSupport !== null && btcResistance !== null) return btcZoneBullet;
+          return b;
+        })
+      : [reason, xauZoneBullet, btcZoneBullet];
+
+  const cautionNote =
+    existing?.cautionNote ||
+    (baseVol === 'High'
+      ? 'High-impact fakeout risk: expect sharp 1–5m spread widening and liquidity wick sweeps before trend settles.'
+      : baseVol === 'Moderate'
+        ? 'Moderate volatility: wait for 5m candle confirmation above/below key S/R before sizing in.'
+        : 'Low volatility release: unlikely to break higher-timeframe structure without secondary USD catalysts.');
+
+  return {
+    goldDirection,
+    btcDirection,
+    goldBullishPct,
+    btcBullishPct,
+    goldSupport,
+    goldResistance,
+    btcSupport,
+    btcResistance,
+    volatility: baseVol,
+    reason,
+    expectedOutcome,
+    guideBullets,
+    cautionNote,
+  };
 }
 
 function matchesFilter(ev: EnrichedCalendarEvent, filter: CalendarFilter, nowMs: number): boolean {
@@ -171,7 +342,7 @@ const ImpactBadge: React.FC<{ impact: EnrichedCalendarEvent['impact'] }> = ({ im
   );
 };
 
-export const NewsTerminalView: React.FC<NewsTerminalViewProps> = () => {
+export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }) => {
   const [filter, setFilter] = useState<CalendarFilter>('ALL');
   const [query, setQuery] = useState('');
   const [payload, setPayload] = useState<CalendarImpactResponse | null>(() => loadCachedCalendarImpact());
@@ -229,20 +400,47 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = () => {
   }, [fetchCalendarImpact]);
 
   useEffect(() => {
-    const clockTimer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    const clockTimer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(clockTimer);
   }, []);
 
-  const utcTodayStartMs = useMemo(() => {
-    const d = new Date(nowMs);
-    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0, 0);
+  const istTodayStartMs = useMemo(() => {
+    const shifted = new Date(nowMs + IST_OFFSET_MS);
+    return (
+      Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate(), 0, 0, 0, 0) -
+      IST_OFFSET_MS
+    );
   }, [nowMs]);
 
-  const todayKey = useMemo(() => getUtcDayKey(utcTodayStartMs), [utcTodayStartMs]);
+  const todayKey = useMemo(() => getIstDayKey(istTodayStartMs), [istTodayStartMs]);
   const tomorrowKey = useMemo(
-    () => getUtcDayKey(utcTodayStartMs + 24 * 60 * 60 * 1000),
-    [utcTodayStartMs]
+    () => getIstDayKey(istTodayStartMs + 24 * 60 * 60 * 1000),
+    [istTodayStartMs]
   );
+
+  const liveXauSpot = useMemo(() => {
+    const clientPx = livePrices?.XAUUSD;
+    if (typeof clientPx === 'number' && Number.isFinite(clientPx) && clientPx > 100) {
+      return clientPx;
+    }
+    const serverPx = payload?.xauSpotPrice;
+    if (typeof serverPx === 'number' && Number.isFinite(serverPx) && serverPx > 100) {
+      return serverPx;
+    }
+    return null;
+  }, [livePrices?.XAUUSD, payload?.xauSpotPrice]);
+
+  const liveBtcSpot = useMemo(() => {
+    const clientPx = livePrices?.BTCUSDT;
+    if (typeof clientPx === 'number' && Number.isFinite(clientPx) && clientPx > 100) {
+      return clientPx;
+    }
+    const serverPx = payload?.btcSpotPrice;
+    if (typeof serverPx === 'number' && Number.isFinite(serverPx) && serverPx > 100) {
+      return serverPx;
+    }
+    return null;
+  }, [livePrices?.BTCUSDT, payload?.btcSpotPrice]);
 
   const filteredEvents = useMemo(() => {
     const events = payload?.events ?? [];
@@ -250,8 +448,7 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = () => {
 
     return events
       .filter((ev) => {
-        // Focus strictly on today (Dec 16, 2026) onwards for economic events, plus live breaking catalysts
-        if (ev.kind === 'economic' && ev.timestampMs < utcTodayStartMs) return false;
+        if (ev.kind === 'economic' && ev.timestampMs < istTodayStartMs) return false;
         if (!matchesFilter(ev, filter, nowMs)) return false;
         if (!q) return true;
         return (
@@ -259,18 +456,20 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = () => {
           ev.currency.toLowerCase().includes(q) ||
           ev.assetTag.toLowerCase().includes(q) ||
           ev.aiAnalysis.toLowerCase().includes(q) ||
+          (ev.goldCryptoPredictor?.reason ?? '').toLowerCase().includes(q) ||
+          (ev.goldCryptoPredictor?.expectedOutcome ?? '').toLowerCase().includes(q) ||
           ev.pairSignals.some((p) => p.pair.toLowerCase().includes(q))
         );
       })
       .sort((a, b) => a.timestampMs - b.timestampMs);
-  }, [payload?.events, filter, query, utcTodayStartMs, nowMs]);
+  }, [payload?.events, filter, query, istTodayStartMs, nowMs]);
 
   const groupedDays = useMemo(() => {
     const groups: Array<{ dayKey: string; label: string; items: EnrichedCalendarEvent[] }> = [];
     const map = new Map<string, EnrichedCalendarEvent[]>();
 
     for (const ev of filteredEvents) {
-      const k = ev.kind === 'catalyst' && ev.timestampMs < utcTodayStartMs ? todayKey : getUtcDayKey(ev.timestampMs);
+      const k = ev.kind === 'catalyst' && ev.timestampMs < istTodayStartMs ? todayKey : getIstDayKey(ev.timestampMs);
       const list = map.get(k);
       if (list) list.push(ev);
       else map.set(k, [ev]);
@@ -285,15 +484,84 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = () => {
       });
     }
     return groups;
-  }, [filteredEvents, utcTodayStartMs, todayKey, tomorrowKey]);
+  }, [filteredEvents, istTodayStartMs, todayKey, tomorrowKey]);
 
   const redCountToday = useMemo(
     () =>
       (payload?.events ?? []).filter(
-        (ev) => ev.impact === 'High' && ev.timestampMs >= utcTodayStartMs
+        (ev) => ev.impact === 'High' && ev.timestampMs >= istTodayStartMs
       ).length,
-    [payload?.events, utcTodayStartMs]
+    [payload?.events, istTodayStartMs]
   );
+
+  // Dashboard Summary Metrics: Sentiment Gauge, Next High-Impact Countdown, Top Affected Assets
+  const dashboardStats = useMemo(() => {
+    const activePool = (payload?.events ?? []).filter(
+      (ev) => ev.kind === 'catalyst' || ev.timestampMs >= istTodayStartMs
+    );
+
+    let weightedBull = 0;
+    let totalWeight = 0;
+    let goldScore = 0;
+    let btcScore = 0;
+    let usdScore = 0;
+
+    for (const ev of activePool) {
+      const weight = ev.impact === 'High' ? 3 : ev.impact === 'Medium' ? 2 : 1;
+      const pred = resolveGoldCryptoPredictor(ev, liveXauSpot, liveBtcSpot);
+      const avgBull = (pred.goldBullishPct + pred.btcBullishPct) / 2;
+      weightedBull += avgBull * weight;
+      totalWeight += weight;
+
+      goldScore +=
+        (pred.goldDirection === 'Bullish' ? 1 : pred.goldDirection === 'Bearish' ? -1 : 0) * weight;
+      btcScore +=
+        (pred.btcDirection === 'Bullish' ? 1 : pred.btcDirection === 'Bearish' ? -1 : 0) * weight;
+      const usdSig = ev.pairSignals.find((p) => p.pair === 'USD')?.direction;
+      const usdBias =
+        usdSig === 'Bullish'
+          ? 1
+          : usdSig === 'Bearish'
+            ? -1
+            : ev.currency === 'USD'
+              ? ev.outcomeBias === 'Bullish'
+                ? 1
+                : ev.outcomeBias === 'Bearish'
+                  ? -1
+                  : 0
+              : 0;
+      usdScore += usdBias * weight;
+    }
+
+    const bullishPct = totalWeight > 0 ? Math.round(weightedBull / totalWeight) : 50;
+    const bearishPct = 100 - bullishPct;
+    const sentimentLabel =
+      bullishPct >= 56 ? 'Net Bullish' : bullishPct <= 44 ? 'Net Bearish' : 'Two-Way Balanced';
+
+    const upcomingHigh = activePool
+      .filter((ev) => ev.kind === 'economic' && ev.impact === 'High' && ev.timestampMs > nowMs && !ev.actual)
+      .sort((a, b) => a.timestampMs - b.timestampMs)[0] ?? null;
+
+    const latestHigh = !upcomingHigh
+      ? activePool
+          .filter((ev) => ev.kind === 'economic' && ev.impact === 'High')
+          .sort((a, b) => b.timestampMs - a.timestampMs)[0] ?? null
+      : null;
+
+    const toDir = (score: number): 'Bullish' | 'Bearish' | 'Neutral' =>
+      score > 1 ? 'Bullish' : score < -1 ? 'Bearish' : 'Neutral';
+
+    return {
+      bullishPct,
+      bearishPct,
+      sentimentLabel,
+      upcomingHigh,
+      latestHigh,
+      goldNet: toDir(goldScore),
+      btcNet: toDir(btcScore),
+      usdNet: toDir(usdScore),
+    };
+  }, [payload?.events, istTodayStartMs, liveXauSpot, liveBtcSpot, nowMs]);
 
   return (
     <div className="h-full flex-1 min-h-0 w-full bg-[#FFFFFF] text-[#0F172A] flex flex-col overflow-hidden">
@@ -303,16 +571,16 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = () => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <h2 className="text-sm sm:text-base font-bold tracking-tight text-[#0F172A] whitespace-nowrap">
-                Economic Calendar &amp; AI Impact
+                AI News Analysis Dashboard
               </h2>
               <span className="hidden sm:inline text-xs text-slate-500 whitespace-nowrap">
-                {formatDayGroupLabel(todayKey, todayKey, tomorrowKey).replace('Today · ', '')}+ · {redCountToday} High Impact
+                {formatDayGroupLabel(todayKey, todayKey, tomorrowKey).replace('Today · ', '')}+ · {redCountToday} High Impact · IST
               </span>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
               <span className="text-[11px] font-mono-tabular text-slate-500 whitespace-nowrap">
-                {payload?.aiPowered ? 'AI Live · Auto 15s' : 'Live Wire · Auto 15s'}
+                {payload?.aiPowered ? 'AI Live · IST · Auto 15s' : 'Live Wire · IST · Auto 15s'}
               </span>
               <button
                 type="button"
@@ -391,9 +659,163 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = () => {
         </div>
       </div>
 
-      {/* Scrollable Forex Factory Calendar + AI Market Impact List */}
+      {/* Scrollable AI News Analysis Dashboard + Economic Calendar Stream */}
       <div className="vp-touch-scroll flex-1 min-h-0 overflow-y-auto bg-[#FFFFFF]">
         <div className="mx-auto w-full max-w-5xl px-3 sm:px-5 py-3 pb-10 space-y-4">
+          {/* Top Institutional AI News Analysis Dashboard Summary */}
+          {(payload?.events?.length ?? 0) > 0 && (
+            <section
+              aria-label="Institutional AI News Summary"
+              className="rounded-xl border border-slate-200 bg-[#FFFFFF] grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-200"
+            >
+              {/* 1. Market Sentiment Gauge */}
+              <div className="p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700">
+                    Market Sentiment Gauge
+                  </span>
+                  <span
+                    className={`text-xs font-bold tabular-nums whitespace-nowrap ${
+                      dashboardStats.bullishPct >= 56
+                        ? 'text-[#15803D]'
+                        : dashboardStats.bullishPct <= 44
+                          ? 'text-[#B91C1C]'
+                          : 'text-slate-700'
+                    }`}
+                  >
+                    {dashboardStats.sentimentLabel}
+                  </span>
+                </div>
+
+                <div
+                  className="h-2 w-full rounded-full overflow-hidden bg-slate-100 flex"
+                  role="img"
+                  aria-label={`Bullish ${dashboardStats.bullishPct}% vs Bearish ${dashboardStats.bearishPct}%`}
+                >
+                  <div
+                    className="h-full bg-[#16A34A] transition-all duration-300"
+                    style={{ width: `${dashboardStats.bullishPct}%` }}
+                  />
+                  <div
+                    className="h-full bg-[#DC2626] transition-all duration-300"
+                    style={{ width: `${dashboardStats.bearishPct}%` }}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between text-[11.5px] font-mono-tabular font-semibold">
+                  <span className="text-[#15803D] inline-flex items-center gap-1">
+                    <TrendingUp className="h-3 w-3 shrink-0" />
+                    ▲ Bullish {dashboardStats.bullishPct}%
+                  </span>
+                  <span className="text-[#B91C1C] inline-flex items-center gap-1">
+                    ▼ Bearish {dashboardStats.bearishPct}%
+                    <TrendingDown className="h-3 w-3 shrink-0" />
+                  </span>
+                </div>
+              </div>
+
+              {/* 2. Active High-Impact Countdown */}
+              <div className="p-3.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5">
+                    <Clock className="h-3.5 w-3.5 text-[#DC2626] shrink-0" />
+                    High-Impact Countdown
+                  </span>
+                  {dashboardStats.upcomingHigh ? (
+                    <span className="font-mono-tabular text-xs font-bold text-[#DC2626] whitespace-nowrap">
+                      {formatCountdown(dashboardStats.upcomingHigh.timestampMs, nowMs)}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
+                      Latest Print
+                    </span>
+                  )}
+                </div>
+
+                {dashboardStats.upcomingHigh ? (
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-semibold text-[#0F172A] truncate">
+                      {dashboardStats.upcomingHigh.currency} · {dashboardStats.upcomingHigh.title}
+                    </p>
+                    <p className="text-[11px] font-mono-tabular text-slate-500">
+                      {formatIstTimeLabel(dashboardStats.upcomingHigh.timestampMs)} (
+                      {formatEstTimeLabel(dashboardStats.upcomingHigh.timestampMs)}) · Forecast{' '}
+                      {dashboardStats.upcomingHigh.forecast || 'N/A'}
+                    </p>
+                  </div>
+                ) : dashboardStats.latestHigh ? (
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-semibold text-[#0F172A] truncate">
+                      {dashboardStats.latestHigh.currency} · {dashboardStats.latestHigh.title}
+                    </p>
+                    <p className="text-[11px] font-mono-tabular text-slate-500">
+                      {formatIstTimeLabel(dashboardStats.latestHigh.timestampMs)} · Actual{' '}
+                      {dashboardStats.latestHigh.actual || 'Released'}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500">
+                    Monitoring global high-impact macro wires in real time.
+                  </p>
+                )}
+              </div>
+
+              {/* 3. Top Affected Assets */}
+              <div className="p-3.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700">
+                    Top Affected Assets
+                  </span>
+                  <span className="text-[11px] font-mono-tabular text-slate-400 whitespace-nowrap">
+                    Pre &amp; Live Bias
+                  </span>
+                </div>
+
+                <div className="space-y-1 text-xs font-mono-tabular">
+                  {[
+                    {
+                      pair: 'XAU/USD',
+                      dir: dashboardStats.goldNet,
+                      px: liveXauSpot ? `$${liveXauSpot.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : 'Spot',
+                    },
+                    {
+                      pair: 'BTC/USD',
+                      dir: dashboardStats.btcNet,
+                      px: liveBtcSpot ? `$${liveBtcSpot.toLocaleString(undefined, { maximumFractionDigits: 0 })}` : 'Spot',
+                    },
+                    {
+                      pair: 'USD (DXY)',
+                      dir: dashboardStats.usdNet,
+                      px: 'Macro',
+                    },
+                  ].map((row) => {
+                    const isBull = row.dir === 'Bullish';
+                    const isBear = row.dir === 'Bearish';
+                    return (
+                      <div key={row.pair} className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#0F172A]">
+                          {row.pair}{' '}
+                          <span className="font-normal text-slate-400">· {row.px}</span>
+                        </span>
+                        <span
+                          className={`font-bold whitespace-nowrap ${
+                            isBull
+                              ? 'text-[#15803D]'
+                              : isBear
+                                ? 'text-[#B91C1C]'
+                                : 'text-slate-600'
+                          }`}
+                        >
+                          {isBull ? '▲ Bullish' : isBear ? '▼ Bearish' : '• Neutral'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          )}
+
           {loading && filteredEvents.length === 0 ? (
             <div className="space-y-2.5">
               {[1, 2, 3, 4, 5, 6].map((n) => (
@@ -438,11 +860,12 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = () => {
                   </span>
                 </div>
 
-                {/* Compact Event Cards */}
-                <div className="space-y-2">
+                {/* Institutional Event Cards */}
+                <div className="space-y-2.5">
                   {group.items.map((ev) => {
                     const hasActual = Boolean(ev.actual && ev.actual.trim() !== '');
-                    const timeStr = formatUtcTimeLabel(ev.timestampMs);
+                    const timeStr = formatIstTimeLabel(ev.timestampMs);
+                    const estStr = formatEstTimeLabel(ev.timestampMs);
                     const relStr = formatRelativeStatus(ev.timestampMs, ev.actual, ev.kind, nowMs);
                     const hasUrl = isSafeHttpUrl(ev.url);
                     const actualColorClass =
@@ -454,34 +877,50 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = () => {
                             ? 'text-[#B91C1C]'
                             : 'text-slate-900';
 
+                    const predictor = resolveGoldCryptoPredictor(ev, liveXauSpot, liveBtcSpot);
+                    const goldBearishPct = 100 - predictor.goldBullishPct;
+                    const btcBearishPct = 100 - predictor.btcBullishPct;
+
+                    const volTextCls =
+                      predictor.volatility === 'High'
+                        ? 'text-[#B91C1C]'
+                        : predictor.volatility === 'Moderate'
+                          ? 'text-[#C2410C]'
+                          : 'text-slate-600';
+
                     return (
                       <article
                         key={ev.id}
-                        className="rounded-xl border border-slate-200 bg-[#FFFFFF] px-3 py-2.5 sm:px-3.5 sm:py-3 space-y-2 hover:border-slate-300 transition-colors"
+                        className="rounded-xl border border-slate-200 bg-[#FFFFFF] px-3.5 py-3 space-y-2.5 hover:border-slate-300 transition-colors"
                       >
                         {/* Top Forex Factory Row */}
                         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2">
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                              <span className="font-mono-tabular text-[11px] font-semibold text-slate-700 whitespace-nowrap">
+                              <span className="font-mono-tabular text-[11px] font-bold text-[#0F172A] whitespace-nowrap">
                                 {timeStr}
                               </span>
+                              {ev.kind === 'economic' && (
+                                <span className="font-mono-tabular text-[10.5px] font-medium text-slate-400 whitespace-nowrap">
+                                  ({estStr})
+                                </span>
+                              )}
                               <span className="font-mono-tabular text-[10.5px] font-medium text-slate-500 whitespace-nowrap">
                                 {relStr}
                               </span>
                               <ImpactBadge impact={ev.impact} />
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono-tabular text-[11px] font-bold text-[#0F172A] whitespace-nowrap shrink-0">
-                                {ev.assetTag}
+                              <span className="font-mono-tabular text-[11px] font-bold text-[#0F172A] whitespace-nowrap shrink-0">
+                                · {ev.assetTag}
                               </span>
                               {ev.kind === 'catalyst' && (
                                 <span className="text-[10.5px] font-medium text-slate-500 whitespace-nowrap">
-                                  {ev.source}
+                                  · {ev.source}
                                 </span>
                               )}
                             </div>
 
                             <div className="flex items-start gap-1.5">
-                              <h4 className="text-[13px] sm:text-[13.5px] font-semibold leading-snug text-[#0F172A] break-words">
+                              <h4 className="text-[13.5px] sm:text-sm font-semibold leading-snug text-[#0F172A] break-words">
                                 {ev.title}
                               </h4>
                               {hasUrl && (
@@ -529,31 +968,26 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = () => {
 
                         {/* Built-In AI Market Direction & Sharp 1-Line Analysis */}
                         <div className="border-t border-slate-100 pt-2 flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2.5">
-                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <div className="flex flex-wrap items-center gap-2 shrink-0 text-[11.5px] font-semibold">
                             {ev.pairSignals.map((sig, sIdx) => {
                               const isBull = sig.direction === 'Bullish';
                               const isBear = sig.direction === 'Bearish';
                               const arrow = isBull ? '▲' : isBear ? '▼' : '•';
-                              const pillClasses = isBull
-                                ? 'border-[#16A34A]/25 bg-[#16A34A]/10 text-[#15803D]'
+                              const textCls = isBull
+                                ? 'text-[#15803D]'
                                 : isBear
-                                  ? 'border-[#DC2626]/25 bg-[#DC2626]/10 text-[#B91C1C]'
-                                  : 'border-slate-200 bg-slate-50 text-slate-700';
+                                  ? 'text-[#B91C1C]'
+                                  : 'text-slate-700';
 
                               return (
                                 <React.Fragment key={`${ev.id}-sig-${sIdx}`}>
                                   {sIdx > 0 && (
-                                    <span aria-hidden="true" className="text-slate-300 text-[11px]">
+                                    <span aria-hidden="true" className="text-slate-300">
                                       |
                                     </span>
                                   )}
-                                  <span
-                                    className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold leading-none whitespace-nowrap ${pillClasses}`}
-                                  >
-                                    <span>{sig.pair}</span>
-                                    <span>
-                                      {arrow} {sig.direction}
-                                    </span>
+                                  <span className={`whitespace-nowrap ${textCls}`}>
+                                    {sig.pair}: {arrow} {sig.direction}
                                   </span>
                                 </React.Fragment>
                               );
@@ -563,6 +997,142 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = () => {
                           <p className="text-xs text-slate-600 leading-snug min-w-0">
                             {ev.aiAnalysis}
                           </p>
+                        </div>
+
+                        {/* Institutional Pre-Release & Live AI Breakdown (Gold & Crypto Predictor) */}
+                        <div className="border-t border-slate-100 pt-2.5 space-y-2.5">
+                          {/* Row 1: Expected Outcome + Volatility & S/R Levels */}
+                          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-1.5">
+                            <div className="space-y-0.5 min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                                <span className="font-semibold text-[#0F172A]">
+                                  {hasActual ? 'Live Outcome Assessment' : 'Expected Outcome'}
+                                </span>
+                                <span className="text-slate-300" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span className={`font-semibold ${volTextCls}`}>
+                                  {predictor.volatility} Volatility
+                                </span>
+                                {predictor.goldSupport !== null && predictor.goldResistance !== null && (
+                                  <>
+                                    <span className="text-slate-300" aria-hidden="true">
+                                      ·
+                                    </span>
+                                    <span className="font-mono-tabular font-semibold text-slate-700">
+                                      XAU S: ${predictor.goldSupport.toLocaleString()} / R: $
+                                      {predictor.goldResistance.toLocaleString()}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-700 leading-relaxed">
+                                {predictor.expectedOutcome}
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Row 2: Dual Probability Meter Bars for Gold & Crypto */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50/70 rounded-lg px-3 py-2">
+                            {/* XAU/USD Probability Meter */}
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[11px] font-mono-tabular">
+                                <span className="font-bold text-[#0F172A]">
+                                  XAU/USD{' '}
+                                  <span
+                                    className={
+                                      predictor.goldDirection === 'Bullish'
+                                        ? 'text-[#15803D]'
+                                        : predictor.goldDirection === 'Bearish'
+                                          ? 'text-[#B91C1C]'
+                                          : 'text-slate-600'
+                                    }
+                                  >
+                                    {predictor.goldDirection === 'Bullish'
+                                      ? '▲ Bullish'
+                                      : predictor.goldDirection === 'Bearish'
+                                        ? '▼ Bearish'
+                                        : '• Neutral'}
+                                  </span>
+                                </span>
+                                <span className="font-semibold text-slate-600">
+                                  <span className="text-[#15803D]">{predictor.goldBullishPct}%</span>
+                                  {' / '}
+                                  <span className="text-[#B91C1C]">{goldBearishPct}%</span>
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full rounded-full overflow-hidden bg-slate-200 flex">
+                                <div
+                                  className="h-full bg-[#16A34A]"
+                                  style={{ width: `${predictor.goldBullishPct}%` }}
+                                />
+                                <div
+                                  className="h-full bg-[#DC2626]"
+                                  style={{ width: `${goldBearishPct}%` }}
+                                />
+                              </div>
+                            </div>
+
+                            {/* BTC/USD Probability Meter */}
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[11px] font-mono-tabular">
+                                <span className="font-bold text-[#0F172A]">
+                                  BTC/USD{' '}
+                                  <span
+                                    className={
+                                      predictor.btcDirection === 'Bullish'
+                                        ? 'text-[#15803D]'
+                                        : predictor.btcDirection === 'Bearish'
+                                          ? 'text-[#B91C1C]'
+                                          : 'text-slate-600'
+                                    }
+                                  >
+                                    {predictor.btcDirection === 'Bullish'
+                                      ? '▲ Bullish'
+                                      : predictor.btcDirection === 'Bearish'
+                                        ? '▼ Bearish'
+                                        : '• Neutral'}
+                                  </span>
+                                </span>
+                                <span className="font-semibold text-slate-600">
+                                  <span className="text-[#15803D]">{predictor.btcBullishPct}%</span>
+                                  {' / '}
+                                  <span className="text-[#B91C1C]">{btcBearishPct}%</span>
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full rounded-full overflow-hidden bg-slate-200 flex">
+                                <div
+                                  className="h-full bg-[#16A34A]"
+                                  style={{ width: `${predictor.btcBullishPct}%` }}
+                                />
+                                <div
+                                  className="h-full bg-[#DC2626]"
+                                  style={{ width: `${btcBearishPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Row 3: Exact Reason & Market Guide + Caution Note */}
+                          <div className="space-y-1.5">
+                            <div className="text-[11px] font-semibold text-slate-800">
+                              Exact Reason &amp; Market Guide
+                            </div>
+                            <ul className="space-y-1 text-xs text-slate-600 pl-3.5 list-disc marker:text-slate-400">
+                              {predictor.guideBullets.map((bullet, bIdx) => (
+                                <li key={`${ev.id}-gb-${bIdx}`} className="leading-snug">
+                                  {bullet}
+                                </li>
+                              ))}
+                            </ul>
+                            <p className="flex items-start gap-1.5 text-[11.5px] text-slate-600 pt-0.5 leading-snug">
+                              <ShieldAlert className="h-3.5 w-3.5 text-[#D97706] shrink-0 mt-0.5" />
+                              <span>
+                                <strong className="font-semibold text-[#9A3412]">Caution:</strong>{' '}
+                                {predictor.cautionNote}
+                              </span>
+                            </p>
+                          </div>
                         </div>
                       </article>
                     );

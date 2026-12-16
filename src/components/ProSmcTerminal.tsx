@@ -40,6 +40,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  RotateCw,
   Ruler,
   Settings,
   Share2,
@@ -1311,6 +1312,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const [nowShieldMs, setNowShieldMs] = useState<number>(() => Date.now());
   const [omye, setOmye] = useState<OmyeEngineState | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [isRefreshingLatest, setIsRefreshingLatest] = useState(false);
+  const refreshSpinTimerRef = useRef<number | null>(null);
   const [dragPreview, setDragPreview] = useState<{ positionId: string; kind: 'tp' | 'sl'; price: number } | null>(null);
   const dragPreviewRef = useRef(dragPreview);
   dragPreviewRef.current = dragPreview;
@@ -1318,6 +1321,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const lastFormattedAxisLiveYRef = useRef<number | null>(null);
   const lastFormattedAxisSpanRef = useRef<number | null>(null);
   const lastAxisFormatRefreshMsRef = useRef<number>(0);
+  const isUserPanZoomActiveRef = useRef<boolean>(false);
+  const deferredOlderChunksRef = useRef<TerminalCandle[][]>([]);
+  const flushDeferredHistoryRef = useRef<(() => void) | null>(null);
+  const refreshLatestCandlesRef = useRef<(() => Promise<void>) | null>(null);
   const splitChartWrapRef = useRef<HTMLDivElement | null>(null);
   const splitChartApiRef = useRef<IChartApi | null>(null);
   const splitSeriesRef = useRef<ISeriesApi<'Candlestick', Time> | null>(null);
@@ -2023,10 +2030,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     let isPlotTouchPanning = false;
     let isPinchZooming = false;
     let isVertMousePanning = false;
+    let panStartClientX = 0;
     let panStartClientY = 0;
     let panLastClientX = 0;
     let panLastClientY = 0;
     let panVertUnlocked = false;
+    let wheelIdleTimerId: number | null = null;
     let pendingPanDx = 0;
     let pendingPanDy = 0;
     let pinchStartDist = 0;
@@ -2287,6 +2296,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       isPlotTouchPanning = false;
       isPinchZooming = false;
       isVertMousePanning = false;
+      isChartInteracting = false;
+      isUserPanZoomActiveRef.current = false;
     };
 
     type UserDrawDragState = {
@@ -2317,6 +2328,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const handleCrosshairTouchStart = (e: TouchEvent) => {
       hasUserInteractedRef.current = true;
       isChartInteracting = true;
+      isUserPanZoomActiveRef.current = true;
       kickCoordWatcher(500);
       if (!crosshairEnabledRef.current || activeDrawToolRef.current !== 'none') {
         if (activeDrawToolRef.current !== 'none') {
@@ -2383,6 +2395,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             isPinchZooming = false;
             panLastClientX = e.touches[0].clientX;
             panLastClientY = e.touches[0].clientY;
+            panStartClientX = e.touches[0].clientX;
             panStartClientY = e.touches[0].clientY;
             panVertUnlocked = !chart.priceScale('right').options().autoScale;
             pendingPanDx = 0;
@@ -2465,8 +2478,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           pendingPanDy += t.clientY - panLastClientY;
           panLastClientX = t.clientX;
           panLastClientY = t.clientY;
-          if (!panVertUnlocked && Math.abs(t.clientY - panStartClientY) >= 4) {
-            panVertUnlocked = true;
+          if (!panVertUnlocked) {
+            const totalDx = Math.abs(t.clientX - panStartClientX);
+            const totalDy = Math.abs(t.clientY - panStartClientY);
+            if (totalDy >= 18 && totalDy > totalDx * 1.35) {
+              panVertUnlocked = true;
+            }
           }
           schedulePanPinchFrame();
           kickCoordWatcher(450);
@@ -2487,12 +2504,30 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       scheduleCrosshairDrag(t.clientX, t.clientY);
     };
 
+    const finishUserPanZoomSettlement = () => {
+      isChartInteracting = false;
+      isUserPanZoomActiveRef.current = false;
+      flushDeferredHistoryRef.current?.();
+      refreshCollisionPriceFormatRef.current?.();
+      const lr = chart.timeScale().getVisibleLogicalRange();
+      if (
+        lr &&
+        lr.from < 80 &&
+        historicalLoadedRef.current &&
+        hasMoreHistoryRef.current &&
+        !isLoadingHistoryRef.current &&
+        !replayActiveRef.current
+      ) {
+        loadMoreHistoryRef.current?.();
+      }
+    };
+
     const handleCrosshairTouchEnd = (e: TouchEvent) => {
       if (activeTouchDrawDrag) {
         activeTouchDrawDrag = null;
         setHoverMagnetPoint(null);
-        isChartInteracting = false;
         cachedDragRect = null;
+        finishUserPanZoomSettlement();
         e.stopPropagation();
         scheduleOverlayTick();
         return;
@@ -2503,6 +2538,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         isPlotTouchPanning = true;
         panLastClientX = e.touches[0].clientX;
         panLastClientY = e.touches[0].clientY;
+        panStartClientX = e.touches[0].clientX;
         panStartClientY = e.touches[0].clientY;
         pendingPanDx = 0;
         pendingPanDy = 0;
@@ -2517,10 +2553,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         if (pendingPanDx !== 0 || pendingPanDy !== 0 || hasPendingPinch) {
           flushPanPinchFrame();
         }
-        isChartInteracting = false;
         isPlotTouchPanning = false;
         isPinchZooming = false;
         cachedDragRect = null;
+        finishUserPanZoomSettlement();
       }
       kickCoordWatcher(450);
       if (!isCrosshairTouchDragging) {
@@ -2546,7 +2582,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const handlePointerDown = (e: PointerEvent) => {
       hasUserInteractedRef.current = true;
       isChartInteracting = true;
+      isUserPanZoomActiveRef.current = true;
       kickCoordWatcher(500);
+      if (e.pointerType !== 'mouse' && !crosshairEnabledRef.current && activeDrawToolRef.current === 'none') {
+        const rect = el.getBoundingClientRect();
+        const paneW = chart.paneSize(0)?.width || Math.max(120, rect.width - 78);
+        const lx = e.clientX - rect.left;
+        if (lx >= 0 && lx < paneW) {
+          // Prevent browser-synthesized touch pointer events from double-panning lightweight-charts beneath our touch pan/pinch handler
+          e.stopPropagation();
+        }
+        return;
+      }
       if (e.pointerType === 'mouse' && e.button === 0 && crosshairEnabledRef.current && activeDrawToolRef.current === 'none') {
         e.preventDefault();
         e.stopPropagation();
@@ -2589,6 +2636,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             hitId: hit?.drawing.id ?? null,
           };
           isVertMousePanning = true;
+          panStartClientX = e.clientX;
           panStartClientY = e.clientY;
           panLastClientY = e.clientY;
           panVertUnlocked = !chart.priceScale('right').options().autoScale;
@@ -2597,6 +2645,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
 
     const handlePointerMove = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse' && !crosshairEnabledRef.current && activeDrawToolRef.current === 'none') {
+        if (isPlotTouchPanning || isPinchZooming || activeTouchDrawDrag) {
+          e.stopPropagation();
+        }
+        return;
+      }
       if (activeMouseDrawDrag && e.pointerType === 'mouse') {
         e.preventDefault();
         e.stopPropagation();
@@ -2613,8 +2667,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         const cy = e.clientY;
         const dy = cy - panLastClientY;
         panLastClientY = cy;
-        if (!panVertUnlocked && Math.abs(cy - panStartClientY) >= 4) {
-          panVertUnlocked = true;
+        if (!panVertUnlocked) {
+          const totalDx = Math.abs(e.clientX - panStartClientX);
+          const totalDy = Math.abs(cy - panStartClientY);
+          if (totalDy >= 16 && totalDy > totalDx * 1.35) {
+            panVertUnlocked = true;
+          }
         }
         if (panVertUnlocked) {
           applyVerticalPricePan(dy);
@@ -2635,7 +2693,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       scheduleCrosshairDrag(e.clientX, e.clientY);
     };
 
-    const handlePointerUp = () => {
+    const handlePointerUp = (e?: PointerEvent) => {
+      if (e && e.pointerType !== 'mouse' && !crosshairEnabledRef.current && activeDrawToolRef.current === 'none') {
+        if (isPlotTouchPanning || isPinchZooming || activeTouchDrawDrag) {
+          e.stopPropagation();
+        }
+        return;
+      }
       if (activeMouseDrawDrag) {
         activeMouseDrawDrag = null;
         setHoverMagnetPoint(null);
@@ -2643,8 +2707,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         userDrawingInteractRef.current?.setSelectedId(pendingMouseDrawTap.hitId);
       }
       pendingMouseDrawTap = null;
-      isChartInteracting = false;
       isVertMousePanning = false;
+      finishUserPanZoomSettlement();
       kickCoordWatcher(450);
       if (isCrosshairMouseDragging) {
         if (hasPendingDragPoint) {
@@ -2663,6 +2727,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     const handleWheelPassive = () => {
       hasUserInteractedRef.current = true;
+      isUserPanZoomActiveRef.current = true;
+      if (wheelIdleTimerId !== null) window.clearTimeout(wheelIdleTimerId);
+      wheelIdleTimerId = window.setTimeout(() => {
+        wheelIdleTimerId = null;
+        if (!isChartInteracting) {
+          isUserPanZoomActiveRef.current = false;
+          flushDeferredHistoryRef.current?.();
+          refreshCollisionPriceFormatRef.current?.();
+        }
+      }, 240);
       scheduleOverlayTick();
       kickCoordWatcher(450);
     };
@@ -2674,6 +2748,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     const handleMouseLeave = () => {
       isChartInteracting = false;
+      isUserPanZoomActiveRef.current = false;
       if (isCrosshairMouseDragging) {
         isCrosshairMouseDragging = false;
         cachedDragRect = null;
@@ -2699,6 +2774,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       if (chartDisposed || chartApiRef.current !== chart) return;
       syncAllOverlaysImmediate();
       if (
+        !isUserPanZoomActiveRef.current &&
         logicalRange &&
         logicalRange.from < 80 &&
         historicalLoadedRef.current &&
@@ -2816,6 +2892,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       chartDisposed = true;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (coordWatchRafId !== null) window.cancelAnimationFrame(coordWatchRafId);
+      if (wheelIdleTimerId !== null) window.clearTimeout(wheelIdleTimerId);
       cancelCrosshairAnimations();
       cancelCrosshairDrag();
       window.cancelAnimationFrame(settleRaf);
@@ -3372,6 +3449,22 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const handleJumpLive = useCallback(() => {
     hasUserInteractedRef.current = false;
     fitCandlesToViewport(false);
+  }, [fitCandlesToViewport]);
+
+  const handleRefreshAndJumpToLatest = useCallback(() => {
+    hasUserInteractedRef.current = false;
+    fitCandlesToViewport(false);
+    setIsRefreshingLatest(true);
+    if (refreshSpinTimerRef.current !== null) window.clearTimeout(refreshSpinTimerRef.current);
+    refreshSpinTimerRef.current = window.setTimeout(() => {
+      refreshSpinTimerRef.current = null;
+      setIsRefreshingLatest(false);
+    }, 550);
+    if (refreshLatestCandlesRef.current && fullCandlesRef.current.length > 0) {
+      void refreshLatestCandlesRef.current();
+    } else {
+      setReloadNonce((n) => n + 1);
+    }
   }, [fitCandlesToViewport]);
 
   const toggleFullScreen = useCallback(() => {
@@ -4213,6 +4306,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     apiExhaustedForHistoryRef.current = false;
     isLoadingHistoryRef.current = false;
     hasUserInteractedRef.current = false;
+    deferredOlderChunksRef.current = [];
     setStructureOverlay(null);
     liveDeltaMapRef.current.clear();
     setLiveDeltaVersion(0);
@@ -4310,8 +4404,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const addedCount = olderClean.length;
       if (addedCount === 0 || currentExisting.length === 0) return;
 
+      if (isUserPanZoomActiveRef.current) {
+        deferredOlderChunksRef.current.push(olderClean);
+        return;
+      }
+
       const stepTfSec = TIMEFRAME_SECONDS[timeframe] ?? 900;
       const merged = sanitizeCandles([...olderClean, ...currentExisting], stepTfSec);
+      const actualAdded = Math.max(0, merged.length - currentExisting.length);
       const rangeBeforeSetData = chart?.timeScale().getVisibleLogicalRange() ?? null;
 
       clearPendingSeriesRaf();
@@ -4320,11 +4420,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       setReplayTotal(merged.length);
       syncMainVisualSeries(merged);
       const spanBefore = rangeBeforeSetData ? rangeBeforeSetData.to - rangeBeforeSetData.from : 0;
-      if (chart && rangeBeforeSetData && addedCount > 0 && spanBefore > 0.5) {
+      if (chart && rangeBeforeSetData && actualAdded > 0 && spanBefore > 0.5) {
         chart.timeScale().setVisibleLogicalRange({
-          from: rangeBeforeSetData.from + addedCount,
-          to: rangeBeforeSetData.to + addedCount,
+          from: rangeBeforeSetData.from + actualAdded,
+          to: rangeBeforeSetData.to + actualAdded,
         });
+      } else if (chart && rangeBeforeSetData && spanBefore > 0.5 && hasUserInteractedRef.current) {
+        chart.timeScale().setVisibleLogicalRange(rangeBeforeSetData);
       } else if (chart && !hasUserInteractedRef.current) {
         fitCandlesToViewport(false);
       }
@@ -4333,10 +4435,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       if (prependSyncTimer !== null) window.clearTimeout(prependSyncTimer);
       prependSyncTimer = window.setTimeout(() => {
         prependSyncTimer = null;
-        if (!disposed && chartApiRef.current) {
+        if (!disposed && chartApiRef.current && !isUserPanZoomActiveRef.current) {
           syncTechnicalIndicatorsRef.current(fullCandlesRef.current, false);
         }
       }, 16);
+    };
+
+    flushDeferredHistoryRef.current = () => {
+      if (disposed || isUserPanZoomActiveRef.current) return;
+      if (deferredOlderChunksRef.current.length === 0) return;
+      const queued = deferredOlderChunksRef.current.splice(0);
+      const combined = queued.flat();
+      if (combined.length > 0) {
+        prependChunkToChart(combined);
+      }
     };
 
     const loadOlderHistoryChunk = async () => {
@@ -4483,7 +4595,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         });
       }
       syncQuoteDirect(bar, commitIndicatorSync, smoothLiveCoord ?? bar.close);
-      overlayRedrawRef.current?.();
       countdownSyncRef.current?.();
       domSyncRef.current?.();
       const series = candleSeriesRef.current;
@@ -4542,7 +4653,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               close: rawClose,
             };
 
-      const shouldCommitSnapshot = rawT >= 1 || now - lastGlideReactCommitMs >= 160;
+      const shouldCommitSnapshot =
+        !isUserPanZoomActiveRef.current && now - lastGlideReactCommitMs >= 1500;
       if (shouldCommitSnapshot) {
         lastGlideReactCommitMs = now;
       }
@@ -4831,8 +4943,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         if (activeSym === 'XAUUSD') {
           saveOfflineXauCache(arr);
         }
-        syncTechnicalIndicatorsRef.current(arr, false);
-        runSmcAnalysisRef.current(arr, activeSym, false);
+        const canFullRecalc = !isUserPanZoomActiveRef.current;
+        syncTechnicalIndicatorsRef.current(arr, !canFullRecalc);
+        if (canFullRecalc) {
+          runSmcAnalysisRef.current(arr, activeSym, false);
+        }
         if (timeframe === '1m') {
           const snap = computeOmyeSnapshot(arr, 'LIVE 1m WS');
           if (snap) {
@@ -4851,10 +4966,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     };
 
     const syncMissedBarsAfterWake = async () => {
-      if (disposed || !historicalLoadedRef.current || replayActiveRef.current || !isMarketOpenForSymbol(symbol)) return;
+      if (
+        disposed ||
+        !historicalLoadedRef.current ||
+        replayActiveRef.current ||
+        !isMarketOpenForSymbol(symbol) ||
+        isUserPanZoomActiveRef.current
+      ) {
+        return;
+      }
       try {
         const fresh = await fetchCandles(symbol, timeframe, controller.signal, { limit: 250 });
-        if (disposed || fresh.candles.length === 0) return;
+        if (disposed || fresh.candles.length === 0 || isUserPanZoomActiveRef.current) return;
         const chart = chartApiRef.current;
         const prevLen = fullCandlesRef.current.length;
         const merged = sanitizeCandles([...fullCandlesRef.current, ...fresh.candles], tfSec);
@@ -4877,6 +5000,60 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         }
       } catch {
         // ignore transient wake-sync failure
+      }
+    };
+
+    refreshLatestCandlesRef.current = async () => {
+      if (disposed || replayActiveRef.current) return;
+      try {
+        let freshCandles: TerminalCandle[] = [];
+        if (symbolMeta.isCrypto) {
+          const binanceSym = symbol.toLowerCase().replace('/', '').replace(/usd$/, 'usdt');
+          const tf = timeframe.toLowerCase();
+          const res = await fetch(
+            `https://data-api.binance.vision/api/v3/klines?symbol=${binanceSym.toUpperCase()}&interval=${tf}&limit=120`,
+            { signal: controller.signal }
+          );
+          if (res.ok) {
+            const data = (await res.json()) as Array<[number, string, string, string, string, string, ...any[]]>;
+            if (Array.isArray(data)) {
+              freshCandles = data.map((d) => ({
+                time: (d[0] / 1000) as UTCTimestamp,
+                open: parseFloat(d[1]),
+                high: parseFloat(d[2]),
+                low: parseFloat(d[3]),
+                close: parseFloat(d[4]),
+                volume: parseFloat(d[5]),
+              }));
+            }
+          }
+        } else {
+          const fresh = await fetchCandles(symbol, timeframe, controller.signal, { limit: 120 });
+          freshCandles = fresh.candles;
+        }
+        if (disposed || freshCandles.length === 0) return;
+        const merged = sanitizeCandles([...fullCandlesRef.current, ...freshCandles], tfSec);
+        if (merged.length > 0) {
+          clearPendingSeriesRaf();
+          fullCandlesRef.current = merged;
+          latestCandlesRef.current = merged;
+          const latest = merged[merged.length - 1];
+          lastRealClosePrice = latest.close;
+          lerpTargetPrice = latest.close;
+          setReplayTotal(merged.length);
+          syncMainVisualSeries(merged);
+          syncQuoteDirect(latest, true, latest.close);
+          if (!hasUserInteractedRef.current) {
+            fitCandlesToViewport(false);
+          }
+          syncTechnicalIndicatorsRef.current(merged, false);
+          runSmcAnalysisRef.current(merged, activeSym, false);
+        }
+        if (isMarketOpenForSymbol(symbol) && (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN)) {
+          connectWebSocket();
+        }
+      } catch {
+        // ignore transient refresh failure
       }
     };
 
@@ -5393,7 +5570,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const isSymOpen = isMarketOpenForSymbol(symbol);
 
       const prevCandleCount = fullCandlesRef.current.length;
-      const preserveScrolledHistory = warmSeeded && hasUserInteractedRef.current;
+      const preserveScrolledHistory = (warmSeeded || prevCandleCount > 0) && hasUserInteractedRef.current;
       const savedScrollRange = preserveScrolledHistory
         ? chartApiRef.current?.timeScale().getVisibleLogicalRange() ?? null
         : null;
@@ -5491,9 +5668,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             ) {
               break;
             }
-            await loadOlderHistoryChunk();
+            if (!isUserPanZoomActiveRef.current) {
+              await loadOlderHistoryChunk();
+            }
             await new Promise<void>((resolve) => {
-              const tid = window.setTimeout(resolve, 25);
+              const tid = window.setTimeout(resolve, 45);
               controller.signal.addEventListener(
                 'abort',
                 () => {
@@ -5584,6 +5763,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     return () => {
       disposed = true;
       loadMoreHistoryRef.current = null;
+      flushDeferredHistoryRef.current = null;
+      refreshLatestCandlesRef.current = null;
+      deferredOlderChunksRef.current = [];
       controller.abort();
       clearDirectWsTimers();
       document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
@@ -6834,7 +7016,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             Math.abs(currentSpan - lastFormattedAxisSpanRef.current) /
               Math.max(1e-9, lastFormattedAxisSpanRef.current) >
               0.008);
-        if ((yChanged || spanChanged) && now - lastAxisFormatRefreshMsRef.current > 80) {
+        if ((yChanged || spanChanged) && !isUserPanZoomActiveRef.current && now - lastAxisFormatRefreshMsRef.current > 220) {
           lastFormattedAxisLiveYRef.current = ly;
           if (currentSpan !== null) lastFormattedAxisSpanRef.current = currentSpan;
           lastAxisFormatRefreshMsRef.current = now;
@@ -7141,29 +7323,16 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     <ChevronDown className="h-3.5 w-3.5 text-slate-500 dark:text-white shrink-0" />
                   </button>
 
-                  <span
-                    aria-label="Market status and feed"
-                    title={marketStatus.isOpen ? `Live feed (${streamStatus}) • Spread ${bidAsk.spread.toFixed(symbolMeta.precision)} pts` : marketStatus.badgeTooltip}
-                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] sm:text-[11px] font-medium whitespace-nowrap shrink-0 ${
-                      marketStatus.isOpen
-                        ? 'border-emerald-200/70 dark:border-[#334155] bg-emerald-50 dark:bg-[#1E293B] text-[#059669] dark:text-white'
-                        : 'border-slate-200/80 dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] text-slate-600 dark:text-[#CBD5E1]'
-                    }`}
-                  >
-                    <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${marketStatus.isOpen ? 'bg-[#059669] dark:bg-[#10B981]' : 'bg-slate-400'}`} />
-                    <span>
-                      {marketStatus.isOpen ? (
-                        <>
-                          Live
-                          <span className="hidden sm:inline">
-                            {' '}· {bidAsk.spread.toFixed(symbolMeta.precision)} pts
-                          </span>
-                        </>
-                      ) : (
-                        marketStatus.badgeShortText
-                      )}
+                  {!marketStatus.isOpen && (
+                    <span
+                      aria-label="Market status"
+                      title={marketStatus.badgeTooltip}
+                      className="inline-flex items-center gap-1 rounded-full border border-slate-200/80 dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] text-slate-600 dark:text-[#CBD5E1] px-2 py-0.5 text-[10px] sm:text-[11px] font-medium whitespace-nowrap shrink-0"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full shrink-0 bg-slate-400" />
+                      <span>{marketStatus.badgeShortText}</span>
                     </span>
-                  </span>
+                  )}
 
                   <span
                     aria-label="Active trading session"
@@ -9281,6 +9450,22 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               <Menu className="h-3.5 w-3.5 stroke-[2.25] shrink-0" />
               <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
               <span className="text-[10.5px] font-semibold leading-none">Live</span>
+            </button>
+
+            {/* Compact Floating Bottom-Right Refresh / Jump-to-Latest Button (Above Time Axis, Left of Price Axis) */}
+            <button
+              type="button"
+              aria-label="Refresh and jump to latest candle"
+              title="Refresh & Jump to Latest"
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleRefreshAndJumpToLatest();
+              }}
+              className="absolute bottom-7 right-[84px] z-[25] inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-[#0F172A]/92 text-[#0F172A] dark:text-white shadow-sm backdrop-blur-md hover:bg-slate-50 dark:hover:bg-[#1E293B] active:scale-95 cursor-pointer transition-all"
+            >
+              <RotateCw className={`h-3.5 w-3.5 stroke-[2.25] ${isRefreshingLatest ? 'animate-spin' : ''}`} />
             </button>
 
             {bottomDrawMenuOpen && (

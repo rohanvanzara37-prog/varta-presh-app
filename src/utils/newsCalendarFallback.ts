@@ -17,6 +17,22 @@ export interface CalendarPairDirection {
   direction: 'Bullish' | 'Bearish' | 'Neutral';
 }
 
+export interface GoldCryptoPredictor {
+  goldDirection: 'Bullish' | 'Bearish' | 'Neutral';
+  btcDirection: 'Bullish' | 'Bearish' | 'Neutral';
+  goldBullishPct?: number;
+  btcBullishPct?: number;
+  goldSupport: number | null;
+  goldResistance: number | null;
+  btcSupport?: number | null;
+  btcResistance?: number | null;
+  volatility: 'High' | 'Moderate' | 'Low';
+  reason: string;
+  expectedOutcome?: string;
+  guideBullets?: string[];
+  cautionNote?: string;
+}
+
 export interface EnrichedCalendarEvent {
   id: string;
   kind: 'economic' | 'catalyst';
@@ -33,6 +49,7 @@ export interface EnrichedCalendarEvent {
   outcomeBias: 'Bullish' | 'Bearish' | 'Neutral';
   pairSignals: CalendarPairDirection[];
   aiAnalysis: string;
+  goldCryptoPredictor?: GoldCryptoPredictor;
   source: string;
   url?: string;
   aiPowered: boolean;
@@ -43,6 +60,8 @@ export interface CalendarImpactResponse {
   source: string;
   aiPowered: boolean;
   todayStartIso: string;
+  xauSpotPrice?: number | null;
+  btcSpotPrice?: number | null;
   events: EnrichedCalendarEvent[];
 }
 
