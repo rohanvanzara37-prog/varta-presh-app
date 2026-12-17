@@ -12,7 +12,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { AcademyView } from './components/AcademyView';
+import { ProDeskView } from './components/ProDeskView';
 import { AiSuiteView } from './components/AiSuiteView';
 import { BottomNavBar } from './components/BottomNavBar';
 import { DemoAccountDrawer } from './components/DemoAccountDrawer';
@@ -768,6 +768,7 @@ export default function App() {
         openedAt: pos.openedAt,
         emotionTag: 'Plan',
         rMultiple,
+        note: pos.note,
       };
       baseRow.aiReview = reviewClosedTradeWithAi(baseRow);
       return baseRow;
@@ -1168,6 +1169,10 @@ export default function App() {
         typeof opts?.tp2 === 'number' && Number.isFinite(opts.tp2) && opts.tp2 > 0
           ? Number(opts.tp2.toFixed(spec.precision))
           : undefined;
+      const cleanTp3 =
+        typeof opts?.tp3 === 'number' && Number.isFinite(opts.tp3) && opts.tp3 > 0
+          ? Number(opts.tp3.toFixed(spec.precision))
+          : undefined;
       const cleanSl =
         typeof opts?.sl === 'number' && Number.isFinite(opts.sl) && opts.sl > 0
           ? Number(opts.sl.toFixed(spec.precision))
@@ -1182,6 +1187,7 @@ export default function App() {
         openedAt: Date.now(),
         tp: cleanTp,
         tp2: cleanTp2,
+        tp3: cleanTp3,
         sl: cleanSl,
         initialSlDistance: cleanSl ? Math.abs(entryPrice - cleanSl) : undefined,
         autoBreakeven: opts?.autoBreakeven ?? false,
@@ -1693,20 +1699,35 @@ export default function App() {
     </>
   );
 
-  if (activeTab === 'academy') {
+  if (activeTab === 'prodesk') {
     return (
       <div
-        className="vp-tab-stage flex flex-col w-full min-h-[100dvh] h-[100dvh] overflow-hidden bg-[var(--vp-canvas)] text-[var(--vp-text)]"
+        className="vp-tab-stage flex flex-col w-full min-h-[100dvh] h-[100dvh] overflow-hidden bg-white text-slate-900"
       >
         {introSplashOverlay}
-        <AcademyView
-          onNavigateTab={handleSelectTab}
-          themeMode={themeMode}
+        <HeaderNav
+          activeTab={activeTab}
+          onSelectTab={handleSelectTab}
+          typography={typography}
+          demoEquity={demoMetrics.equity}
           demoFloatingPnl={demoMetrics.floatingPnl}
           openPositionsCount={demoAccount.positions.length}
           onOpenDemoDrawer={() => setDemoDrawerOpen(true)}
+          onRefreshCharts={handleRefreshCharts}
+          isRefreshingCharts={isRefreshingMarkets}
         />
-        <BottomNavBar activeTab={activeTab} onSelectTab={handleSelectTab} alwaysVisible />
+        <ProDeskView
+          demoAccount={demoAccount}
+          demoMetrics={demoMetrics}
+          activeSymbol={activeDemoSymbol}
+          liveSymbolPrices={liveSymbolPrices}
+          themeMode={themeMode}
+          onChangeDemoDefaultLot={handleChangeDemoDefaultLot}
+          onNavigateTab={handleSelectTab}
+          onOpenDemoDrawer={() => setDemoDrawerOpen(true)}
+          onOpenTerms={() => setTermsModalOpen(true)}
+        />
+        <BottomNavBar activeTab={activeTab} onSelectTab={handleSelectTab} />
         <DemoAccountDrawer
           isOpen={demoDrawerOpen}
           onClose={() => setDemoDrawerOpen(false)}
@@ -1834,6 +1855,7 @@ export default function App() {
             onSelectTvSymbol={handleSelectMarketSymbol}
             themeMode={themeMode}
             demoPositions={demoAccount.positions}
+            demoHistory={demoAccount.history}
             demoMetrics={demoMetrics}
             demoBalance={demoAccount.balance}
             demoDefaultLot={demoAccount.defaultLot}

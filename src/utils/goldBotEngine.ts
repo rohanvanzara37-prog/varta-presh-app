@@ -33,9 +33,15 @@ export interface GoldBotSignalOutput {
   dominantCount: number;
   actionable: boolean;
   entry: number | null;
+  entryZoneLow: number | null;
+  entryZoneHigh: number | null;
   sl: number | null;
+  slPoints: number | null;
   tp1: number | null;
   tp2: number | null;
+  tp3: number | null;
+  confidencePct: number;
+  smcTag: string;
   rrText: string;
   keySupport: number | null;
   keyResistance: number | null;
@@ -135,9 +141,15 @@ export function computeGoldBotSignal(params: {
       dominantCount: 0,
       actionable: false,
       entry: null,
+      entryZoneLow: null,
+      entryZoneHigh: null,
       sl: null,
+      slPoints: null,
       tp1: null,
       tp2: null,
+      tp3: null,
+      confidencePct: 45,
+      smcTag: 'Syncing SMC Liquidity',
       rrText: 'WAIT',
       keySupport: keySr?.support ?? null,
       keyResistance: keySr?.resistance ?? null,
@@ -477,10 +489,46 @@ export function computeGoldBotSignal(params: {
   const actionable = trendSide === 'BUY' || trendSide === 'SELL';
 
   let entry: number | null = null;
+  let entryZoneLow: number | null = null;
+  let entryZoneHigh: number | null = null;
   let sl: number | null = null;
+  let slPoints: number | null = null;
   let tp1: number | null = null;
   let tp2: number | null = null;
+  let tp3: number | null = null;
   let rrText = 'WAIT';
+
+  const bullOb = struct?.orderBlocks?.find((o) => o.type === 'Bullish' && !o.mitigated);
+  const bearOb = struct?.orderBlocks?.find((o) => o.type === 'Bearish' && !o.mitigated);
+  const bullFvg = struct?.fvgs?.find((f) => f.type === 'Bullish' && !f.mitigated);
+  const bearFvg = struct?.fvgs?.find((f) => f.type === 'Bearish' && !f.mitigated);
+  const latestSweep = struct?.liquiditySweeps?.[struct.liquiditySweeps.length - 1];
+  const latestBreak = struct?.breaks?.[struct.breaks.length - 1];
+
+  const smcParts: string[] = [];
+  if (trendSide === 'BUY') {
+    if (bullOb) smcParts.push('Bullish OB');
+    if (bullFvg) smcParts.push('FVG');
+    if (latestSweep?.side === 'bull') smcParts.push('SSL Sweep');
+    if (latestBreak?.direction === 'bull') smcParts.push(latestBreak.kind);
+  } else if (trendSide === 'SELL') {
+    if (bearOb) smcParts.push('Bearish OB');
+    if (bearFvg) smcParts.push('FVG');
+    if (latestSweep?.side === 'bear') smcParts.push('BSL Sweep');
+    if (latestBreak?.direction === 'bear') smcParts.push(latestBreak.kind);
+  } else {
+    if (bullOb || bearOb) smcParts.push('Order Block');
+    if (bullFvg || bearFvg) smcParts.push('FVG');
+    if (latestSweep) smcParts.push('Liquidity Sweep');
+  }
+  const smcTag = smcParts.length > 0 ? smcParts.slice(0, 3).join(' · ') : 'Price Action Range';
+
+  // Confidence Score (0-100) calibrated by indicator alignment, gauge extremity & SMC confluence
+  const smcBonus = Math.min(8, smcParts.length * 3);
+  const rawConfidence = actionable
+    ? 52 + dominantCount * 4.5 + (Math.abs(scalpScore - 50) / 45) * 6 + smcBonus
+    : 36 + dominantCount * 4.5 + smcBonus * 0.5;
+  const confidencePct = Math.round(clamp(rawConfidence, 35, 96));
 
   if (actionable) {
     const isBuy = trendSide === 'BUY';
@@ -492,21 +540,37 @@ export function computeGoldBotSignal(params: {
     const minRisk = Math.max(price * 0.0005, atr * 0.7);
     const maxRisk = Math.max(price * 0.025, atr * 3.8);
 
+    const matchingOb = isBuy ? bullOb : bearOb;
+    const matchingFvg = isBuy ? bullFvg : bearFvg;
+    const zoneCenter =
+      matchingOb && Math.abs((matchingOb.high + matchingOb.low) / 2 - entry) <= atr * 2.2
+        ? (matchingOb.high + matchingOb.low) / 2
+        : matchingFvg && Math.abs((matchingFvg.high + matchingFvg.low) / 2 - entry) <= atr * 2.0
+          ? (matchingFvg.high + matchingFvg.low) / 2
+          : entry;
+    const zoneHalf = Math.max(tickStep * 2, Math.min(atr * 0.35, Math.abs(entry - zoneCenter) + atr * 0.18));
+    entryZoneLow = Number(Math.max(1e-4, Math.min(entry, zoneCenter) - zoneHalf * 0.55).toFixed(precision));
+    entryZoneHigh = Number((Math.max(entry, zoneCenter) + zoneHalf * 0.55).toFixed(precision));
+
     let slRaw: number;
     if (isBuy) {
-      const structAnchor = Math.min(resolvedSupport, localLow);
+      const obAnchor = matchingOb && matchingOb.low < entry ? matchingOb.low : resolvedSupport;
+      const structAnchor = Math.min(resolvedSupport, localLow, obAnchor);
       const candidate = structAnchor < entry ? structAnchor - slBuffer : entry - minRisk;
       slRaw = Math.min(entry - minRisk, Math.max(entry - maxRisk, candidate));
     } else {
-      const structAnchor = Math.max(resolvedResistance, localHigh);
+      const obAnchor = matchingOb && matchingOb.high > entry ? matchingOb.high : resolvedResistance;
+      const structAnchor = Math.max(resolvedResistance, localHigh, obAnchor);
       const candidate = structAnchor > entry ? structAnchor + slBuffer : entry + minRisk;
       slRaw = Math.max(entry + minRisk, Math.min(entry + maxRisk, candidate));
     }
     sl = Number(Math.max(1e-4, slRaw).toFixed(precision));
     const riskDist = Math.max(tickStep, Math.abs(entry - sl));
+    slPoints = Number(riskDist.toFixed(precision));
     tp1 = Number((isBuy ? entry + riskDist * 1.5 : Math.max(1e-4, entry - riskDist * 1.5)).toFixed(precision));
     tp2 = Number((isBuy ? entry + riskDist * 3.0 : Math.max(1e-4, entry - riskDist * 3.0)).toFixed(precision));
-    rrText = '1:3.0';
+    tp3 = Number((isBuy ? entry + riskDist * 4.5 : Math.max(1e-4, entry - riskDist * 4.5)).toFixed(precision));
+    rrText = '1:4.5';
   }
 
   return {
@@ -520,9 +584,15 @@ export function computeGoldBotSignal(params: {
     dominantCount,
     actionable,
     entry,
+    entryZoneLow,
+    entryZoneHigh,
     sl,
+    slPoints,
     tp1,
     tp2,
+    tp3,
+    confidencePct,
+    smcTag,
     rrText,
     keySupport: resolvedSupport,
     keyResistance: resolvedResistance,

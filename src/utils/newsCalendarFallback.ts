@@ -17,6 +17,13 @@ export interface CalendarPairDirection {
   direction: 'Bullish' | 'Bearish' | 'Neutral';
 }
 
+export interface ExpectedPointsMove {
+  xauPts: number;
+  btcPts: number;
+  xagPts: number;
+  oilPts: number;
+}
+
 export interface GoldCryptoPredictor {
   goldDirection: 'Bullish' | 'Bearish' | 'Neutral';
   btcDirection: 'Bullish' | 'Bearish' | 'Neutral';
@@ -31,6 +38,12 @@ export interface GoldCryptoPredictor {
   expectedOutcome?: string;
   guideBullets?: string[];
   cautionNote?: string;
+  newsMeaning?: string;
+  crowdVsCentralBank?: string;
+  ifActualAbove?: string;
+  ifActualBelow?: string;
+  expectedPointsMove?: ExpectedPointsMove;
+  trapAlert?: string;
 }
 
 export interface EnrichedCalendarEvent {
@@ -62,6 +75,9 @@ export interface CalendarImpactResponse {
   todayStartIso: string;
   xauSpotPrice?: number | null;
   btcSpotPrice?: number | null;
+  xagSpotPrice?: number | null;
+  oilSpotPrice?: number | null;
+  dxySpotPrice?: number | null;
   events: EnrichedCalendarEvent[];
 }
 
@@ -87,12 +103,14 @@ export interface FallbackNewsPayload {
 }
 
 const CAL_CACHE_KEY = 'vp_economic_calendar_live_v4';
-const CALENDAR_IMPACT_CACHE_KEY = 'tredaura_calendar_impact_live_v1';
+const CALENDAR_IMPACT_CACHE_KEY = 'tredaura_calendar_impact_live_v3';
 const NEWS_CACHE_KEY = 'vp_news_wire_live_v4';
 
 const LEGACY_KEYS_TO_PURGE = [
   'vp_economic_calendar_cache_v3',
   'vp_news_wire_cache_v3',
+  'tredaura_calendar_impact_live_v1',
+  'tredaura_calendar_impact_live_v2',
 ];
 
 function purgeLegacyStaticCaches(): void {

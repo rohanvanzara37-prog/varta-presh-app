@@ -12,7 +12,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
-import { Check, ChevronDown, Crown, Lock, RefreshCw, Settings, Sparkles, Volume2, X, Zap } from 'lucide-react';
+import { Check, ChevronDown, Clock, Crown, Flame, Lock, RefreshCw, Settings, Sparkles, Volume2, X, Zap } from 'lucide-react';
 import type { AppTab, ThemeMode } from '../types/news';
 import { ProSmcTerminal, type ExecuteOrderOptions, type SmcSymbol, type SmcTimeframe } from './ProSmcTerminal';
 import {
@@ -21,6 +21,7 @@ import {
   calcRequiredMargin,
   type BrokerSimMode,
   type DemoAccountMetrics,
+  type DemoClosedTrade,
   type DemoPosition,
 } from '../utils/demoAccount';
 import {
@@ -99,6 +100,7 @@ interface AiSuiteViewProps {
   onSelectSymbolAndJump: (tvSymbol: string) => void;
   themeMode?: ThemeMode;
   demoPositions: DemoPosition[];
+  demoHistory?: DemoClosedTrade[];
   demoMetrics: DemoAccountMetrics;
   demoBalance: number;
   demoDefaultLot?: number;
@@ -122,7 +124,7 @@ interface AiSuiteViewProps {
   onPartialCloseDemoPosition?: (positionId: string, pct: 0.25 | 0.5) => void;
   onUpdateDemoPositionTpSl?: (positionId: string, tp: number | undefined, sl: number | undefined) => void;
   onCloseDemoPosition: (positionId: string) => void;
-  onApplyAiSetupToTerminal: (setup: AiScalpAnalysisState, symbol: SmcSymbol) => void;
+  onApplyAiSetupToTerminal?: (setup: AiScalpAnalysisState, symbol: SmcSymbol) => void;
   onLivePriceTick?: (symbol: SmcSymbol, price: number, isBullHint?: boolean) => void;
   liveSymbolPrices?: Partial<Record<SmcSymbol, number>>;
 }
@@ -515,6 +517,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   onSelectTvSymbol,
   themeMode = 'light',
   demoPositions = [],
+  demoHistory = [],
   demoBalance,
   demoMetrics,
   demoDefaultLot = 0.1,
@@ -525,7 +528,6 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   onPartialCloseDemoPosition,
   onUpdateDemoPositionTpSl,
   onCloseDemoPosition,
-  onApplyAiSetupToTerminal,
   onLivePriceTick,
   liveSymbolPrices,
 }) => {
@@ -573,6 +575,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const [tradeToast, setTradeToast] = useState<string | null>(null);
   const [tradeConfirmBusy, setTradeConfirmBusy] = useState<boolean>(false);
   const [isLiveFeed, setIsLiveFeed] = useState<boolean>(false);
+  const [nowSec, setNowSec] = useState<number>(() => Math.floor(Date.now() / 1000));
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
   const [marketPickerOpen, setMarketPickerOpen] = useState<boolean>(false);
   const [aiPlan, setAiPlan] = useState<AiPlanStorageState>(() => loadAiPlanState());
   const [pricingModalOpen, setPricingModalOpen] = useState<boolean>(false);
@@ -2859,25 +2869,31 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     const actionable = goldBotSignal.actionable;
     const direction = goldBotSignal.trendSide;
     const dominantCount = goldBotSignal.dominantCount;
-    const winRatePct = Math.min(96, Math.max(38, 46 + dominantCount * 6));
+    const winRatePct = goldBotSignal.confidencePct;
     return {
       actionable,
       direction,
       verdictLabel: goldBotSignal.signalBadge,
       isStrong: actionable && dominantCount >= 6,
       confluenceCount: dominantCount,
+      confidencePct: goldBotSignal.confidencePct,
+      smcTag: goldBotSignal.smcTag,
       entry: goldBotSignal.entry,
+      entryZoneLow: goldBotSignal.entryZoneLow,
+      entryZoneHigh: goldBotSignal.entryZoneHigh,
       sl: goldBotSignal.sl,
+      slPoints: goldBotSignal.slPoints,
       tp1: goldBotSignal.tp1,
       tp2: goldBotSignal.tp2,
+      tp3: goldBotSignal.tp3,
       rrText: goldBotSignal.rrText,
       winRatePct,
       reason: actionable
-        ? `${dominantCount}/8 indicators aligned ${direction}. Scalping Gauge at ${goldBotSignal.scalpScore} (${goldBotSignal.scalpStatus}).`
-        : `${goldBotSignal.buyCount}B / ${goldBotSignal.sellCount}S active — Trend Signal calls a side at 5 of 8.`,
+        ? `${dominantCount}/8 indicators aligned ${direction} (${goldBotSignal.smcTag}). Conviction ${goldBotSignal.confidencePct}%.`
+        : `${goldBotSignal.buyCount}B / ${goldBotSignal.sellCount}S active — scanning ${goldBotSignal.smcTag} for 5/8 lock.`,
       riskNote:
         actionable && goldBotSignal.sl !== null
-          ? `SL behind Key S/R at ${goldBotSignal.sl.toFixed(activeAssetSpec.precision)}. TP1 1:1.5 · TP2 1:3.0.`
+          ? `SL behind Key S/R at ${goldBotSignal.sl.toFixed(activeAssetSpec.precision)}. TP1 1.5R · TP2 3.0R · TP3 4.5R.`
           : 'Waiting for 5 of 8 trend indicators to agree on BUY or SELL.',
       whySignals: goldBotSignal.indicators.map((ind) => ({
         id: ind.id,
@@ -2888,6 +2904,63 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       isGeminiVerified: false,
     };
   }, [goldBotSignal, activeAssetSpec.precision]);
+
+  // Live signal bar countdown timer synced to timeframe
+  const signalCountdownText = useMemo(() => {
+    const step = TF_SEC[timeframe] ?? 60;
+    const rem = Math.max(0, step - (nowSec % step));
+    const hrs = Math.floor(rem / 3600);
+    const mins = Math.floor((rem % 3600) / 60);
+    const secs = rem % 60;
+    if (hrs > 0) {
+      return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }, [timeframe, nowSec]);
+
+  // Live AI Signal Hit-Rate & Streak Tracker from today's executed AI trades
+  const signalStats = useMemo(() => {
+    const dayStart = new Date();
+    dayStart.setHours(0, 0, 0, 0);
+    const dayStartMs = dayStart.getTime();
+    const todayClosed = demoHistory.filter((t) => t.closedAt >= dayStartMs);
+    const aiClosed = todayClosed.filter((t) => t.note?.includes('TREDAURA'));
+    const sourceTrades = aiClosed.length > 0 ? aiClosed : todayClosed;
+    let wins = 0;
+    let losses = 0;
+    for (const tr of sourceTrades) {
+      if (tr.pnl > 0.01) wins += 1;
+      else if (tr.pnl < -0.01) losses += 1;
+    }
+    const decided = wins + losses;
+    const hitRatePct = decided > 0 ? Math.round((wins / decided) * 100) : 0;
+
+    // Current win/loss streak (sourceTrades is newest-first)
+    let streak = 0;
+    let streakKind: 'W' | 'L' | 'NONE' = 'NONE';
+    for (const tr of sourceTrades) {
+      if (Math.abs(tr.pnl) <= 0.01) continue;
+      const isWin = tr.pnl > 0;
+      if (streakKind === 'NONE') {
+        streakKind = isWin ? 'W' : 'L';
+        streak = 1;
+      } else if ((streakKind === 'W' && isWin) || (streakKind === 'L' && !isWin)) {
+        streak += 1;
+      } else {
+        break;
+      }
+    }
+    const activeAiPositions = demoPositions.filter((p) => p.note?.includes('TREDAURA')).length;
+    return {
+      wins,
+      losses,
+      decided,
+      hitRatePct,
+      streak,
+      streakKind,
+      activeAiPositions,
+    };
+  }, [demoHistory, demoPositions]);
 
   const activeRiskCalc = useMemo(() => {
     const spec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
@@ -2965,9 +3038,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     if (!chart || !series) return;
     const activeSig = activeSymbolPositions
       .slice(0, 6)
-      .map((p) => `${p.id}:${p.side}:${p.entryPrice}:${p.sl ?? 'none'}:${p.tp ?? 'none'}`)
+      .map((p) => `${p.id}:${p.side}:${p.entryPrice}:${p.sl ?? 'none'}:${p.tp ?? 'none'}:${p.tp2 ?? 'none'}:${p.tp3 ?? 'none'}`)
       .join('|');
-    const sig = `${symbol}:${timeframe}:${hasActivePosition}:${activeSig}:${vipSignal.actionable}:${vipSignal.entry ?? 'wait'}:${vipSignal.sl ?? 'none'}:${vipSignal.tp1 ?? 'none'}:${vipSignal.tp2 ?? 'none'}:${isSignalLocked}`;
+    const sig = `${symbol}:${timeframe}:${hasActivePosition}:${activeSig}:${vipSignal.actionable}:${vipSignal.entry ?? 'wait'}:${vipSignal.sl ?? 'none'}:${vipSignal.tp1 ?? 'none'}:${vipSignal.tp2 ?? 'none'}:${vipSignal.tp3 ?? 'none'}:${isSignalLocked}`;
     if (lastPriceLineSigRef.current === sig) return;
     lastPriceLineSigRef.current = sig;
 
@@ -3017,7 +3090,31 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 lineWidth: 1,
                 lineStyle: LineStyle.Dashed,
                 axisLabelVisible: false,
-                title: 'TP',
+                title: 'TP 1',
+              })
+            );
+          }
+          if (typeof pos.tp2 === 'number' && Number.isFinite(pos.tp2) && pos.tp2 !== pos.tp) {
+            priceLinesRef.current.push(
+              series.createPriceLine({
+                price: pos.tp2,
+                color: '#059669',
+                lineWidth: 1,
+                lineStyle: LineStyle.Dashed,
+                axisLabelVisible: false,
+                title: 'TP 2',
+              })
+            );
+          }
+          if (typeof pos.tp3 === 'number' && Number.isFinite(pos.tp3) && pos.tp3 !== pos.tp2) {
+            priceLinesRef.current.push(
+              series.createPriceLine({
+                price: pos.tp3,
+                color: '#10B981',
+                lineWidth: 1,
+                lineStyle: LineStyle.Dotted,
+                axisLabelVisible: false,
+                title: 'TP 3',
               })
             );
           }
@@ -3068,6 +3165,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             { price: vipSignal.sl, color: '#E11D48', style: LineStyle.Dashed, title: 'SL' },
             { price: vipSignal.tp1, color: '#059669', style: LineStyle.Dashed, title: 'TP 1' },
             { price: vipSignal.tp2, color: '#059669', style: LineStyle.Dashed, title: 'TP 2' },
+            ...(vipSignal.tp3 !== null
+              ? [{ price: vipSignal.tp3, color: '#10B981', style: LineStyle.Dotted, title: 'TP 3' }]
+              : []),
           ];
 
     for (const sp of specs) {
@@ -3242,16 +3342,24 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       vipSignal.tp2 !== null
         ? Number((shiftSlNeeded || shiftTp2Needed ? vipSignal.tp2 + delta : vipSignal.tp2).toFixed(activeAssetSpec.precision))
         : undefined;
+    const shiftTp3Needed =
+      vipSignal.tp3 !== null &&
+      (side === 'BUY' ? vipSignal.tp3 <= currentPrice : vipSignal.tp3 >= currentPrice);
+    const execTp3 =
+      vipSignal.tp3 !== null
+        ? Number((shiftSlNeeded || shiftTp3Needed ? vipSignal.tp3 + delta : vipSignal.tp3).toFixed(activeAssetSpec.precision))
+        : undefined;
 
     const err = onExecuteDemoOrder(symbol, side, activeLotSize, {
       executionPrice: currentPrice,
       tp: execTp1,
       tp2: execTp2,
+      tp3: execTp3,
       sl: execSl,
       autoBreakeven: true,
       partialAtTp1: true,
       trailingMode: 'atr',
-      note: `TREDAURA GOLDBOT (${vipSignal.confluenceCount}/8 · Scalp ${goldBotSignal.scalpScore} · ${riskPct}% Risk)`,
+      note: `TREDAURA AI ARENA (${vipSignal.confidencePct}% · ${vipSignal.confluenceCount}/8 · ${riskPct}% Risk)`,
     });
     if (err) {
       executeLockRef.current = false;
@@ -3268,53 +3376,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       // ignore haptic failure
     }
 
-    const baseSource = aiAnalysis;
-    const terminalSetup: AiScalpAnalysisState = baseSource
-      ? {
-          ...baseSource,
-          actionable: true,
-          direction: side,
-          entry: currentPrice,
-          sl: execSl ?? null,
-          tp1: execTp1 ?? null,
-          tp2: execTp2 ?? null,
-        }
-      : {
-          timeframe,
-          actionable: true,
-          direction: side,
-          verdictLabel: vipSignal.verdictLabel,
-          confluenceCount: vipSignal.confluenceCount,
-          maxConfluence: 8,
-          atr14: 0,
-          swingAnchor: execSl ?? null,
-          score: vipSignal.winRatePct,
-          grade: 'A+ High Probability',
-          entry: currentPrice,
-          sl: execSl ?? null,
-          tp1: execTp1 ?? null,
-          tp2: execTp2 ?? null,
-          rsi14: 55,
-          ema20: currentPrice,
-          ema50: currentPrice,
-          ema200: currentPrice,
-          htfBias: side === 'BUY' ? 'BULLISH' : 'BEARISH',
-          htfLabel: htfSummary?.label ?? '15m / 1H / 4H',
-          twoStage: {
-            stage1Passed: true,
-            stage2Passed: true,
-            statusLabel: '5-of-8 GoldBot Trend Signal Confirmed',
-            detail: vipSignal.reason,
-          },
-          reason: vipSignal.reason,
-          whySignals: vipSignal.whySignals,
-          rules: [],
-        };
-    onApplyAiSetupToTerminal(terminalSetup, symbol);
-
     const execPx = currentPrice.toFixed(activeAssetSpec.precision);
     setTradeToast(
-      `${side} ${formattedLotLabel} Lot ${activeAssetSpec.label.split('·')[0].trim()} @ ${execPx} (${riskPct}% Risk)`
+      `${side} ${formattedLotLabel} Lot ${activeAssetSpec.label.split('·')[0].trim()} @ ${execPx} · SL & TP1-3 Plotted`
     );
 
     if (executeCooldownTimerRef.current !== null) window.clearTimeout(executeCooldownTimerRef.current);
@@ -3334,17 +3398,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     marketStatus.reopenMessage,
     isSignalLocked,
     vipSignal,
-    goldBotSignal.scalpScore,
     symbol,
     liveSymbolPrices,
     activeLotSize,
     formattedLotLabel,
     riskPct,
     onExecuteDemoOrder,
-    aiAnalysis,
-    timeframe,
-    htfSummary,
-    onApplyAiSetupToTerminal,
     activeAssetSpec.precision,
     activeAssetSpec.label,
   ]);
@@ -3549,39 +3608,88 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         )}
       </div>
 
-      {/* 3. Instant Zero-Lag GoldBot Scalping Gauge & 8-Indicator Trend Signal Card */}
+      {/* 3. High-Conviction AI Signal Arena Card (White #FFFFFF Surface) */}
       <section
-        aria-label="AI Analysis Signal Card"
-        className="shrink-0 rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B] px-2 sm:px-3 py-1 sm:py-1.5 shadow-[var(--vp-card-shadow)] space-y-1"
+        aria-label="AI Signal Arena"
+        className="shrink-0 rounded-2xl border border-slate-200 bg-white px-2.5 sm:px-3.5 py-2 shadow-[var(--vp-card-shadow)] space-y-1.5"
       >
+        {/* Top Conviction Bar: Direction + SMC Setup Tag + Live Countdown + Confidence Meter */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] sm:text-xs font-bold tracking-tight whitespace-nowrap shrink-0 text-white ${
+                vipSignal.actionable
+                  ? vipSignal.direction === 'BUY'
+                    ? 'bg-[#059669]'
+                    : 'bg-[#E11D48]'
+                  : 'bg-slate-600'
+              }`}
+            >
+              {vipSignal.actionable
+                ? vipSignal.direction === 'BUY'
+                  ? 'STRONG BUY ▲'
+                  : 'STRONG SELL ▼'
+                : 'WAIT · SCANNING'}
+            </span>
+            <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 truncate max-w-[175px] sm:max-w-none">
+              {vipSignal.smcTag}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0 ml-auto">
+            <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-700 whitespace-nowrap">
+              <Clock className="h-3 w-3 text-slate-500 shrink-0" />
+              <span>{signalCountdownText}</span>
+            </div>
+
+            <div className="flex items-center gap-1.5 min-w-[116px] sm:min-w-[148px]">
+              <div className="flex-1 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-200 ${
+                    vipSignal.confidencePct >= 75
+                      ? 'bg-[#059669]'
+                      : vipSignal.confidencePct >= 60
+                        ? 'bg-[#F59E0B]'
+                        : 'bg-slate-400'
+                  }`}
+                  style={{ width: `${vipSignal.confidencePct}%` }}
+                />
+              </div>
+              <span className="font-mono-tabular text-[10.5px] font-bold text-slate-900 whitespace-nowrap">
+                {vipSignal.confidencePct}% {vipSignal.confidencePct >= 75 ? 'High' : 'Conf.'}
+              </span>
+            </div>
+          </div>
+        </div>
+
         <GoldBotSignalPanel
           signal={goldBotSignal}
           precision={activeAssetSpec.precision}
-          isDark={isDark}
+          isDark={false}
         />
 
-        {/* Clean 4-Column Price Row with Hairline Dividers */}
-        <div className="grid grid-cols-4 items-stretch rounded-xl border border-slate-200 dark:border-[#334155] bg-slate-50/70 dark:bg-[#0F172A] divide-x divide-slate-200/80 dark:divide-[#334155] font-mono-tabular overflow-hidden">
-          <div className="flex flex-col justify-between px-1.5 sm:px-2 py-[2px] sm:py-0.5 min-w-0">
-            <span className="flex items-center gap-1 text-[8.5px] sm:text-[9px] font-medium uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
+        {/* 5-Column Institutional Execution Levels: Entry Zone, SL (pts), TP1, TP2, TP3 */}
+        <div className="grid grid-cols-5 items-stretch rounded-xl border border-slate-200 bg-slate-50/80 divide-x divide-slate-200/80 font-mono-tabular overflow-hidden">
+          <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1 min-w-0">
+            <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
               <span className="h-1.5 w-1.5 rounded-full bg-[#2563EB] shrink-0" />
-              ENTRY
+              Entry Zone
             </span>
-            <span className="block text-[11px] sm:text-[11.5px] leading-tight font-medium text-slate-900 dark:text-slate-100 truncate">
-              {vipSignal.actionable && vipSignal.entry !== null
-                ? vipSignal.entry.toFixed(activeAssetSpec.precision)
+            <span className="block text-[9.5px] sm:text-[11px] leading-tight font-semibold text-slate-900 truncate">
+              {vipSignal.actionable && vipSignal.entryZoneLow !== null && vipSignal.entryZoneHigh !== null
+                ? `${vipSignal.entryZoneLow.toFixed(activeAssetSpec.precision)}–${vipSignal.entryZoneHigh.toFixed(activeAssetSpec.precision)}`
                 : '--.--'}
             </span>
           </div>
 
-          <div className="relative col-span-3 grid grid-cols-3 items-stretch divide-x divide-slate-200/80 dark:divide-[#334155]">
-            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-[2px] sm:py-0.5 min-w-0">
-              <span className="flex items-center gap-1 text-[8.5px] sm:text-[9px] font-medium uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
+          <div className="relative col-span-4 grid grid-cols-4 items-stretch divide-x divide-slate-200/80">
+            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1 min-w-0">
+              <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#E11D48] shrink-0" />
-                SL
+                SL {vipSignal.actionable && vipSignal.slPoints !== null ? `(-${vipSignal.slPoints})` : ''}
               </span>
               <span
-                className={`block text-[11px] sm:text-[11.5px] leading-tight font-medium text-slate-900 dark:text-slate-100 truncate ${
+                className={`block text-[10.5px] sm:text-[11.5px] leading-tight font-semibold text-[#E11D48] truncate ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
@@ -3591,13 +3699,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-[2px] sm:py-0.5 min-w-0">
-              <span className="flex items-center gap-1 text-[8.5px] sm:text-[9px] font-medium uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
+            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1 min-w-0">
+              <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#059669] shrink-0" />
-                TP 1
+                TP 1 (1.5R)
               </span>
               <span
-                className={`block text-[11px] sm:text-[11.5px] leading-tight font-medium text-slate-900 dark:text-slate-100 truncate ${
+                className={`block text-[10.5px] sm:text-[11.5px] leading-tight font-semibold text-[#059669] truncate ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
@@ -3607,13 +3715,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-[2px] sm:py-0.5 min-w-0">
-              <span className="flex items-center gap-1 text-[8.5px] sm:text-[9px] font-medium uppercase text-slate-500 dark:text-slate-400 whitespace-nowrap">
+            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1 min-w-0">
+              <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#059669] shrink-0" />
-                TP 2
+                TP 2 (3.0R)
               </span>
               <span
-                className={`block text-[11px] sm:text-[11.5px] leading-tight font-medium text-slate-900 dark:text-slate-100 truncate ${
+                className={`block text-[10.5px] sm:text-[11.5px] leading-tight font-semibold text-[#059669] truncate ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
@@ -3623,8 +3731,24 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </span>
             </div>
 
+            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1 min-w-0">
+              <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
+                TP 3 (4.5R)
+              </span>
+              <span
+                className={`block text-[10.5px] sm:text-[11.5px] leading-tight font-semibold text-[#059669] truncate ${
+                  isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
+                }`}
+              >
+                {vipSignal.actionable && vipSignal.tp3 !== null
+                  ? vipSignal.tp3.toFixed(activeAssetSpec.precision)
+                  : '--.--'}
+              </span>
+            </div>
+
             {isSignalLocked && vipSignal.actionable && (
-              <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/85 dark:bg-[#0F172A]/85 backdrop-blur-md px-2">
+              <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/85 backdrop-blur-md px-2">
                 <button
                   type="button"
                   onClick={() => setPricingModalOpen(true)}
@@ -3637,41 +3761,71 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           </div>
         </div>
 
-        {/* Compact Auto-Risk (1% / 2%) Lot & Execute CTA Row */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-[2px] sm:gap-1">
-          <div className="flex items-center justify-between sm:justify-start gap-1 sm:gap-1.5 flex-wrap sm:flex-nowrap">
+        {/* Live AI Hit-Rate & Streak Tracker + Auto-Risk + 1-Tap Instant Execute */}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5">
+          <div className="flex items-center justify-between sm:justify-start gap-1.5 flex-wrap">
             <div
               role="group"
               aria-label="Auto-Risk Percentage"
-              className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 dark:border-[#334155] bg-slate-100 dark:bg-[#0F172A] p-0.5 text-[9px] sm:text-[10px] font-medium"
+              className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[9.5px] sm:text-[10px] font-medium"
             >
-              <span className="px-1 sm:px-1.5 text-slate-500 dark:text-slate-400 whitespace-nowrap">Risk</span>
+              <span className="px-1.5 text-slate-500 whitespace-nowrap">Risk</span>
               {([1, 2] as const).map((pct) => (
                 <button
                   key={pct}
                   type="button"
                   onClick={() => setRiskPct(pct)}
-                  className={`rounded-md px-1 sm:px-1.5 py-[1px] sm:py-0.5 font-mono-tabular cursor-pointer transition-colors whitespace-nowrap ${
+                  className={`rounded-md px-1.5 py-0.5 font-mono-tabular cursor-pointer transition-colors whitespace-nowrap ${
                     riskPct === pct
-                      ? 'bg-slate-900 dark:bg-[#2563EB] text-white'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   {pct}%
                 </button>
               ))}
             </div>
-            <span className="font-mono-tabular text-[9px] sm:text-[10px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0">
+
+            <span className="font-mono-tabular text-[9.5px] sm:text-[10px] font-semibold text-slate-700 whitespace-nowrap shrink-0">
               {formattedLotLabel} Lot · ${activeRiskCalc.riskUsd.toFixed(0)} Risk
             </span>
-            <span className="text-[8px] sm:text-[9px] font-normal text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-              TP1: 50% + BE · Trails TP2
-            </span>
+
+            <div
+              aria-label="Today AI Signal Hit-Rate & Streak"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono-tabular text-[9.5px] sm:text-[10px] text-slate-700 whitespace-nowrap"
+            >
+              <Flame
+                className={`h-3 w-3 shrink-0 ${
+                  signalStats.streakKind === 'W'
+                    ? 'text-[#059669]'
+                    : signalStats.streakKind === 'L'
+                      ? 'text-[#E11D48]'
+                      : 'text-slate-400'
+                }`}
+              />
+              <span>
+                Today: <strong className="text-[#059669]">{signalStats.wins}W</strong> /{' '}
+                <strong className="text-[#E11D48]">{signalStats.losses}L</strong> ·{' '}
+                <strong className="text-slate-900">{signalStats.hitRatePct}%</strong>
+              </span>
+              {signalStats.streak > 0 && (
+                <span
+                  className={`rounded px-1 font-semibold ${
+                    signalStats.streakKind === 'W'
+                      ? 'bg-emerald-50 text-[#059669]'
+                      : 'bg-rose-50 text-[#E11D48]'
+                  }`}
+                >
+                  {signalStats.streak}
+                  {signalStats.streakKind}
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center gap-2 sm:justify-end">
             {(execNotice || aiError) && (
-              <p className="text-[10.5px] font-medium text-[#E11D48] dark:text-rose-400 truncate min-w-0 flex-1">
+              <p className="text-[10.5px] font-medium text-[#E11D48] truncate min-w-0 flex-1">
                 {execNotice ?? aiError}
               </p>
             )}
@@ -3681,7 +3835,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               onClick={handleExecuteAiTrade}
               disabled={!marketStatus.isOpen || (!isSignalLocked && !vipSignal.actionable) || tradeConfirmBusy}
               title={!marketStatus.isOpen ? marketStatus.reopenMessage : undefined}
-              className="inline-flex w-full sm:w-auto h-7 sm:h-8 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-medium text-white cursor-pointer disabled:cursor-not-allowed disabled:opacity-75 whitespace-nowrap shrink-0 transition-all duration-100 hover:brightness-105 active:scale-98"
+              className="inline-flex w-full sm:w-auto h-8 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold text-white cursor-pointer disabled:cursor-not-allowed disabled:opacity-75 whitespace-nowrap shrink-0 transition-all duration-100 hover:brightness-105 active:scale-98 shadow-sm"
               style={{
                 backgroundColor: !marketStatus.isOpen
                   ? '#64748B'
@@ -3707,18 +3861,18 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 <>
                   <Lock className="h-3.5 w-3.5 text-white shrink-0" />
                   <span className="font-medium truncate max-w-full">
-                    WAIT FOR 5/8 TREND ({vipSignal.confluenceCount}/8)
+                    WAIT FOR 5/8 CONFLUENCE ({vipSignal.confluenceCount}/8)
                   </span>
                 </>
               ) : tradeConfirmBusy ? (
                 <>
                   <Check className="h-3.5 w-3.5 text-white" />
-                  <span>Trade Confirmed ({formattedLotLabel} Lot)</span>
+                  <span>Executed · SL &amp; TP1–3 Plotted</span>
                 </>
               ) : (
                 <>
                   <Zap className="h-3.5 w-3.5 text-white" />
-                  <span>EXECUTE ENTRY · {vipSignal.direction} ({formattedLotLabel} Lot)</span>
+                  <span>1-Tap Instant Execute · {vipSignal.direction} ({formattedLotLabel})</span>
                 </>
               )}
             </button>

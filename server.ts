@@ -579,6 +579,13 @@ export interface CalendarPairDirection {
   direction: 'Bullish' | 'Bearish' | 'Neutral';
 }
 
+export interface ExpectedPointsMove {
+  xauPts: number;
+  btcPts: number;
+  xagPts: number;
+  oilPts: number;
+}
+
 export interface GoldCryptoPredictor {
   goldDirection: 'Bullish' | 'Bearish' | 'Neutral';
   btcDirection: 'Bullish' | 'Bearish' | 'Neutral';
@@ -593,6 +600,12 @@ export interface GoldCryptoPredictor {
   expectedOutcome: string;
   guideBullets: string[];
   cautionNote: string;
+  newsMeaning: string;
+  crowdVsCentralBank: string;
+  ifActualAbove: string;
+  ifActualBelow: string;
+  expectedPointsMove: ExpectedPointsMove;
+  trapAlert: string;
 }
 
 export interface EnrichedCalendarEvent {
@@ -624,8 +637,27 @@ export interface CalendarImpactPayload {
   todayStartIso: string;
   xauSpotPrice?: number | null;
   btcSpotPrice?: number | null;
+  xagSpotPrice?: number | null;
+  oilSpotPrice?: number | null;
+  dxySpotPrice?: number | null;
   events: EnrichedCalendarEvent[];
 }
+
+interface QuoteSnapshotEntry {
+  price: number;
+  changePct24h: number;
+  changePts24h?: number;
+  volume24h?: number;
+}
+
+let allQuotesCache: {
+  expiresAt: number;
+  quotes: Record<string, QuoteSnapshotEntry>;
+  updatedAt: string;
+} | null = null;
+const liveQuotesMap = new Map<string, QuoteSnapshotEntry>();
+const quotesLastTickAt = new Map<string, number>();
+let allQuotesInFlight: Promise<{ updatedAt: string; quotes: Record<string, QuoteSnapshotEntry> }> | null = null;
 
 let calendarCache: { expiresAt: number; payload: EconomicCalendarPayload } | null = null;
 let calendarInFlight: Promise<EconomicCalendarPayload> | null = null;
@@ -650,6 +682,11 @@ const geminiCalendarImpactCache = new Map<
     expectedOutcome: string;
     guideBullets: string[];
     cautionNote: string;
+    newsMeaning: string;
+    crowdVsCentralBank: string;
+    ifActualAbove: string;
+    ifActualBelow: string;
+    trapAlert: string;
   }
 >();
 let geminiImpactInFlight: Promise<void> | null = null;
@@ -737,6 +774,61 @@ function formatTvCalendarMetric(
   return `${value}${suffix}`;
 }
 
+function normalizeCalendarConsensusMetrics(
+  title: string,
+  actual: string,
+  forecast: string,
+  previous: string
+): { forecast: string; previous: string } {
+  let cleanForecast = forecast.trim();
+  let cleanPrev = previous.trim();
+  const cleanActual = actual.trim();
+
+  const isSpeechOrMeeting = /speech|speaks|press\s*conference|hearing|minutes|meeting|testimony|symposium|remarks/i.test(title);
+  const isAuction = /auction|bill|bond|note/i.test(title);
+  const isPmiOrSentiment = /pmi|ism|confidence|sentiment|nahb|index|survey|ifo|zew/i.test(title);
+  const isRate = /interest\s*rate|rate\s*decision|fomc/i.test(title);
+
+  if (!cleanPrev) {
+    if (cleanForecast) {
+      cleanPrev = cleanForecast;
+    } else if (cleanActual) {
+      cleanPrev = `${cleanActual} (Prior)`;
+    } else if (isSpeechOrMeeting) {
+      cleanPrev = 'Prior Tone';
+    } else if (isAuction) {
+      cleanPrev = 'Prior Yield';
+    } else if (isPmiOrSentiment) {
+      cleanPrev = '50.0';
+    } else if (isRate) {
+      cleanPrev = 'Prior Rate';
+    } else {
+      cleanPrev = 'Prior Print';
+    }
+  }
+
+  if (!cleanForecast) {
+    const looksNumeric = /^[-+]?\d/.test(cleanPrev) || /^\$[-+]?\d/.test(cleanPrev);
+    if (looksNumeric) {
+      cleanForecast = `${cleanPrev} (Est)`;
+    } else if (isSpeechOrMeeting) {
+      cleanForecast = 'Policy Tone';
+    } else if (isAuction) {
+      cleanForecast = 'Demand Est';
+    } else if (isPmiOrSentiment) {
+      cleanForecast = '50.0 (Est)';
+    } else if (isRate) {
+      cleanForecast = 'Unchanged';
+    } else if (cleanActual && (/^[-+]?\d/.test(cleanActual) || /^\$[-+]?\d/.test(cleanActual))) {
+      cleanForecast = `${cleanActual} (Est)`;
+    } else {
+      cleanForecast = 'In-Line Est';
+    }
+  }
+
+  return { forecast: cleanForecast, previous: cleanPrev };
+}
+
 async function fetchEconomicCalendar(forceRefresh = false): Promise<EconomicCalendarPayload> {
   if (!forceRefresh && calendarCache && calendarCache.expiresAt > Date.now()) {
     return calendarCache.payload;
@@ -778,8 +870,8 @@ async function fetchEconomicCalendar(forceRefresh = false): Promise<EconomicCale
         fromIso
       )}&to=${encodeURIComponent(toIso)}&countries=US,EU,GB,JP,AU,CA,NZ,CH,CN`;
 
-      try {
-        const tvRes = await fetch(tvUrl, {
+      const [tvResSettled, ffResSettled] = await Promise.allSettled([
+        fetch(tvUrl, {
           signal: controller.signal,
           headers: {
             Origin: 'https://www.tradingview.com',
@@ -787,10 +879,81 @@ async function fetchEconomicCalendar(forceRefresh = false): Promise<EconomicCale
             'User-Agent': 'Mozilla/5.0 (compatible; TREDAURA-CalendarSync/1.0)',
             Accept: 'application/json',
           },
-        });
+        }),
+        fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', {
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'TREDAURA-CalendarSync/1.0',
+            Accept: 'application/json',
+          },
+        }),
+      ]);
 
-        if (tvRes.ok) {
-          const tvText = await tvRes.text();
+      const ffEvents: EconomicCalendarEvent[] = [];
+      if (ffResSettled.status === 'fulfilled' && ffResSettled.value.ok) {
+        try {
+          const ffText = await ffResSettled.value.text();
+          const raw = parseJsonSafe<
+            Array<{
+              title?: string;
+              country?: string;
+              date?: string;
+              impact?: string;
+              forecast?: string;
+              previous?: string;
+              actual?: string;
+            }>
+          >(ffText);
+
+          for (const item of Array.isArray(raw) ? raw : []) {
+            const title = typeof item.title === 'string' ? item.title.trim() : '';
+            const dateIso = typeof item.date === 'string' ? item.date.trim() : '';
+            const timestampMs = Date.parse(dateIso);
+            if (!title || !Number.isFinite(timestampMs)) continue;
+
+            const currency =
+              typeof item.country === 'string' ? item.country.trim().toUpperCase() : 'USD';
+            const rawImpact = typeof item.impact === 'string' ? item.impact.trim() : 'Low';
+            const impact: EconomicCalendarEvent['impact'] =
+              rawImpact === 'High' || rawImpact === 'Medium' || rawImpact === 'Holiday'
+                ? rawImpact
+                : 'Low';
+
+            const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 42);
+            ffEvents.push({
+              id: `${currency}_${timestampMs}_${slug}`,
+              title,
+              currency,
+              dateIso,
+              timestampMs,
+              impact,
+              forecast: typeof item.forecast === 'string' ? item.forecast.trim() : '',
+              previous: typeof item.previous === 'string' ? item.previous.trim() : '',
+              actual: typeof item.actual === 'string' ? item.actual.trim() : '',
+            });
+          }
+        } catch {
+          // ignore ff parse error
+        }
+      }
+
+      const normTitle = (t: string): string =>
+        t.toLowerCase().replace(/\b(preliminary|final|flash|mom|yoy|qoq|sa|nsa)\b/g, '').replace(/[^a-z0-9]+/g, '');
+
+      const findMatchingFfEvent = (currency: string, title: string, tsMs: number): EconomicCalendarEvent | undefined => {
+        const nt = normTitle(title);
+        return ffEvents.find((ff) => {
+          if (ff.currency !== currency) return false;
+          if (Math.abs(ff.timestampMs - tsMs) > 45 * 60_000) return false;
+          const nft = normTitle(ff.title);
+          return nft === nt || (nt.length >= 6 && nft.includes(nt.slice(0, 8))) || (nft.length >= 6 && nt.includes(nft.slice(0, 8)));
+        });
+      };
+
+      const matchedFfIds = new Set<string>();
+      if (tvResSettled.status === 'fulfilled' && tvResSettled.value.ok) {
+        try {
+          const tvText = await tvResSettled.value.text();
           const tvJson = parseJsonSafe<{
             status?: string;
             result?: Array<{
@@ -827,6 +990,14 @@ async function fetchEconomicCalendar(forceRefresh = false): Promise<EconomicCale
             const impact: EconomicCalendarEvent['impact'] =
               item.importance === 1 ? 'High' : item.importance === 0 ? 'Medium' : 'Low';
 
+            const ffMatch = findMatchingFfEvent(currency, title, timestampMs);
+            if (ffMatch) matchedFfIds.add(ffMatch.id);
+
+            const rawActual = formatTvCalendarMetric(item.actual, item.unit, item.scale) || ffMatch?.actual || '';
+            const rawForecast = formatTvCalendarMetric(item.forecast, item.unit, item.scale) || ffMatch?.forecast || '';
+            const rawPrevious = formatTvCalendarMetric(item.previous, item.unit, item.scale) || ffMatch?.previous || '';
+            const normalized = normalizeCalendarConsensusMetrics(title, rawActual, rawForecast, rawPrevious);
+
             const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40);
             events.push({
               id: item.id ? `tv_${item.id}` : `${currency}_${timestampMs}_${slug}`,
@@ -835,69 +1006,37 @@ async function fetchEconomicCalendar(forceRefresh = false): Promise<EconomicCale
               dateIso,
               timestampMs,
               impact,
-              forecast: formatTvCalendarMetric(item.forecast, item.unit, item.scale),
-              previous: formatTvCalendarMetric(item.previous, item.unit, item.scale),
-              actual: formatTvCalendarMetric(item.actual, item.unit, item.scale),
+              forecast: normalized.forecast,
+              previous: normalized.previous,
+              actual: rawActual,
             });
           }
+        } catch {
+          // proceed with ffEvents fallback
         }
-      } catch {
-        // proceed to ForexFactory fallback
       }
 
       if (events.length === 0) {
-        try {
-          const ffRes = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', {
-            signal: controller.signal,
-            headers: {
-              'User-Agent': 'TREDAURA-CalendarSync/1.0',
-              Accept: 'application/json',
-            },
+        for (const ff of ffEvents) {
+          const normalized = normalizeCalendarConsensusMetrics(ff.title, ff.actual, ff.forecast, ff.previous);
+          events.push({
+            ...ff,
+            forecast: normalized.forecast,
+            previous: normalized.previous,
           });
-          if (ffRes.ok) {
-            const ffText = await ffRes.text();
-            const raw = parseJsonSafe<
-              Array<{
-                title?: string;
-                country?: string;
-                date?: string;
-                impact?: string;
-                forecast?: string;
-                previous?: string;
-                actual?: string;
-              }>
-            >(ffText);
-
-            for (const item of Array.isArray(raw) ? raw : []) {
-              const title = typeof item.title === 'string' ? item.title.trim() : '';
-              const dateIso = typeof item.date === 'string' ? item.date.trim() : '';
-              const timestampMs = Date.parse(dateIso);
-              if (!title || !Number.isFinite(timestampMs)) continue;
-
-              const currency =
-                typeof item.country === 'string' ? item.country.trim().toUpperCase() : 'USD';
-              const rawImpact = typeof item.impact === 'string' ? item.impact.trim() : 'Low';
-              const impact: EconomicCalendarEvent['impact'] =
-                rawImpact === 'High' || rawImpact === 'Medium' || rawImpact === 'Holiday'
-                  ? rawImpact
-                  : 'Low';
-
-              const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 42);
-              events.push({
-                id: `${currency}_${timestampMs}_${slug}`,
-                title,
-                currency,
-                dateIso,
-                timestampMs,
-                impact,
-                forecast: typeof item.forecast === 'string' ? item.forecast.trim() : '',
-                previous: typeof item.previous === 'string' ? item.previous.trim() : '',
-                actual: typeof item.actual === 'string' ? item.actual.trim() : '',
-              });
-            }
-          }
-        } catch {
-          // proceed to built-in macro calendar fallback
+        }
+      } else {
+        // Add any unmatched High/Medium ForexFactory events that carry real consensus numbers
+        for (const ff of ffEvents) {
+          if (matchedFfIds.has(ff.id) || ff.impact === 'Holiday') continue;
+          if (ff.timestampMs < utcTodayStartMs) continue;
+          if (ff.impact !== 'High' && ff.impact !== 'Medium') continue;
+          const normalized = normalizeCalendarConsensusMetrics(ff.title, ff.actual, ff.forecast, ff.previous);
+          events.push({
+            ...ff,
+            forecast: normalized.forecast,
+            previous: normalized.previous,
+          });
         }
       }
 
@@ -1036,12 +1175,200 @@ function invertDirection(dir: 'Bullish' | 'Bearish' | 'Neutral'): 'Bullish' | 'B
   return dir === 'Bullish' ? 'Bearish' : dir === 'Bearish' ? 'Bullish' : 'Neutral';
 }
 
+interface LiveSpotBag {
+  xauSpotPrice: number | null;
+  btcSpotPrice: number | null;
+  xagSpotPrice: number | null;
+  oilSpotPrice: number | null;
+}
+
+function computeExpectedPointsMove(
+  title: string,
+  currency: string,
+  volatility: 'High' | 'Moderate' | 'Low',
+  spots: LiveSpotBag
+): ExpectedPointsMove {
+  const xau = typeof spots.xauSpotPrice === 'number' && spots.xauSpotPrice > 100 ? spots.xauSpotPrice : 3700;
+  const btc = typeof spots.btcSpotPrice === 'number' && spots.btcSpotPrice > 1000 ? spots.btcSpotPrice : 45000;
+  const xag = typeof spots.xagSpotPrice === 'number' && spots.xagSpotPrice > 5 ? spots.xagSpotPrice : 43;
+  const oil = typeof spots.oilSpotPrice === 'number' && spots.oilSpotPrice > 10 ? spots.oilSpotPrice : 80;
+
+  const isTier1Macro = /cpi|pce|fomc|interest\s*rate|payroll|nfp|retail\s*sales|gdp|pmi|ism|jobless/i.test(title);
+  const isOilSpecific = /crude|oil|opec|gasoline|distillate|energy|rig/i.test(title);
+  const isUsdCore = currency === 'USD' || currency === 'XAU' || currency === 'BTC';
+
+  const mult =
+    volatility === 'High'
+      ? isTier1Macro && isUsdCore
+        ? 1.0
+        : 0.78
+      : volatility === 'Moderate'
+        ? isUsdCore
+          ? 0.48
+          : 0.36
+        : 0.22;
+
+  const xauPts = Math.max(5, Math.round(xau * 0.0086 * mult));
+  const btcPts = Math.max(150, Math.round((btc * 0.0245 * mult) / 25) * 25);
+  const xagPts = Number(Math.max(0.12, xag * 0.0145 * mult).toFixed(2));
+  const oilPts = Number(Math.max(0.25, oil * (isOilSpecific ? 0.028 : 0.0135) * mult).toFixed(2));
+
+  return { xauPts, btcPts, xagPts, oilPts };
+}
+
+function buildHindiMacroNarrative(params: {
+  title: string;
+  currency: string;
+  assetTag: string;
+  forecast: string;
+  previous: string;
+  actual: string;
+  volatility: 'High' | 'Moderate' | 'Low';
+  isInvertedMetric: boolean;
+  goldSupport: number | null;
+  goldResistance: number | null;
+  btcSupport: number | null;
+  btcResistance: number | null;
+  spots: LiveSpotBag;
+}): {
+  newsMeaning: string;
+  crowdVsCentralBank: string;
+  ifActualAbove: string;
+  ifActualBelow: string;
+  trapAlert: string;
+} {
+  const {
+    title,
+    currency,
+    assetTag,
+    forecast,
+    previous,
+    actual,
+    volatility,
+    isInvertedMetric,
+    goldSupport,
+    goldResistance,
+    btcSupport,
+    btcResistance,
+    spots,
+  } = params;
+
+  const t = title.toLowerCase();
+  const cur = currency.toUpperCase();
+  const bankName =
+    cur === 'USD'
+      ? 'US गवर्नमेंट और Federal Reserve (Fed)'
+      : cur === 'EUR'
+        ? 'ECB (यूरोपीय सेंट्रल बैंक)'
+        : cur === 'GBP'
+          ? 'Bank of England (BoE)'
+          : cur === 'JPY'
+            ? 'Bank of Japan (BoJ)'
+            : `${cur} सेंट्रल बैंक`;
+
+  const xauText =
+    typeof spots.xauSpotPrice === 'number' && spots.xauSpotPrice > 100
+      ? `$${Math.round(spots.xauSpotPrice).toLocaleString('en-US')}`
+      : 'मौजूदा स्तर';
+  const btcText =
+    typeof spots.btcSpotPrice === 'number' && spots.btcSpotPrice > 1000
+      ? `$${Math.round(spots.btcSpotPrice).toLocaleString('en-US')}`
+      : 'मौजूदा स्तर';
+
+  let newsMeaning = `${title} (${cur}) बताता है कि ${cur === 'USD' ? 'अमेरिकी अर्थव्यवस्था और Dollar की मांग' : `${cur} अर्थव्यवस्था`} की रफ़्तार और लिक्विडिटी कितनी मज़बूत है। अनुमान (${forecast}) और पिछला डेटा (${previous}) देखते हुए Gold (${xauText}) और Bitcoin (${btcText}) पर इसका सीधा असर पड़ता है।`;
+  if (/cpi|hicp|inflation|pce|ppi/i.test(t)) {
+    newsMeaning = `यह महंगाई (Inflation) का सबसे प्रमुख आँकड़ा है, जो दिखाता है कि आम उपभोक्ता और फैक्ट्री स्तर पर क़ीमतें कितनी तेज़ी से बढ़ रही हैं। इसी के आधार पर ${bankName} ब्याज दरें घटाने या बढ़ाने का फ़ैसला लेता है।`;
+  } else if (/retail\s*sales|consumer\s*spending/i.test(t)) {
+    newsMeaning = `Retail Sales बताता है कि आम जनता दुकानों और ऑनलाइन बाज़ार में कितना खर्च कर रही है। ज़्यादा ख़र्च का मतलब है कि अर्थव्यवस्था तेज़ है, जिससे Dollar और बॉन्ड यील्ड को सहारा मिलता है।`;
+  } else if (/payroll|nfp|employment|adp|jobless|unemployment|claimant/i.test(t)) {
+    newsMeaning = `यह रोज़गार बाज़ार और नई नौकरियों की सेहत का संकेतक है। मज़बूत रोज़गार आँकड़ों का मतलब है कि लोगों की आमदनी बढ़ रही है और ${bankName} ब्याज दरें ऊँची रख सकता है।`;
+  } else if (/fomc|interest\s*rate|rate\s*decision|speech|speaks|minutes/i.test(t)) {
+    newsMeaning = `सेंट्रल बैंक के ब्याज दर फ़ैसले और नीतिगत बयान से पूरी दुनिया में Dollar लिक्विडिटी और कर्ज़ की लागत तय होती है। Gold (${xauText}) और Bitcoin (${btcText}) में सबसे बड़े उतार-चढ़ाव यहीं से शुरू होते हैं।`;
+  } else if (/pmi|ism|manufacturing|services|industrial/i.test(t)) {
+    newsMeaning = `PMI / ISM डेटा फैक्ट्रियों और सर्विस सेक्टर की आगे की रफ़्तार दिखाता है। 50 से ऊपर का स्तर आर्थिक विस्तार और 50 से नीचे का स्तर सुस्ती का संकेत माना जाता है।`;
+  } else if (/crude|oil|inventories|stocks/i.test(t)) {
+    newsMeaning = `अमेरिकी कमर्शियल Crude Oil भंडार में साप्ताहिक बढ़त या गिरावट दिखाता है। इसका सीधा असर USOIL की क़ीमत, ऊर्जा महंगाई और Gold हेजिंग डिमांड पर पड़ता है।`;
+  } else if (/trade|balance|export|import|liquidity/i.test(t)) {
+    newsMeaning = `${title} देश के विदेशी व्यापार और Dollar प्रवाह को मापता है, जिससे मुद्रा की मांग और वैश्विक लिक्विडिटी की स्थिति साफ़ होती है।`;
+  } else if (/gdp|growth/i.test(t)) {
+    newsMeaning = `GDP पूरे देश की कुल आर्थिक विकास दर दर्शाता है। मज़बूत GDP से स्थानीय मुद्रा को ताक़त मिलती है और मंदी की आशंका कम होती है।`;
+  }
+
+  let crowdVsCentralBank = `आम ट्रेडर्स: रिटेल बाज़ार ${forecast} (पिछला ${previous}) देखकर शुरुआती ब्रेकआउट की उम्मीद में पोजीशन बना रहा है। ${bankName}: सेंट्रल बैंक का लक्ष्य महंगाई को काबू में रखना और यील्ड को स्थिर रखना है—अनुमान से गरम डेटा आने पर लिक्विडिटी सख़्त रह सकती है।`;
+  if (cur === 'USD') {
+    if (/cpi|pce|inflation|ppi/i.test(t)) {
+      crowdVsCentralBank = `आम ट्रेडर्स: बाज़ार को उम्मीद है कि महंगाई घटेगी और Fed जल्द रेट कट करेगा, जिससे Gold/Bitcoin में तेज़ी आए। US गवर्नमेंट/Fed: Fed महंगाई को 2% लक्ष्य तक लाना चाहता है—डेटा ${forecast} से ज़्यादा आया तो रेट कट टल सकते हैं।`;
+    } else if (/job|payroll|nfp|unemployment|retail|gdp|pmi|ism/i.test(t)) {
+      crowdVsCentralBank = `आम ट्रेडर्स: ट्रेडर्स और उपभोक्ता नरम डेटा और आसान लिक्विडिटी (Soft Landing) की उम्मीद में हैं। US गवर्नमेंट/Fed: Fed मज़बूत ग्रोथ के साथ महंगाई पर लगाम कसना चाहता है—तेज़ आँकड़े Fed को सख़्त (Hawkish) बनाए रखेंगे।`;
+    }
+  } else if (/crude|oil/i.test(t)) {
+    crowdVsCentralBank = `आम ट्रेडर्स: ट्रेडर्स सप्लाई घटने और भू-राजनीतिक तनाव पर Oil ख़रीदारी देख रहे हैं। US गवर्नमेंट/Fed: सरकार और Fed ऊर्जा क़ीमतें नियंत्रण में रखना चाहते हैं ताकि ईंधन से महंगाई न बढ़े।`;
+  }
+
+  let ifActualAbove = '';
+  let ifActualBelow = '';
+
+  if (/crude|oil|inventories|stocks/i.test(t)) {
+    ifActualAbove = `डेटा ${forecast} से ज़्यादा आया तो: सप्लाई बढ़ने से Oil (USOIL) में ▼ गिरावट, USD हल्का ▲ मज़बूत और Gold दबाव में रहेगा।`;
+    ifActualBelow = `डेटा ${forecast} से कम आया तो: सप्लाई तंग होने से Oil (USOIL) में ▲ तेज़ी और ऊर्जा महंगाई से Gold को ▲ सहारा मिलेगा।`;
+  } else if (cur === 'USD') {
+    if (isInvertedMetric) {
+      ifActualAbove = `डेटा ${forecast} से ज़्यादा आया तो: बेरोज़गारी दबाव से USD में ▼ कमज़ोरी, जबकि Gold और Bitcoin में ▲ तेज़ी आ सकती है।`;
+      ifActualBelow = `डेटा ${forecast} से कम आया तो: मज़बूत रोज़गार से USD में ▲ उछाल, और Gold व Bitcoin पर ▼ दबाव रहेगा।`;
+    } else {
+      ifActualAbove = `डेटा ${forecast} से ज़्यादा आया तो: बॉन्ड यील्ड व USD में ▲ तेज़ी, जबकि Gold और Bitcoin में ▼ गिरावट आ सकती है।`;
+      ifActualBelow = `डेटा ${forecast} से कम आया तो: रेट कट की उम्मीद से USD में ▼ कमज़ोरी, और Gold व Bitcoin में ▲ मज़बूत उछाल संभव है।`;
+    }
+  } else if (cur === 'JPY') {
+    if (isInvertedMetric) {
+      ifActualAbove = `डेटा ${forecast} से ज़्यादा आया तो: JPY में ▼ कमज़ोरी, USD/JPY ▲ ऊपर और Bitcoin को ▲ रिस्क-ऑन सहारा मिलेगा।`;
+      ifActualBelow = `डेटा ${forecast} से कम आया तो: JPY में ▲ मज़बूती (Carry Unwind), USD/JPY ▼ नीचे और Gold को ▲ सहारा मिलेगा।`;
+    } else {
+      ifActualAbove = `डेटा ${forecast} से ज़्यादा आया तो: JPY में ▲ तेज़ी (DXY पर दबाव), Gold को ▲ सहारा और Bitcoin में हल्का उतार-चढ़ाव।`;
+      ifActualBelow = `डेटा ${forecast} से कम आया तो: JPY में ▼ गिरावट, USD/JPY ▲ ऊपर और Bitcoin में ▲ रिस्क-ऑन मूव आ सकता है।`;
+    }
+  } else {
+    if (isInvertedMetric) {
+      ifActualAbove = `डेटा ${forecast} से ज़्यादा आया तो: ${cur} में ▼ कमज़ोरी, Dollar ▲ मज़बूत और Gold/Bitcoin पर हल्का दबाव रहेगा।`;
+      ifActualBelow = `डेटा ${forecast} से कम आया तो: ${cur} में ▲ तेज़ी, Dollar ▼ नरम और Gold/Bitcoin को हल्का ▲ सहारा मिलेगा।`;
+    } else {
+      ifActualAbove = `डेटा ${forecast} से ज़्यादा आया तो: ${cur} (${assetTag}) में ▲ तेज़ी, DXY हल्का ▼ नरम और Gold/Bitcoin को सहारा मिलेगा।`;
+      ifActualBelow = `डेटा ${forecast} से कम आया तो: ${cur} (${assetTag}) में ▼ कमज़ोरी, सुरक्षित मांग से USD ▲ ऊपर और Gold/Bitcoin सीमित रहेंगे।`;
+    }
+  }
+
+  const xauBand =
+    goldSupport !== null && goldResistance !== null
+      ? `Gold स्तर: सपोर्ट $${goldSupport.toLocaleString('en-US')} · रेज़िस्टेंस $${goldResistance.toLocaleString('en-US')}`
+      : `Gold के मुख्य इंट्राडे स्तरों पर नज़र रखें`;
+  const btcBand =
+    btcSupport !== null && btcResistance !== null
+      ? `BTC स्तर: सपोर्ट $${btcSupport.toLocaleString('en-US')} / रेज़िस्टेंस $${btcResistance.toLocaleString('en-US')}`
+      : `BTC 15m क्लोज़िंग स्तर देखें`;
+
+  const printNote = actual ? `जारी आँकड़े (${actual}) के बाद ` : 'ख़बर आते ही ';
+  const trapAlert =
+    volatility === 'High'
+      ? `स्मार्ट मनी अलर्ट: ${printNote}पहले 5–10 मिनट में स्प्रेड चौड़ा और दोनों तरफ़ स्टॉप-हंट स्पाइक आते हैं—5m/15m कैंडल क्लोज़ का इंतज़ार करें। ${xauBand} | ${btcBand}.`
+      : volatility === 'Moderate'
+        ? `स्मार्ट एग्ज़िक्यूशन: शुरुआती झटके में FOMO एंट्री से बचें; रीटेस्ट और लिक्विडिटी कन्फ़र्मेशन के बाद ही ट्रेड लें। ${xauBand}.`
+        : `मार्केट अलर्ट: कम असर वाले डेटा पर नकली ब्रेकआउट से बचें जब तक ${xauBand} निर्णायक रूप से न टूटे।`;
+
+  return {
+    newsMeaning,
+    crowdVsCentralBank,
+    ifActualAbove,
+    ifActualBelow,
+    trapAlert,
+  };
+}
+
 function evaluateEconomicImpactRule(
   ev: EconomicCalendarEvent,
   nowMs: number,
-  xauSpotPrice: number | null = null,
-  btcSpotPrice: number | null = null
+  spots: LiveSpotBag = { xauSpotPrice: null, btcSpotPrice: null, xagSpotPrice: null, oilSpotPrice: null }
 ): EnrichedCalendarEvent {
+  const { xauSpotPrice, btcSpotPrice } = spots;
   const cur = ev.currency.toUpperCase();
   const impact: 'High' | 'Medium' | 'Low' =
     ev.impact === 'High' || ev.impact === 'Medium' ? ev.impact : 'Low';
@@ -1049,16 +1376,20 @@ function evaluateEconomicImpactRule(
   const status: 'released' | 'upcoming' = hasActual || ev.timestampMs <= nowMs ? 'released' : 'upcoming';
   const assetTag = getAssetTagForCurrency(cur, ev.title);
 
+  const normalizedMetrics = normalizeCalendarConsensusMetrics(ev.title, ev.actual, ev.forecast, ev.previous);
+  const cleanForecast = normalizedMetrics.forecast;
+  const cleanPrevious = normalizedMetrics.previous;
+
   const actualNum = parseCalendarMetricNumber(ev.actual);
-  const forecastNum = parseCalendarMetricNumber(ev.forecast);
-  const prevNum = parseCalendarMetricNumber(ev.previous);
+  const forecastNum = parseCalendarMetricNumber(cleanForecast);
+  const prevNum = parseCalendarMetricNumber(cleanPrevious);
   const isInvertedMetric =
     /unemployment|jobless\s*claims|claimant|deficit|layoff|inventories|stocks/i.test(ev.title);
   const isRateEvent = /interest\s*rate|fomc|federal\s*funds|rate\s*decision/i.test(ev.title);
   const isRetailOrCpiOrNfp = /retail\s*sales|cpi|pce|payroll|nfp|employment|gdp|ism|pmi/i.test(ev.title);
   const volatility: 'High' | 'Moderate' | 'Low' =
     impact === 'High' ? 'High' : impact === 'Medium' ? 'Moderate' : 'Low';
-  const volLabel = `${volatility} volatility`;
+  const volLabel = volatility === 'High' ? 'उच्च अस्थिरता' : volatility === 'Moderate' ? 'मध्यम अस्थिरता' : 'कम अस्थिरता';
 
   let curDirection: 'Bullish' | 'Bearish' | 'Neutral' = 'Neutral';
   let aiAnalysis = '';
@@ -1069,18 +1400,18 @@ function evaluateEconomicImpactRule(
     const significant = Math.abs(diff) > 1e-6 && Math.abs(diff) / scale >= 0.002;
     if (!significant) {
       curDirection = 'Neutral';
-      aiAnalysis = `Actual (${ev.actual}) printed in line with Forecast (${ev.forecast}) — two-way range expected · ${volLabel}.`;
+      aiAnalysis = `Actual (${ev.actual}) अनुमान (${cleanForecast}) के अनुरूप रहा — दोनों तरफ़ लिक्विडिटी मूव · ${volLabel}।`;
     } else {
       const beat = isInvertedMetric ? diff < 0 : diff > 0;
       curDirection = beat ? 'Bullish' : 'Bearish';
       if (cur === 'USD') {
         aiAnalysis = beat
-          ? `Stronger ${ev.title} (${ev.actual} vs ${ev.forecast}) boosts USD yields and pressures XAU/USD lower · ${volLabel}.`
-          : `Softer ${ev.title} (${ev.actual} vs ${ev.forecast}) weighs on USD and supports XAU/USD upside · ${volLabel}.`;
+          ? `मज़बूत ${ev.title} (${ev.actual} बनाम ${cleanForecast}) ने USD यील्ड बढ़ाई — Gold पर दबाव · ${volLabel}।`
+          : `कमज़ोर ${ev.title} (${ev.actual} बनाम ${cleanForecast}) से Dollar नरम हुआ — Gold और Bitcoin को सीधा सहारा · ${volLabel}।`;
       } else {
         aiAnalysis = beat
-          ? `Beat on ${ev.title} (${ev.actual} vs ${ev.forecast}) strengthens ${cur} and supports ${assetTag} · ${volLabel}.`
-          : `Miss on ${ev.title} (${ev.actual} vs ${ev.forecast}) softens ${cur} and pressures ${assetTag} · ${volLabel}.`;
+          ? `${ev.title} अनुमान से बेहतर (${ev.actual} बनाम ${cleanForecast}) — ${cur} और ${assetTag} में तेज़ी · ${volLabel}।`
+          : `${ev.title} अनुमान से कमज़ोर (${ev.actual} बनाम ${cleanForecast}) — ${cur} और ${assetTag} पर दबाव · ${volLabel}।`;
       }
     }
   } else if (actualNum !== null && prevNum !== null) {
@@ -1088,30 +1419,30 @@ function evaluateEconomicImpactRule(
     const beatPrev = isInvertedMetric ? diff < 0 : diff > 0;
     if (Math.abs(diff) <= 1e-6) {
       curDirection = 'Neutral';
-      aiAnalysis = `Actual (${ev.actual}) unchanged from Previous (${ev.previous}) — muted directional catalyst · ${volLabel}.`;
+      aiAnalysis = `Actual (${ev.actual}) पिछले डेटा (${cleanPrevious}) के बराबर — सीमित ब्रेकआउट · ${volLabel}।`;
     } else {
       curDirection = beatPrev ? 'Bullish' : 'Bearish';
       aiAnalysis = beatPrev
-        ? `Actual (${ev.actual}) improved vs Previous (${ev.previous}), favoring ${cur} strength · ${volLabel}.`
-        : `Actual (${ev.actual}) softened vs Previous (${ev.previous}), weighing on ${cur} · ${volLabel}.`;
+        ? `Actual (${ev.actual}) पिछले आँकड़े (${cleanPrevious}) से बेहतर रहा — ${cur} में मज़बूती · ${volLabel}।`
+        : `Actual (${ev.actual}) पिछले आँकड़े (${cleanPrevious}) से कमज़ोर रहा — ${cur} पर दबाव · ${volLabel}।`;
     }
   } else if (forecastNum !== null && prevNum !== null && Math.abs(forecastNum - prevNum) > 1e-6) {
     const consensusUp = isInvertedMetric ? forecastNum < prevNum : forecastNum > prevNum;
     curDirection = consensusUp ? 'Bullish' : 'Bearish';
     if (cur === 'USD') {
       aiAnalysis = consensusUp
-        ? `Consensus (${ev.forecast} vs ${ev.previous}) favors USD strength; surprise beat hits XAU/USD · ${volLabel}.`
-        : `Softer forecast (${ev.forecast} vs ${ev.previous}) leans USD bearish, supportive for XAU/USD & BTC/USD · ${volLabel}.`;
+        ? `अनुमान (${cleanForecast} बनाम ${cleanPrevious}) USD मज़बूत दिखा रहा है; डेटा कम आया तो Gold/Bitcoin तेज़ी से उछलेंगे · ${volLabel}।`
+        : `नरम अनुमान (${cleanForecast} बनाम ${cleanPrevious}) USD को कमज़ोर कर सकता है — Gold और Bitcoin में बढ़त की संभावना · ${volLabel}।`;
     } else {
       aiAnalysis = consensusUp
-        ? `Forecast (${ev.forecast} vs ${ev.previous}) points firmer for ${cur}; upside surprise extends gains · ${volLabel}.`
-        : `Softer forecast (${ev.forecast} vs ${ev.previous}) tilts ${cur} cautious; downside miss risks selloff · ${volLabel}.`;
+        ? `बाज़ार अनुमान (${cleanForecast} बनाम ${cleanPrevious}) ${cur} के पक्ष में है; बेहतर आँकड़े आने पर तेज़ी बढ़ेगी · ${volLabel}।`
+        : `कमज़ोर अनुमान (${cleanForecast} बनाम ${cleanPrevious}) ${cur} को दबाव में रख सकता है · ${volLabel}।`;
     }
   } else {
     aiAnalysis =
       status === 'upcoming'
-        ? `Watch ${ev.forecast || 'headline'} print for breakout momentum in ${assetTag} · ${volLabel}.`
-        : `Released ${ev.actual || 'update'} digested calmly by ${assetTag} liquidity · ${volLabel}.`;
+        ? `${cleanForecast} अनुमान पर नज़र रखें — अंतर आने पर ${assetTag} में तेज़ हलचल · ${volLabel}।`
+        : `आँकड़ा (${ev.actual || cleanForecast}) बाज़ार में पच चुका है; ${assetTag} लिक्विडिटी ट्रैक करें · ${volLabel}।`;
   }
 
   let pairSignals: CalendarPairDirection[];
@@ -1138,7 +1469,6 @@ function evaluateEconomicImpactRule(
     ];
   }
 
-  // Gold (XAU/USD) & Crypto (BTC/USD) AI Impact Predictor logic
   let goldDirection: 'Bullish' | 'Bearish' | 'Neutral' = 'Neutral';
   let btcDirection: 'Bullish' | 'Bearish' | 'Neutral' = 'Neutral';
   let reason = '';
@@ -1151,70 +1481,70 @@ function evaluateEconomicImpactRule(
     if (hasActual && actualNum !== null && forecastNum !== null && curDirection !== 'Neutral') {
       if (curDirection === 'Bullish') {
         reason = isRateEvent
-          ? `Hawkish USD rate stance (${ev.actual} vs ${ev.forecast}) lifts yields, pressuring XAU/USD & BTC/USD.`
-          : `Stronger USD print (${ev.actual} vs ${ev.forecast}) boosts Dollar yields, pushing Gold & Crypto lower.`;
+          ? `सख़्त USD दर संकेत (${ev.actual} बनाम ${cleanForecast}) बॉन्ड यील्ड बढ़ाता है — Gold और Bitcoin पर दबाव।`
+          : `मज़बूत अमेरिकी डेटा (${ev.actual} बनाम ${cleanForecast}) Dollar को ऊपर धकेलता है, जिससे Gold और Bitcoin नीचे खिंचते हैं।`;
       } else {
         reason = isRateEvent
-          ? `Dovish Fed signal (${ev.actual} vs ${ev.forecast}) weakens USD, fueling Gold & Bitcoin breakout.`
-          : `Weaker USD print (${ev.actual} vs ${ev.forecast}) lifts Fed cut bets, pushing Gold & Crypto higher.`;
+          ? `नरम Fed संकेत (${ev.actual} बनाम ${cleanForecast}) USD को कमज़ोर करता है — Gold और Bitcoin में ब्रेकआउट संभव।`
+          : `कमज़ोर अमेरिकी डेटा (${ev.actual} बनाम ${cleanForecast}) रेट कट की उम्मीद बढ़ाता है — Gold और Bitcoin के लिए सकारात्मक।`;
       }
     } else if (!hasActual && curDirection !== 'Neutral') {
       if (curDirection === 'Bullish') {
         reason = isRetailOrCpiOrNfp
-          ? `Pre-release consensus (${ev.forecast} vs ${ev.previous}) favors firmer USD; softer miss sparks Gold & BTC rally.`
-          : `Firm USD forecast (${ev.forecast} vs ${ev.previous}) caps Gold & Crypto upside unless data misses.`;
+          ? `बाज़ार अनुमान (${cleanForecast} बनाम ${cleanPrevious}) मज़बूत USD मानकर चल रहा है; कम डेटा आने पर Gold/BTC तेज़ी से उछलेंगे।`
+          : `मज़बूत USD अपेक्षा (${cleanForecast} बनाम ${cleanPrevious}) Gold और Bitcoin की ऊपरी रफ़्तार को सीमित रखती है।`;
       } else {
         reason = isRetailOrCpiOrNfp
-          ? `Cooling US forecast (${ev.forecast} vs ${ev.previous}) weighs on USD yields, favoring Gold & Crypto upside.`
-          : `Softer USD expectation (${ev.forecast} vs ${ev.previous}) boosts liquidity tailwinds for XAU/USD & BTC/USD.`;
+          ? `नरम अमेरिकी अनुमान (${cleanForecast} बनाम ${cleanPrevious}) यील्ड घटाता है — Gold और Bitcoin में ख़रीदार सक्रिय हैं।`
+          : `कमज़ोर USD अपेक्षा (${cleanForecast} बनाम ${cleanPrevious}) XAU/USD और BTC/USD को लिक्विडिटी सहारा देती है।`;
       }
     } else {
       reason = isRateEvent
-        ? `FOMC rate/dot-plot tone steers USD yields: hawkish USD sinks Gold & BTC, dovish sparks rally.`
-        : `Two-way USD liquidity: watch Actual vs ${ev.forecast || 'Forecast'} — USD spike pressures Gold & BTC.`;
+        ? `FOMC दर और नीतिगत बयान से USD यील्ड बदलेगी: सख़्त रुख़ से Gold/BTC नीचे, नरम रुख़ से तेज़ी आएगी।`
+        : `दोतरफ़ा USD लिक्विडिटी: Actual और ${cleanForecast} के अंतर पर नज़र रखें — मज़बूत USD Gold और Bitcoin पर दबाव डालता है।`;
     }
   } else if (cur === 'EUR' || cur === 'GBP' || cur === 'AUD' || cur === 'NZD') {
     goldDirection = curDirection;
     btcDirection = curDirection;
     if (curDirection === 'Bullish') {
-      reason = `Stronger ${cur} weighs on DXY Dollar Index, creating mild upside spillover for Gold & Crypto.`;
+      reason = `मज़बूत ${cur} से Dollar Index (DXY) हल्का नीचे आता है — Gold और Bitcoin को सहारा।`;
     } else if (curDirection === 'Bearish') {
-      reason = `Softer ${cur} lifts USD safe-haven demand (DXY), adding downward pressure on Gold & BTC.`;
+      reason = `कमज़ोर ${cur} से USD की सुरक्षित मांग बढ़ती है — Gold और Bitcoin पर हल्का दबाव।`;
     } else {
-      reason = `In-line ${cur} release keeps DXY steady, leaving Gold & Crypto driven by US yield flows.`;
+      reason = `अनुमान के अनुरूप ${cur} डेटा DXY को स्थिर रखता है; Gold/Bitcoin की मुख्य चाल अमेरिकी यील्ड तय करेंगी।`;
     }
   } else if (cur === 'JPY') {
     if (curDirection === 'Bullish') {
       goldDirection = 'Bullish';
       btcDirection = impact === 'High' ? 'Bearish' : 'Neutral';
-      reason = `Firmer JPY softens USD/JPY (helping XAU/USD), while yen carry-trade unwind caps BTC/USD risk.`;
+      reason = `मज़बूत JPY USD/JPY को नीचे लाता है (Gold को सहारा), जबकि येन कैरी-अनवाइंड जोखिम Bitcoin पर दबाव डालता है।`;
     } else if (curDirection === 'Bearish') {
       goldDirection = 'Bearish';
       btcDirection = 'Bullish';
-      reason = `Weaker JPY lifts risk appetite for BTC/USD, while firmer USD puts mild drag on XAU/USD.`;
+      reason = `कमज़ोर JPY वैश्विक रिस्क-ऑन माहौल बढ़ाता है (Bitcoin के लिए अच्छा), जबकि मज़बूत Dollar Gold को सीमित रखता है।`;
     } else {
-      reason = `Steady JPY tone keeps carry flows calm with minimal net shock to Gold or Crypto.`;
+      reason = `स्थिर JPY रुख़ से कैरी ट्रेड शांत है; Gold और Bitcoin पर सीमित असर।`;
     }
   } else if (cur === 'CAD' || cur === 'CHF') {
     goldDirection = curDirection === 'Bullish' ? 'Bullish' : curDirection === 'Bearish' ? 'Bearish' : 'Neutral';
     btcDirection = curDirection === 'Bullish' ? 'Bullish' : 'Neutral';
     reason =
       curDirection === 'Bullish'
-        ? `Firmer ${cur} eases DXY strength slightly, lending modest support to XAU/USD & BTC/USD.`
+        ? `मज़बूत ${cur} Dollar का दबाव घटाता है — XAU/USD और BTC/USD को हल्का सकारात्मक सहारा।`
         : curDirection === 'Bearish'
-          ? `Softer ${cur} gives USD a slight DXY bid, keeping minor pressure on XAU/USD.`
-          : `Muted ${cur} cross-currency flow leaves Gold & Bitcoin awaiting primary USD catalysts.`;
+          ? `नरम ${cur} USD को हल्की बढ़त देता है — Gold पर मामूली दबाव।`
+          : `स्थिर ${cur} प्रवाह: Gold और Bitcoin अगले अमेरिकी डेटा का इंतज़ार कर रहे हैं।`;
   } else if (cur === 'CNY' || cur === 'CNH') {
     goldDirection = curDirection;
     btcDirection = curDirection;
     reason =
       curDirection === 'Bullish'
-        ? `Stronger China macro print boosts physical Gold demand & global risk sentiment for BTC/USD.`
+        ? `मज़बूत चीनी डेटा फ़िज़िकल Gold मांग और Crypto रिस्क सेंटीमेंट दोनों को बढ़ावा देता है।`
         : curDirection === 'Bearish'
-          ? `Soft China data dampens global risk appetite, weighing on BTC/USD while Dollar steadies.`
-          : `Neutral China data leaves Gold & Crypto focused on upcoming US macro releases.`;
+          ? `कमज़ोर चीनी डेटा वैश्विक रिस्क भावना को सुस्त करता है — Bitcoin सतर्क और Dollar स्थिर।`
+          : `तटस्थ चीनी डेटा — अब बाज़ार की नज़र अमेरिकी आर्थिक आँकड़ों पर है।`;
   } else {
-    reason = `Limited direct USD spillover — Gold & Crypto remain anchored to Treasury yields and DXY.`;
+    reason = `सीधा USD असर सीमित है — Gold और Bitcoin अमेरिकी ट्रेज़री यील्ड व DXY को फ़ॉलो कर रहे हैं।`;
   }
 
   const { goldSupport, goldResistance } = buildGoldZonesFromSpot(xauSpotPrice, volatility);
@@ -1223,68 +1553,55 @@ function evaluateEconomicImpactRule(
   const primaryNum = hasActual ? actualNum : forecastNum;
   const refNum = hasActual ? (forecastNum ?? prevNum) : prevNum;
   const goldBullishPct = computeBullishProbability(goldDirection, hasActual, volatility, cur, primaryNum, refNum);
-  const btcBullishPct = computeBullishProbability(
-    btcDirection,
-    hasActual,
-    volatility,
-    cur,
-    primaryNum,
-    refNum
-  );
+  const btcBullishPct = computeBullishProbability(btcDirection, hasActual, volatility, cur, primaryNum, refNum);
 
-  // Institutional pre-release expectation & guide bullets
+  const expectedPointsMove = computeExpectedPointsMove(ev.title, cur, volatility, spots);
+  const hindiNarrative = buildHindiMacroNarrative({
+    title: ev.title,
+    currency: cur,
+    assetTag,
+    forecast: cleanForecast,
+    previous: cleanPrevious,
+    actual: ev.actual,
+    volatility,
+    isInvertedMetric,
+    goldSupport,
+    goldResistance,
+    btcSupport,
+    btcResistance,
+    spots,
+  });
+
   let expectedOutcome = '';
   if (hasActual) {
-    expectedOutcome = ev.forecast
-      ? `Released ${ev.actual} vs ${ev.forecast} consensus (Prev ${ev.previous || 'N/A'}) — ${
-          curDirection === 'Bullish'
-            ? `favorable beat for ${cur}`
-            : curDirection === 'Bearish'
-              ? `downside miss for ${cur}`
-              : `in-line ${cur} print`
-        }.`
-      : `Actual printed ${ev.actual} (Prev ${ev.previous || 'N/A'}), confirming ${curDirection.toLowerCase()} ${cur} momentum.`;
-  } else if (ev.forecast && ev.previous) {
-    if (cur === 'USD') {
-      expectedOutcome =
-        curDirection === 'Bullish'
-          ? `Consensus eyes ${ev.forecast} (vs ${ev.previous} prior), pricing mild USD support; a miss below ${ev.forecast} sparks Gold & BTC rebound.`
-          : curDirection === 'Bearish'
-            ? `Street expects softer ${ev.forecast} (vs ${ev.previous} prior), tilting pre-release positioning toward XAU/USD & BTC/USD upside.`
-            : `Consensus expects ${ev.forecast} matching ${ev.previous} prior; deviation above ${ev.forecast} boosts USD, miss lifts Gold & BTC.`;
-    } else {
-      expectedOutcome =
-        curDirection === 'Bullish'
-          ? `Forecast ${ev.forecast} vs ${ev.previous} points to firmer ${cur}, easing DXY pressure ahead of release.`
-          : curDirection === 'Bearish'
-            ? `Softer consensus ${ev.forecast} vs ${ev.previous} risks ${cur} weakness and modest USD/DXY safe-haven bid.`
-            : `Market expects steady ${ev.forecast} vs ${ev.previous} with breakout triggered only by a clear headline surprise.`;
-    }
+    expectedOutcome = `जारी Actual ${ev.actual} बनाम अनुमान ${cleanForecast} (पिछला ${cleanPrevious}) — ${
+      curDirection === 'Bullish'
+        ? `${cur} में मज़बूती`
+        : curDirection === 'Bearish'
+          ? `${cur} में कमज़ोरी`
+          : `अनुमान के अनुरूप परिणाम`
+    }।`;
+  } else if (cur === 'USD') {
+    expectedOutcome =
+      curDirection === 'Bullish'
+        ? `अनुमान (${cleanForecast} बनाम ${cleanPrevious}) USD को मज़बूत दिखा रहा है; डेटा कम रहा तो Gold और Bitcoin तेज़ी से उछलेंगे।`
+        : curDirection === 'Bearish'
+          ? `नरम अनुमान (${cleanForecast} बनाम ${cleanPrevious}) से रिलीज़ से पहले Gold और Bitcoin में तेज़ी का झुकाव है।`
+          : `बाज़ार अनुमान ${cleanForecast} (पिछला ${cleanPrevious}) है — बेहतर डेटा पर USD ऊपर, कम पर Gold और Bitcoin उछलेंगे।`;
   } else {
-    expectedOutcome = `Pre-release positioning balanced around ${ev.forecast || 'headline guidance'}; watch initial institutional order flow.`;
+    expectedOutcome = `अनुमान ${cleanForecast} बनाम पिछला ${cleanPrevious} — अप्रत्याशित अंतर आने पर ${assetTag} और DXY में तेज़ चाल आएगी।`;
   }
 
   const xauRangeText =
     goldSupport !== null && goldResistance !== null
-      ? `Gold key zones: Support $${goldSupport.toLocaleString()} · Resistance $${goldResistance.toLocaleString()}.`
-      : `Watch Gold reaction against intraday VWAP and London/NY liquidity highs.`;
+      ? `Gold स्तर: सपोर्ट $${goldSupport.toLocaleString('en-US')} · रेज़िस्टेंस $${goldResistance.toLocaleString('en-US')}।`
+      : `Gold के इंट्राडे स्तर और NY सत्र के हाई/लो पर नज़र रखें।`;
   const btcRangeText =
     btcSupport !== null && btcResistance !== null
-      ? `Crypto pivot levels: BTC Support $${btcSupport.toLocaleString()} · Resistance $${btcResistance.toLocaleString()}.`
-      : `Track BTC/USD spot absorption alongside DXY 15m candle close.`;
+      ? `BTC स्तर: सपोर्ट $${btcSupport.toLocaleString('en-US')} · रेज़िस्टेंस $${btcResistance.toLocaleString('en-US')}।`
+      : `BTC/USD स्पॉट वॉल्यूम और DXY की चाल देखें।`;
 
-  const guideBullets = [
-    reason,
-    xauRangeText,
-    btcRangeText,
-  ];
-
-  const cautionNote =
-    volatility === 'High'
-      ? `High-impact fakeout risk: expect sharp 1–5m spread widening and liquidity wick sweeps (plus prior-month revisions) before true direction holds.`
-      : volatility === 'Moderate'
-        ? `Moderate volatility: wait for the first 5m candle close above/below key S/R to avoid whipsaw fills.`
-        : `Low volatility catalyst: unlikely to break major daily structure unless paired with breaking US yield headlines.`;
+  const guideBullets = [reason, xauRangeText, btcRangeText];
 
   return {
     id: ev.id,
@@ -1296,8 +1613,8 @@ function evaluateEconomicImpactRule(
     timestampMs: ev.timestampMs,
     impact,
     actual: ev.actual,
-    forecast: ev.forecast,
-    previous: ev.previous,
+    forecast: cleanForecast,
+    previous: cleanPrevious,
     status,
     outcomeBias: curDirection,
     pairSignals,
@@ -1315,7 +1632,13 @@ function evaluateEconomicImpactRule(
       reason,
       expectedOutcome,
       guideBullets,
-      cautionNote,
+      cautionNote: hindiNarrative.trapAlert,
+      newsMeaning: hindiNarrative.newsMeaning,
+      crowdVsCentralBank: hindiNarrative.crowdVsCentralBank,
+      ifActualAbove: hindiNarrative.ifActualAbove,
+      ifActualBelow: hindiNarrative.ifActualBelow,
+      expectedPointsMove,
+      trapAlert: hindiNarrative.trapAlert,
     },
     source: 'Forex Factory / Economic Wire',
     aiPowered: false,
@@ -1326,14 +1649,14 @@ function buildCatalystEventFromRss(
   item: Omit<RawRssHeadline, 'id'>,
   idx: number,
   nowMs: number,
-  xauSpotPrice: number | null = null,
-  btcSpotPrice: number | null = null
+  spots: LiveSpotBag = { xauSpotPrice: null, btcSpotPrice: null, xagSpotPrice: null, oilSpotPrice: null }
 ): EnrichedCalendarEvent {
+  const { xauSpotPrice, btcSpotPrice } = spots;
   const hay = `${item.title} ${item.source}`;
   const isGold = /\b(gold|xau|bullion|silver|fed|powell|fomc|yield|cpi|retail sales)\b/i.test(hay);
   const isCrypto = /\b(bitcoin|btc|ethereum|eth|crypto|etf|stablecoin|tether|cftc|solana|quantum)\b/i.test(hay);
-  const isBullHeadline = /\b(rebound|rebounds|surge|rally|rise|rises|gain|gains|climb|climbs|jump|buyback|inflow|wider|approve|relief|tokenization|adoption|support|bull|breakout|high)\b/i.test(item.title);
-  const isBearHeadline = /\b(fall|falls|drop|drops|slide|slides|decline|pressure|hawkish|rout|selloff|slump|crash|scrutiniz|fear|fears|risk|warn|bear|lose|losing|weakens|tumbles)\b/i.test(item.title);
+  const isBullHeadline = /\b(rebound|rebounds|surge|rally|rise|rises|gain|gains|climb|climbs|jump|buyback|inflow|wider|approve|relief|tokenization|adoption|support|bull|breakout|high|up)\b/i.test(item.title);
+  const isBearHeadline = /\b(down|fall|falls|drop|drops|slide|slides|slip|slips|decline|pressure|hawkish|rout|selloff|slump|crash|scrutiniz|fear|fears|risk|warn|bear|lose|losing|weakens|tumbles)\b/i.test(item.title);
 
   const assetTag = isCrypto && !isGold ? 'BTC/USD' : isGold ? 'XAU/USD' : 'USD';
   const currency = isCrypto && !isGold ? 'BTC' : isGold ? 'XAU' : 'USD';
@@ -1361,12 +1684,16 @@ function buildCatalystEventFromRss(
             { pair: 'XAU/USD', direction: invertDirection(direction) },
           ];
 
+  const xauFmt = typeof xauSpotPrice === 'number' && xauSpotPrice > 100 ? `$${Math.round(xauSpotPrice).toLocaleString('en-US')}` : 'मौजूदा स्तर';
+  const btcFmt = typeof btcSpotPrice === 'number' && btcSpotPrice > 1000 ? `$${Math.round(btcSpotPrice).toLocaleString('en-US')}` : 'मौजूदा स्तर';
+  const headlineShort = item.title.length > 78 ? `${item.title.slice(0, 75)}...` : item.title;
+
   const aiAnalysis =
     direction === 'Bullish'
-      ? `Positive headline flow supports upside momentum on ${assetTag} · High volatility.`
+      ? `सकारात्मक लाइव न्यूज़ फ्लो ${assetTag} में तेज़ी की रफ़्तार को सहारा दे रहा है · उच्च अस्थिरता।`
       : direction === 'Bearish'
-        ? `Cautious headline pressure increases downside risk for ${assetTag} · High volatility.`
-        : `Developing market headline watched for breakout direction on ${assetTag} · Moderate volatility.`;
+        ? `सतर्क ताज़ा ख़बर से ${assetTag} पर गिरावट का दबाव बढ़ सकता है · उच्च अस्थिरता।`
+        : `ताज़ा बाज़ार ख़बर ${assetTag} की इंट्राडे दिशा तय कर सकती है · मध्यम अस्थिरता।`;
 
   let goldDirection: 'Bullish' | 'Bearish' | 'Neutral' = direction;
   let btcDirection: 'Bullish' | 'Bearish' | 'Neutral' = direction;
@@ -1374,31 +1701,31 @@ function buildCatalystEventFromRss(
 
   if (assetTag === 'BTC/USD') {
     btcDirection = direction;
-    goldDirection = direction === 'Bearish' && /\b(risk|fear|crash|rout)\b/i.test(item.title) ? 'Bullish' : 'Neutral';
+    goldDirection = direction === 'Bearish' && /\b(risk|fear|crash|rout|down)\b/i.test(item.title) ? 'Bullish' : 'Neutral';
     reason =
       direction === 'Bullish'
-        ? `Constructive crypto/ETF sentiment fuels BTC/USD inflows while Gold holds macro range.`
+        ? `सकारात्मक ETF और क्रिप्टो प्रवाह से BTC/USD (${btcFmt}) में स्पॉट ख़रीदारी बढ़ रही है।`
         : direction === 'Bearish'
-          ? `Crypto headline drag weighs on BTC/USD risk appetite; safe-haven flows favor Gold.`
-          : `Developing digital-asset catalyst watched by BTC/USD spot & ETF desks.`;
+          ? `कमज़ोर क्रिप्टो ख़बर से BTC/USD (${btcFmt}) में जोखिम घटा है; सुरक्षित निवेश से Gold (${xauFmt}) स्थिर।`
+          : `ताज़ा डिजिटल-एसेट ख़बर पर स्पॉट और ETF डेस्क (${btcFmt}) पर नज़र बनाए हुए हैं।`;
   } else if (assetTag === 'XAU/USD') {
     goldDirection = direction;
     btcDirection = direction;
     reason =
       direction === 'Bullish'
-        ? `Softer USD/yield pressure lifts XAU/USD demand and improves liquidity sentiment for BTC/USD.`
+        ? `बुलियन ख़रीदारी और यील्ड नरमी से Gold (${xauFmt}) की मांग और Bitcoin (${btcFmt}) में सुधार दिख रहा है।`
         : direction === 'Bearish'
-          ? `Firmer USD yields cap Gold bullion strength and restrain upside risk in BTC/USD.`
-          : `Live macro & bullion headline sets intraday tone for XAU/USD and USD liquidity.`;
+          ? `मज़बूत Dollar यील्ड Gold (${xauFmt}) की बढ़त को रोक रही हैं और Bitcoin की रफ़्तार धीमी रखती हैं।`
+          : `ताज़ा मैक्रो और बुलियन अपडेट XAU/USD (${xauFmt}) व USD लिक्विडिटी की दिशा तय कर रहा है।`;
   } else {
     goldDirection = invertDirection(direction);
     btcDirection = invertDirection(direction);
     reason =
       direction === 'Bullish'
-        ? `USD strength headline pressures XAU/USD and weighs on BTC/USD upside.`
+        ? `Dollar मज़बूत होने से Gold (${xauFmt}) और Bitcoin (${btcFmt}) पर दबाव बढ़ सकता है।`
         : direction === 'Bearish'
-          ? `USD weakness boosts XAU/USD safe-haven bids and supports BTC/USD rally.`
-          : `Macro wire watched for next Dollar yield move driving Gold & Bitcoin.`;
+          ? `Dollar कमज़ोर होने से Gold (${xauFmt}) की सुरक्षित मांग और Bitcoin रैली को बल मिलता है।`
+          : `बाज़ार अगले अमेरिकी बॉन्ड यील्ड और डॉलर मूव का इंतज़ार कर रहा है।`;
   }
 
   const { goldSupport, goldResistance } = buildGoldZonesFromSpot(xauSpotPrice, volatility);
@@ -1406,17 +1733,35 @@ function buildCatalystEventFromRss(
 
   const goldBullishPct = computeBullishProbability(goldDirection, true, volatility, currency, null, null);
   const btcBullishPct = computeBullishProbability(btcDirection, true, volatility, currency, null, null);
-  const expectedOutcome = `Live Wire (${item.source}): Headline bias leans ${direction.toLowerCase()} for ${assetTag}; track institutional follow-through.`;
+  const expectedPointsMove = computeExpectedPointsMove(item.title, currency, volatility, spots);
+  const expectedOutcome = `लाइव वायर (${item.source}): "${headlineShort}" का झुकाव ${assetTag} के लिए ${direction === 'Bullish' ? 'तेज़ी' : direction === 'Bearish' ? 'गिरावट' : 'मिलाजुला'} की ओर है।`;
+
+  const newsMeaning =
+    assetTag === 'BTC/USD'
+      ? `ताज़ा क्रिप्टो ख़बर (${item.source}): "${headlineShort}" से BTC (${btcFmt}) में स्पॉट प्रवाह, लिवरेज और संस्थागत निवेशक सेंटीमेंट सीधे प्रभावित हो रहे हैं।`
+      : /\b(fed|hike|rate|yield|cpi|fomc|powell)\b/i.test(item.title)
+        ? `ताज़ा मैक्रो ख़बर (${item.source}): "${headlineShort}" सीधे ब्याज दर उम्मीदों, US बॉन्ड यील्ड और Gold (${xauFmt}) हेजिंग मांग को दिशा दे रही है।`
+        : `ताज़ा बाज़ार ख़बर (${item.source}): "${headlineShort}" अल्पकालिक ऑर्डर फ्लो, Dollar लिक्विडिटी और ${assetTag} की रफ़्तार को प्रभावित करती है।`;
+  const crowdVsCentralBank =
+    assetTag === 'BTC/USD'
+      ? `आम ट्रेडर्स: रिटेल बाज़ार BTC (${btcFmt}) की हेडलाइन देखकर तेज़ मूव पकड़ने की कोशिश कर रहा है। संस्थागत डेस्क: ETF प्रवाह और लिक्विडिटी स्तर के अनुसार संतुलित पोजीशन रख रहे हैं।`
+      : `आम ट्रेडर्स: रिटेल बाज़ार Gold (${xauFmt}) में सुरक्षित निवेश और रेट कट उम्मीदों पर ट्रेड कर रहा है। US गवर्नमेंट/Fed: सेंट्रल बैंक महंगाई और यील्ड को सख़्त नियंत्रण में रखने पर केंद्रित है।`;
+  const ifActualAbove = `तेज़ी जारी रही तो: ${assetTag} में ▲ ख़रीदारी बढ़ेगी और विपरीत पेयर पर दबाव गहराएगा।`;
+  const ifActualBelow = `प्रभाव फीका पड़ा तो: शुरुआती स्पाइक के बाद पुलबैक और मुनाफ़ावसूली देखने को मिल सकती है।`;
+  const trapAlert =
+    goldSupport !== null && goldResistance !== null
+      ? `स्मार्ट मनी अलर्ट: ब्रेकिंग न्यूज़ पर पहले 5–10 मिनट नकली स्पाइक का जोखिम अधिक रहता है — Gold सपोर्ट $${goldSupport.toLocaleString('en-US')} / रेज़िस्टेंस $${goldResistance.toLocaleString('en-US')} होल्ड होने की पुष्टि करें।`
+      : `स्मार्ट मनी अलर्ट: ताज़ा ख़बर के शुरुआती स्पाइक में FOMO से बचें; 5m कैंडल कन्फ़र्मेशन का इंतज़ार करें।`;
+
   const guideBullets = [
     reason,
     goldSupport !== null && goldResistance !== null
-      ? `XAU/USD levels: Support $${goldSupport.toLocaleString()} · Resistance $${goldResistance.toLocaleString()}.`
-      : `Monitor Gold & DXY intraday correlation around NY/London liquidity.`,
+      ? `XAU/USD स्तर: सपोर्ट $${goldSupport.toLocaleString('en-US')} · रेज़िस्टेंस $${goldResistance.toLocaleString('en-US')}।`
+      : `Gold और DXY के इंट्राडे संबंध को NY/London सत्र में ट्रैक करें।`,
     btcSupport !== null && btcResistance !== null
-      ? `BTC/USD levels: Support $${btcSupport.toLocaleString()} · Resistance $${btcResistance.toLocaleString()}.`
-      : `Watch Crypto perp funding & spot volume confirmation.`,
+      ? `BTC/USD स्तर: सपोर्ट $${btcSupport.toLocaleString('en-US')} · रेज़िस्टेंस $${btcResistance.toLocaleString('en-US')}।`
+      : `Crypto स्पॉट वॉल्यूम और फंडिंग रेट की पुष्टि देखें।`,
   ];
-  const cautionNote = `Breaking headline risk: initial spikes often mean-revert if follow-up wires soften tone.`;
 
   const slug = item.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16);
   return {
@@ -1429,7 +1774,7 @@ function buildCatalystEventFromRss(
     timestampMs: ts,
     impact,
     actual: direction === 'Bullish' ? 'Bullish' : direction === 'Bearish' ? 'Bearish' : 'Live',
-    forecast: 'Wire',
+    forecast: 'Wire Est',
     previous: item.source.slice(0, 14),
     status: 'released',
     outcomeBias: direction,
@@ -1448,7 +1793,13 @@ function buildCatalystEventFromRss(
       reason,
       expectedOutcome,
       guideBullets,
-      cautionNote,
+      cautionNote: trapAlert,
+      newsMeaning,
+      crowdVsCentralBank,
+      ifActualAbove,
+      ifActualBelow,
+      expectedPointsMove,
+      trapAlert,
     },
     source: item.source,
     url: item.url || undefined,
@@ -1456,24 +1807,26 @@ function buildCatalystEventFromRss(
   };
 }
 
-function selectGeminiPriorityEvents(events: EnrichedCalendarEvent[]): EnrichedCalendarEvent[] {
+function selectGeminiPriorityEvents(events: EnrichedCalendarEvent[], nowMs = Date.now()): EnrichedCalendarEvent[] {
+  const expiryCutoff = nowMs - 15 * 60_000;
   const priorityScore = (ev: EnrichedCalendarEvent): number => {
     let score = 0;
+    if (ev.timestampMs >= expiryCutoff) score += 12;
     if (ev.currency === 'USD') score += 4;
-    if (ev.impact === 'High') score += 3;
-    if (/retail\s*sales|cpi|payroll|nfp|fomc|interest\s*rate|pce|jobless/i.test(ev.title)) score += 5;
+    if (ev.impact === 'High') score += 4;
+    if (/retail\s*sales|cpi|payroll|nfp|fomc|interest\s*rate|pce|jobless|pmi|crude|nahb|gdp/i.test(ev.title)) score += 5;
     if (ev.actual) score += 2;
     return score;
   };
-  const ecoCandidates = [...events.filter((ev) => ev.kind === 'economic' && (ev.impact === 'High' || ev.actual !== ''))]
+  const ecoCandidates = [...events.filter((ev) => ev.kind === 'economic' && (ev.timestampMs >= expiryCutoff || ev.impact === 'High' || ev.actual !== ''))]
     .sort((a, b) => priorityScore(b) - priorityScore(a))
-    .slice(0, 6);
+    .slice(0, 10);
   const catCandidates = events.filter((ev) => ev.kind === 'catalyst').slice(0, 4);
   return [...ecoCandidates, ...catCandidates];
 }
 
 function getCalendarEventSig(ev: EnrichedCalendarEvent): string {
-  return `${ev.id}|${ev.actual}|${ev.forecast}|${ev.previous}`;
+  return `hi2|${ev.id}|${ev.actual}|${ev.forecast}|${ev.previous}`;
 }
 
 function applyGeminiImpactCache(events: EnrichedCalendarEvent[]): boolean {
@@ -1496,6 +1849,11 @@ function applyGeminiImpactCache(events: EnrichedCalendarEvent[]): boolean {
         expectedOutcome: hit.expectedOutcome,
         guideBullets: hit.guideBullets,
         cautionNote: hit.cautionNote,
+        newsMeaning: hit.newsMeaning || ev.goldCryptoPredictor.newsMeaning,
+        crowdVsCentralBank: hit.crowdVsCentralBank || ev.goldCryptoPredictor.crowdVsCentralBank,
+        ifActualAbove: hit.ifActualAbove || ev.goldCryptoPredictor.ifActualAbove,
+        ifActualBelow: hit.ifActualBelow || ev.goldCryptoPredictor.ifActualBelow,
+        trapAlert: hit.trapAlert || ev.goldCryptoPredictor.trapAlert,
       };
       ev.aiPowered = true;
       anyAiPowered = true;
@@ -1504,14 +1862,17 @@ function applyGeminiImpactCache(events: EnrichedCalendarEvent[]): boolean {
   return anyAiPowered;
 }
 
-function triggerBackgroundGeminiEnrichment(events: EnrichedCalendarEvent[]): void {
+function triggerBackgroundGeminiEnrichment(
+  events: EnrichedCalendarEvent[],
+  spots: LiveSpotBag = { xauSpotPrice: null, btcSpotPrice: null, xagSpotPrice: null, oilSpotPrice: null }
+): Promise<void> | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   const now = Date.now();
   if (!apiKey || events.length === 0 || geminiImpactInFlight || now < geminiCooldownUntil) {
-    return;
+    return geminiImpactInFlight;
   }
 
-  const candidates = selectGeminiPriorityEvents(events);
+  const candidates = selectGeminiPriorityEvents(events, now);
   const uncached: Array<{ ev: EnrichedCalendarEvent; sig: string }> = [];
   for (const ev of candidates) {
     const sig = getCalendarEventSig(ev);
@@ -1521,7 +1882,16 @@ function triggerBackgroundGeminiEnrichment(events: EnrichedCalendarEvent[]): voi
     }
   }
 
-  if (uncached.length === 0) return;
+  if (uncached.length === 0) return null;
+
+  const spotContext = [
+    spots.xauSpotPrice ? `Gold(XAU/USD)=$${spots.xauSpotPrice.toFixed(1)}` : null,
+    spots.btcSpotPrice ? `Bitcoin(BTC/USD)=$${Math.round(spots.btcSpotPrice)}` : null,
+    spots.xagSpotPrice ? `Silver(XAG/USD)=$${spots.xagSpotPrice.toFixed(2)}` : null,
+    spots.oilSpotPrice ? `Oil(USOIL)=$${spots.oilSpotPrice.toFixed(2)}` : null,
+  ]
+    .filter(Boolean)
+    .join(', ');
 
   geminiImpactInFlight = (async () => {
     try {
@@ -1541,8 +1911,8 @@ function triggerBackgroundGeminiEnrichment(events: EnrichedCalendarEvent[]): voi
         ai.interactions.create({
           model: 'gemini-4-hydrogen',
           system_instruction:
-            'You are an institutional FX, Gold (XAU/USD), and Crypto (BTC/USD) macro analyst. For each numbered event, analyze Actual vs Forecast (or pre-release Forecast vs Previous & DXY positioning if Pending) and output JSON with exact index: outcomeBias (Bullish/Bearish/Neutral), 2 affected pairs (pairSignals), concise aiAnalysis (12-18 words), goldDirection & btcDirection (Bullish/Bearish/Neutral), goldBullishPct & btcBullishPct (integers 15-85 representing bullish probability), volatility (High/Moderate/Low), expectedOutcome (1 sharp sentence stating expected print/surprise scenario), goldCryptoReason (1 sentence linking USD yields/DXY to Gold & Crypto), guideBullets (2 concise tactical bullets on catalyst drivers & liquidity targets), and cautionNote (1 concise warning on fakeouts/revisions).',
-          input: `Analyze these live events:\n${lines}`,
+            'You are an institutional FX, Gold (XAU/USD), Silver (XAG/USD), Oil (USOIL), and Bitcoin (BTC/USD) macro analyst. Write ALL explanations strictly in clear, natural, idiomatic Hindi (Devanagari script like "यह आँकड़ा बताता है...", keeping essential market terms like Gold, Bitcoin, USD, Fed, Forecast, Actual readable). Never use generic boilerplate; tailor every field directly to each event title, its actual/forecast/previous numbers, and live spot prices. For each numbered event, return JSON with exact idx: outcomeBias (Bullish/Bearish/Neutral), 2 affected pairs (pairSignals), concise Hindi aiAnalysis (12-18 words), goldDirection & btcDirection (Bullish/Bearish/Neutral), goldBullishPct & btcBullishPct (integers 15-85), volatility (High/Moderate/Low), expectedOutcome (1 Hindi sentence comparing actual/forecast/previous), goldCryptoReason (1 Hindi sentence explaining impact on Gold & Bitcoin), newsMeaning (clear 1-2 line Hindi explanation of what this data measures & why markets care), crowdVsCentralBank (concise Hindi contrast of आम ट्रेडर्स सोच बनाम US गवर्नमेंट/Fed का असली रुख़), ifActualAbove (clear Hindi trigger line starting with "डेटा ज़्यादा आया तो क्या:" explaining impact on USD, Gold, Bitcoin), ifActualBelow (clear Hindi trigger line starting with "डेटा कम आया तो क्या:" explaining impact on USD, Gold, Bitcoin), and trapAlert (concise Hindi liquidity/spread caution mentioning live key levels).',
+          input: `Live Market Prices: ${spotContext || 'Live Sync'}\nAnalyze these live economic & market events:\n${lines}`,
           generation_config: { thinking_level: 'low' },
           store: false,
           response_format: {
@@ -1577,11 +1947,11 @@ function triggerBackgroundGeminiEnrichment(events: EnrichedCalendarEvent[]): voi
                       volatility: { type: 'string' },
                       expectedOutcome: { type: 'string' },
                       goldCryptoReason: { type: 'string' },
-                      guideBullets: {
-                        type: 'array',
-                        items: { type: 'string' },
-                      },
-                      cautionNote: { type: 'string' },
+                      newsMeaning: { type: 'string' },
+                      crowdVsCentralBank: { type: 'string' },
+                      ifActualAbove: { type: 'string' },
+                      ifActualBelow: { type: 'string' },
+                      trapAlert: { type: 'string' },
                     },
                     required: [
                       'idx',
@@ -1595,8 +1965,11 @@ function triggerBackgroundGeminiEnrichment(events: EnrichedCalendarEvent[]): voi
                       'volatility',
                       'expectedOutcome',
                       'goldCryptoReason',
-                      'guideBullets',
-                      'cautionNote',
+                      'newsMeaning',
+                      'crowdVsCentralBank',
+                      'ifActualAbove',
+                      'ifActualBelow',
+                      'trapAlert',
                     ],
                   },
                 },
@@ -1629,8 +2002,11 @@ function triggerBackgroundGeminiEnrichment(events: EnrichedCalendarEvent[]): voi
           volatility?: string;
           expectedOutcome?: string;
           goldCryptoReason?: string;
-          guideBullets?: string[];
-          cautionNote?: string;
+          newsMeaning?: string;
+          crowdVsCentralBank?: string;
+          ifActualAbove?: string;
+          ifActualBelow?: string;
+          trapAlert?: string;
         }>;
       };
 
@@ -1654,16 +2030,14 @@ function triggerBackgroundGeminiEnrichment(events: EnrichedCalendarEvent[]): voi
             pair: p.pair!.trim().slice(0, 12),
             direction: normalizeDir(p.direction),
           }));
-        const cleanAnalysis = (row.aiAnalysis ?? '').replace(/\s+/g, ' ').trim().slice(0, 150);
-        const cleanReason = (row.goldCryptoReason ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
-        const cleanExpected = (row.expectedOutcome ?? '').replace(/\s+/g, ' ').trim().slice(0, 180);
-        const cleanCaution = (row.cautionNote ?? '').replace(/\s+/g, ' ').trim().slice(0, 170);
-        const cleanBullets = Array.isArray(row.guideBullets)
-          ? row.guideBullets
-              .map((b) => String(b || '').replace(/\s+/g, ' ').trim().slice(0, 140))
-              .filter(Boolean)
-              .slice(0, 3)
-          : [];
+        const cleanAnalysis = (row.aiAnalysis ?? '').replace(/\s+/g, ' ').trim().slice(0, 260);
+        const cleanReason = (row.goldCryptoReason ?? '').replace(/\s+/g, ' ').trim().slice(0, 260);
+        const cleanExpected = (row.expectedOutcome ?? '').replace(/\s+/g, ' ').trim().slice(0, 280);
+        const cleanMeaning = (row.newsMeaning ?? '').replace(/\s+/g, ' ').trim().slice(0, 360);
+        const cleanCrowd = (row.crowdVsCentralBank ?? '').replace(/\s+/g, ' ').trim().slice(0, 380);
+        const cleanAbove = (row.ifActualAbove ?? '').replace(/\s+/g, ' ').trim().slice(0, 260);
+        const cleanBelow = (row.ifActualBelow ?? '').replace(/\s+/g, ' ').trim().slice(0, 260);
+        const cleanTrap = (row.trapAlert ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
         if (!cleanAnalysis || pairs.length === 0) continue;
 
         const goldDir = normalizeDir(row.goldDirection);
@@ -1677,9 +2051,11 @@ function triggerBackgroundGeminiEnrichment(events: EnrichedCalendarEvent[]): voi
         );
         const finalReason = cleanReason || target.ev.goldCryptoPredictor.reason;
         const finalExpected = cleanExpected || target.ev.goldCryptoPredictor.expectedOutcome;
-        const finalBullets =
-          cleanBullets.length > 0 ? cleanBullets : target.ev.goldCryptoPredictor.guideBullets;
-        const finalCaution = cleanCaution || target.ev.goldCryptoPredictor.cautionNote;
+        const finalMeaning = cleanMeaning || target.ev.goldCryptoPredictor.newsMeaning;
+        const finalCrowd = cleanCrowd || target.ev.goldCryptoPredictor.crowdVsCentralBank;
+        const finalAbove = cleanAbove || target.ev.goldCryptoPredictor.ifActualAbove;
+        const finalBelow = cleanBelow || target.ev.goldCryptoPredictor.ifActualBelow;
+        const finalTrap = cleanTrap || target.ev.goldCryptoPredictor.trapAlert;
 
         target.ev.outcomeBias = bias;
         target.ev.pairSignals = pairs;
@@ -1693,8 +2069,12 @@ function triggerBackgroundGeminiEnrichment(events: EnrichedCalendarEvent[]): voi
           volatility: vol,
           reason: finalReason,
           expectedOutcome: finalExpected,
-          guideBullets: finalBullets,
-          cautionNote: finalCaution,
+          cautionNote: finalTrap,
+          newsMeaning: finalMeaning,
+          crowdVsCentralBank: finalCrowd,
+          ifActualAbove: finalAbove,
+          ifActualBelow: finalBelow,
+          trapAlert: finalTrap,
         };
         target.ev.aiPowered = true;
 
@@ -1710,8 +2090,13 @@ function triggerBackgroundGeminiEnrichment(events: EnrichedCalendarEvent[]): voi
           volatility: vol,
           goldCryptoReason: finalReason,
           expectedOutcome: finalExpected,
-          guideBullets: finalBullets,
-          cautionNote: finalCaution,
+          guideBullets: target.ev.goldCryptoPredictor.guideBullets,
+          cautionNote: finalTrap,
+          newsMeaning: finalMeaning,
+          crowdVsCentralBank: finalCrowd,
+          ifActualAbove: finalAbove,
+          ifActualBelow: finalBelow,
+          trapAlert: finalTrap,
         });
         applied = true;
       }
@@ -1745,7 +2130,13 @@ async function fetchCalendarImpact(forceRefresh = false): Promise<CalendarImpact
       if (patched) {
         calendarImpactCache.payload.aiPowered = true;
       } else {
-        triggerBackgroundGeminiEnrichment(calendarImpactCache.payload.events);
+        const cachedPayload = calendarImpactCache.payload;
+        triggerBackgroundGeminiEnrichment(cachedPayload.events, {
+          xauSpotPrice: cachedPayload.xauSpotPrice ?? null,
+          btcSpotPrice: cachedPayload.btcSpotPrice ?? null,
+          xagSpotPrice: cachedPayload.xagSpotPrice ?? null,
+          oilSpotPrice: cachedPayload.oilSpotPrice ?? null,
+        });
       }
     }
     return calendarImpactCache.payload;
@@ -1767,35 +2158,69 @@ async function fetchCalendarImpact(forceRefresh = false): Promise<CalendarImpact
       0
     );
 
-    const needsMarketsPrime =
-      !(lastKnownMarketAssets.get('xauusd')?.livePrice) ||
-      !(lastKnownMarketAssets.get('btcusd')?.livePrice);
-
-    const [calPayload, rssBodies, liveMkts] = await Promise.all([
+    const [calPayload, rssBodies, liveMkts, dxyQuote] = await Promise.all([
       fetchEconomicCalendar(forceRefresh),
       Promise.all(RSS_FEED_URLS.map((u) => fetchRssXml(u, 3200))),
-      needsMarketsPrime
+      !lastKnownMarketAssets.get('xauusd')?.livePrice || !lastKnownMarketAssets.get('btcusd')?.livePrice
         ? getLiveMarketsPayload().catch(() => null)
         : Promise.resolve(marketsCache?.payload ?? null),
+      fetchYahooQuote('DX-Y.NYB', 2).catch(() => null),
     ]);
 
+    const qSnap = allQuotesCache?.quotes;
     const xauSpotPrice =
+      liveQuotesMap.get('XAUUSD')?.price ||
+      qSnap?.XAUUSD?.price ||
       lastKnownMarketAssets.get('xauusd')?.livePrice ||
       liveMkts?.assets?.find((a) => a.id === 'xauusd')?.livePrice ||
       getKnownGoldSpotCloseFallback() ||
       null;
     const btcSpotPrice =
+      liveQuotesMap.get('BTCUSDT')?.price ||
+      qSnap?.BTCUSDT?.price ||
       lastKnownMarketAssets.get('btcusd')?.livePrice ||
       liveMkts?.assets?.find((a) => a.id === 'btcusd')?.livePrice ||
       null;
+    const xagSpotPrice =
+      liveQuotesMap.get('XAGUSD')?.price ||
+      qSnap?.XAGUSD?.price ||
+      lastKnownMarketAssets.get('xagusd')?.livePrice ||
+      liveMkts?.assets?.find((a) => a.id === 'xagusd')?.livePrice ||
+      null;
+    const oilSpotPrice =
+      liveQuotesMap.get('USOIL')?.price ||
+      qSnap?.USOIL?.price ||
+      lastKnownMarketAssets.get('usoil')?.livePrice ||
+      liveMkts?.assets?.find((a) => a.id === 'usoil')?.livePrice ||
+      null;
+    const dxySpotPrice =
+      dxyQuote?.price ||
+      liveQuotesMap.get('DXY')?.price ||
+      qSnap?.DXY?.price ||
+      null;
 
-    const todayCalEvents = (calPayload.events ?? []).filter(
+    const spots: LiveSpotBag = {
+      xauSpotPrice,
+      btcSpotPrice,
+      xagSpotPrice,
+      oilSpotPrice,
+    };
+
+    const expiryCutoffMs = now - 15 * 60_000;
+    const allTodayOnward = (calPayload.events ?? []).filter(
       (ev) => ev.timestampMs >= utcTodayStartMs && ev.impact !== 'Holiday'
     );
+    const recentPastEvents = allTodayOnward
+      .filter((ev) => ev.timestampMs < expiryCutoffMs)
+      .slice(-35);
+    const activeAndUpcomingEvents = allTodayOnward
+      .filter((ev) => ev.timestampMs >= expiryCutoffMs)
+      .slice(0, 85);
+    const todayCalEvents = [...recentPastEvents, ...activeAndUpcomingEvents];
 
-    const enrichedEconomic: EnrichedCalendarEvent[] = todayCalEvents
-      .slice(0, 95)
-      .map((ev) => evaluateEconomicImpactRule(ev, now, xauSpotPrice, btcSpotPrice));
+    const enrichedEconomic: EnrichedCalendarEvent[] = todayCalEvents.map((ev) =>
+      evaluateEconomicImpactRule(ev, now, spots)
+    );
 
     // Extract fresh live Crypto & Gold/USD catalysts from RSS (no fake hardcoded entries)
     const parsedFeeds = rssBodies.map((xml) => parseRssItems(xml));
@@ -1813,18 +2238,25 @@ async function fetchCalendarImpact(forceRefresh = false): Promise<CalendarImpact
       const key = item.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 42);
       if (!key || seenRss.has(key)) continue;
       seenRss.add(key);
-      const catEv = buildCatalystEventFromRss(item, catalysts.length, now, xauSpotPrice, btcSpotPrice);
+      const catEv = buildCatalystEventFromRss(item, catalysts.length, now, spots);
       if (catEv.currency === 'BTC' || catEv.currency === 'XAU' || catEv.currency === 'USD') {
         catalysts.push(catEv);
       }
       if (catalysts.length >= 10) break;
     }
 
-    // Order Dec 16+ economic events chronologically, placing today's fresh breaking catalysts smoothly in today's stream
+    // Order chronological stream cleanly
     const merged = [...enrichedEconomic, ...catalysts].sort((a, b) => a.timestampMs - b.timestampMs);
 
-    const aiPowered = applyGeminiImpactCache(merged);
-    triggerBackgroundGeminiEnrichment(merged);
+    let aiPowered = applyGeminiImpactCache(merged);
+    const geminiPromise = triggerBackgroundGeminiEnrichment(merged, spots);
+    if (!aiPowered && geminiPromise) {
+      await Promise.race([
+        geminiPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, 4_000)),
+      ]);
+      aiPowered = applyGeminiImpactCache(merged);
+    }
 
     const payload: CalendarImpactPayload = {
       updatedAt: new Date().toISOString(),
@@ -1833,6 +2265,9 @@ async function fetchCalendarImpact(forceRefresh = false): Promise<CalendarImpact
       todayStartIso: new Date(utcTodayStartMs).toISOString(),
       xauSpotPrice,
       btcSpotPrice,
+      xagSpotPrice,
+      oilSpotPrice,
+      dxySpotPrice,
       events: merged,
     };
 
@@ -2338,22 +2773,6 @@ async function startServer() {
     }
   });
 
-  interface QuoteSnapshotEntry {
-    price: number;
-    changePct24h: number;
-    changePts24h?: number;
-    volume24h?: number;
-  }
-
-  let allQuotesCache: {
-    expiresAt: number;
-    quotes: Record<string, QuoteSnapshotEntry>;
-    updatedAt: string;
-  } | null = null;
-  const liveQuotesMap = new Map<string, QuoteSnapshotEntry>();
-  const quotesLastTickAt = new Map<string, number>();
-  let allQuotesInFlight: Promise<{ updatedAt: string; quotes: Record<string, QuoteSnapshotEntry> }> | null = null;
-
   const isServerMarketOpen = (symbol: string, nowMs = Date.now()): boolean => {
     const sp = KLINE_SYMBOL_MAP[symbol];
     if (!sp) return false;
@@ -2532,7 +2951,40 @@ async function startServer() {
             };
           }
         }),
+        (async () => {
+          const dxyQ = await fetchYahooQuote('DX-Y.NYB', 2);
+          if (dxyQ && dxyQ.price > 50) {
+            quotes['DXY'] = {
+              price: dxyQ.price,
+              changePct24h: dxyQ.changePct,
+              ...(dxyQ.changePts !== undefined ? { changePts24h: dxyQ.changePts } : {}),
+            };
+          }
+        })(),
       ]);
+
+      // Synthetic ICE basket DXY fallback from real live FX crosses if DX-Y.NYB Yahoo quote is unavailable
+      if (!quotes['DXY']?.price) {
+        const eur = quotes['EURUSD']?.price;
+        const jpy = quotes['USDJPY']?.price;
+        const gbp = quotes['GBPUSD']?.price;
+        const cad = quotes['USDCAD']?.price;
+        if (eur && jpy && gbp && cad && eur > 0 && jpy > 0 && gbp > 0 && cad > 0) {
+          const dxyEst =
+            50.14348112 *
+            Math.pow(eur, -0.576) *
+            Math.pow(jpy, 0.136) *
+            Math.pow(gbp, -0.119) *
+            Math.pow(cad, 0.091) *
+            Math.pow(1.0 / eur, 0.078);
+          if (Number.isFinite(dxyEst) && dxyEst > 70 && dxyEst < 140) {
+            quotes['DXY'] = {
+              price: Number(dxyEst.toFixed(2)),
+              changePct24h: Number((-(quotes['EURUSD']?.changePct24h ?? 0) * 0.65).toFixed(2)),
+            };
+          }
+        }
+      }
 
       if (!isServerMarketOpen('XAUUSD')) {
         const closedGoldPx =

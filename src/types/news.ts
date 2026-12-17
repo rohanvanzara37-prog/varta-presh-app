@@ -1,4 +1,4 @@
-export type AppTab = 'terminal' | 'ai' | 'news' | 'academy';
+export type AppTab = 'terminal' | 'ai' | 'news' | 'prodesk';
 
 export interface ChartLayerPrefs {
   smc: boolean;

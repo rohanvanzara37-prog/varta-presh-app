@@ -21,7 +21,7 @@ const NAV_ITEMS: { id: AppTab; label: string }[] = [
   { id: 'terminal', label: 'Chart' },
   { id: 'ai', label: 'AI Analysis' },
   { id: 'news', label: 'News' },
-  { id: 'academy', label: 'Academy' },
+  { id: 'prodesk', label: 'Pro Desk' },
 ];
 
 export const TredauraMark: React.FC<{ className?: string }> = ({ className = 'h-7 w-7' }) => (

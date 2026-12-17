@@ -24,6 +24,7 @@ export interface DemoPosition {
   openedAt: number;
   tp?: number;
   tp2?: number;
+  tp3?: number;
   sl?: number;
   trailingDistance?: number;
   trailingMode?: TrailingMode;
@@ -64,6 +65,7 @@ export interface DemoClosedTrade {
   emotionTag?: TradeEmotionTag;
   aiReview?: string;
   rMultiple?: number;
+  note?: string;
 }
 
 export interface PropShieldConfig {
@@ -212,6 +214,7 @@ function sanitizePositionsList(raw: unknown): DemoPosition[] {
       openedAt: typeof p.openedAt === 'number' && Number.isFinite(p.openedAt) ? p.openedAt : Date.now(),
       tp: typeof p.tp === 'number' && Number.isFinite(p.tp) && p.tp > 0 ? p.tp : undefined,
       tp2: typeof p.tp2 === 'number' && Number.isFinite(p.tp2) && p.tp2 > 0 ? p.tp2 : undefined,
+      tp3: typeof p.tp3 === 'number' && Number.isFinite(p.tp3) && p.tp3 > 0 ? p.tp3 : undefined,
       sl: typeof p.sl === 'number' && Number.isFinite(p.sl) && p.sl > 0 ? p.sl : undefined,
       partialAtTp1: Boolean(p.partialAtTp1),
       tp1Triggered: Boolean(p.tp1Triggered),

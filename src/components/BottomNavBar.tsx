@@ -1,5 +1,5 @@
 import React from 'react';
-import { CandlestickChart, GraduationCap, Newspaper, Sparkles } from 'lucide-react';
+import { CandlestickChart, Newspaper, ShieldCheck, Sparkles } from 'lucide-react';
 import type { AppTab } from '../types/news';
 
 interface BottomNavBarProps {
@@ -16,7 +16,7 @@ const TABS: {
   { id: 'terminal', label: 'Chart', Icon: CandlestickChart },
   { id: 'ai', label: 'AI Analysis', Icon: Sparkles },
   { id: 'news', label: 'News', Icon: Newspaper },
-  { id: 'academy', label: 'Academy', Icon: GraduationCap },
+  { id: 'prodesk', label: 'Pro Desk', Icon: ShieldCheck },
 ];
 
 export const BottomNavBar: React.FC<BottomNavBarProps> = ({
