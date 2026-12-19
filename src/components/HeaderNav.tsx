@@ -20,8 +20,8 @@ interface HeaderNavProps {
 const NAV_ITEMS: { id: AppTab; label: string }[] = [
   { id: 'terminal', label: 'Chart' },
   { id: 'ai', label: 'AI Analysis' },
+  { id: 'quant', label: 'Quant AI' },
   { id: 'news', label: 'News' },
-  { id: 'prodesk', label: 'Pro Desk' },
 ];
 
 export const TredauraMark: React.FC<{ className?: string }> = ({ className = 'h-7 w-7' }) => (

@@ -568,11 +568,16 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
             )}
           </span>
 
-          {isExpanded ? (
-            <ChevronUp className="h-4 w-4 text-slate-500 shrink-0" />
-          ) : (
-            <ChevronDown className="h-4 w-4 text-slate-500 shrink-0" />
-          )}
+          <span
+            aria-hidden="true"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-600 shrink-0 transition-colors"
+          >
+            {isExpanded ? (
+              <ChevronUp className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5" />
+            )}
+          </span>
         </button>
 
         {/* Expanded Full Hindi AI Breakdown */}
@@ -715,27 +720,35 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
 
         {/* Section 4: अनुमानित प्वाइंट्स मूव (Expected Impact) + Smart Money Alert */}
         <div className="border-t border-slate-100 pt-2.5 space-y-2">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-            <span className="text-xs font-bold text-[#0F172A] shrink-0">
+          <div className="space-y-1.5">
+            <span className="block text-xs font-bold text-[#0F172A]">
               अनुमानित प्वाइंट्स मूव <span className="font-medium text-slate-400">(Expected Impact)</span>
             </span>
 
-            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-x-5 gap-y-1.5 font-mono-tabular text-xs">
-              <div className="flex items-center justify-between sm:justify-start gap-1.5">
-                <span className="text-slate-500 font-medium">Gold:</span>
-                <span className="font-bold text-[#0F172A]">±{predictor.expectedPointsMove.xauPts} pts</span>
+            <div className="grid grid-cols-4 gap-1.5 font-mono-tabular text-center">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1.5">
+                <span className="block text-[9.5px] font-semibold uppercase text-slate-500">GOLD</span>
+                <span className="block mt-0.5 text-[11px] sm:text-xs font-bold text-[#0F172A]">
+                  ±{predictor.expectedPointsMove.xauPts} pts
+                </span>
               </div>
-              <div className="flex items-center justify-between sm:justify-start gap-1.5">
-                <span className="text-slate-500 font-medium">Bitcoin:</span>
-                <span className="font-bold text-[#0F172A]">±{predictor.expectedPointsMove.btcPts} pts</span>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1.5">
+                <span className="block text-[9.5px] font-semibold uppercase text-slate-500">BTC</span>
+                <span className="block mt-0.5 text-[11px] sm:text-xs font-bold text-[#0F172A]">
+                  ±{predictor.expectedPointsMove.btcPts} pts
+                </span>
               </div>
-              <div className="flex items-center justify-between sm:justify-start gap-1.5">
-                <span className="text-slate-500 font-medium">Silver:</span>
-                <span className="font-bold text-[#0F172A]">±{predictor.expectedPointsMove.xagPts} pts</span>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1.5">
+                <span className="block text-[9.5px] font-semibold uppercase text-slate-500">SILVER</span>
+                <span className="block mt-0.5 text-[11px] sm:text-xs font-bold text-[#0F172A]">
+                  ±{predictor.expectedPointsMove.xagPts} pts
+                </span>
               </div>
-              <div className="flex items-center justify-between sm:justify-start gap-1.5">
-                <span className="text-slate-500 font-medium">Oil:</span>
-                <span className="font-bold text-[#0F172A]">±{predictor.expectedPointsMove.oilPts} pts</span>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1.5">
+                <span className="block text-[9.5px] font-semibold uppercase text-slate-500">OIL</span>
+                <span className="block mt-0.5 text-[11px] sm:text-xs font-bold text-[#0F172A]">
+                  ±{predictor.expectedPointsMove.oilPts} pts
+                </span>
               </div>
             </div>
           </div>

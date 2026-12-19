@@ -12,7 +12,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { ProDeskView } from './components/ProDeskView';
+import { QuantAiView } from './components/QuantAiView';
 import { AiSuiteView } from './components/AiSuiteView';
 import { BottomNavBar } from './components/BottomNavBar';
 import { DemoAccountDrawer } from './components/DemoAccountDrawer';
@@ -1699,73 +1699,10 @@ export default function App() {
     </>
   );
 
-  if (activeTab === 'prodesk') {
-    return (
-      <div
-        className="vp-tab-stage flex flex-col w-full min-h-[100dvh] h-[100dvh] overflow-hidden bg-white text-slate-900"
-      >
-        {introSplashOverlay}
-        <HeaderNav
-          activeTab={activeTab}
-          onSelectTab={handleSelectTab}
-          typography={typography}
-          demoEquity={demoMetrics.equity}
-          demoFloatingPnl={demoMetrics.floatingPnl}
-          openPositionsCount={demoAccount.positions.length}
-          onOpenDemoDrawer={() => setDemoDrawerOpen(true)}
-          onRefreshCharts={handleRefreshCharts}
-          isRefreshingCharts={isRefreshingMarkets}
-        />
-        <ProDeskView
-          demoAccount={demoAccount}
-          demoMetrics={demoMetrics}
-          activeSymbol={activeDemoSymbol}
-          liveSymbolPrices={liveSymbolPrices}
-          themeMode={themeMode}
-          onChangeDemoDefaultLot={handleChangeDemoDefaultLot}
-          onNavigateTab={handleSelectTab}
-          onOpenDemoDrawer={() => setDemoDrawerOpen(true)}
-          onOpenTerms={() => setTermsModalOpen(true)}
-        />
-        <BottomNavBar activeTab={activeTab} onSelectTab={handleSelectTab} />
-        <DemoAccountDrawer
-          isOpen={demoDrawerOpen}
-          onClose={() => setDemoDrawerOpen(false)}
-          account={demoAccount}
-          metrics={demoMetrics}
-          activeSymbol={activeDemoSymbol}
-          livePrices={liveSymbolPrices}
-          marginCallActive={marginCallActive}
-          onExecuteOrder={handleExecuteDemoOrder}
-          onPlaceLimitOrder={handlePlaceLimitOrder}
-          onCancelLimitOrder={handleCancelLimitOrder}
-          onClosePosition={handleCloseDemoPosition}
-          onPartialClosePosition={handlePartialCloseDemoPosition}
-          onReversePosition={handleReverseDemoPosition}
-          onHedgePosition={handleHedgeDemoPosition}
-          onCloseProfitablePositions={handleCloseProfitablePositions}
-          onCloseLosingPositions={handleCloseLosingPositions}
-          onCloseAllPositions={handleCloseAllDemoPositions}
-          onUpdateTpSl={handleUpdateDemoPositionTpSl}
-          onToggleTrailingStop={handleToggleDemoTrailingStop}
-          onChangeLeverage={handleChangeDemoLeverage}
-          onChangeDefaultLot={handleChangeDemoDefaultLot}
-          onChangeSimMode={handleChangeSimMode}
-          onUpdatePropShield={handleUpdatePropShield}
-          onUpdateTradeEmotion={handleUpdateTradeEmotion}
-          onResetAccount={handleResetDemoAccount}
-          onSetCustomBalance={handleSetCustomBalance}
-          onOpenPrivacyPolicy={() => setPrivacyModalOpen(true)}
-          onOpenTerms={() => setTermsModalOpen(true)}
-        />
-        {sharedComplianceOverlays}
-      </div>
-    );
-  }
-
   const isFixedViewportTab =
     (activeTab === 'terminal' && !activeMarketAsset) ||
     activeTab === 'ai' ||
+    activeTab === 'quant' ||
     activeTab === 'news';
 
   return (
@@ -1838,16 +1775,16 @@ export default function App() {
       )}
 
       <main
-        key={activeTab}
         className={
-          (activeTab === 'terminal' && !activeMarketAsset) || activeTab === 'ai'
-            ? 'vp-tab-stage flex-1 min-h-0 w-full mx-auto max-w-7xl px-1.5 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-clip flex flex-col'
+          (activeTab === 'terminal' && !activeMarketAsset) || activeTab === 'ai' || activeTab === 'quant'
+            ? 'flex-1 min-h-0 w-full mx-auto max-w-7xl px-1.5 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-clip flex flex-col'
             : activeTab === 'news'
-              ? 'vp-tab-stage flex-1 min-h-0 w-full mx-auto max-w-7xl px-2 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-clip flex flex-col'
-              : 'vp-tab-stage mx-auto max-w-7xl px-2 sm:px-5 pt-2.5 pb-20 md:pb-6 overflow-x-clip'
+              ? 'flex-1 min-h-0 w-full mx-auto max-w-7xl px-2 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-clip flex flex-col'
+              : 'mx-auto max-w-7xl px-2 sm:px-5 pt-2.5 pb-20 md:pb-6 overflow-x-clip'
         }
       >
-        {activeTab === 'ai' ? (
+        {/* All 4 bottom tabs stay permanently mounted in DOM for 0ms instant switching */}
+        <div className={activeTab === 'ai' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>
           <AiSuiteView
             onNavigateTab={handleSelectTab}
             onSelectSymbolAndJump={handleOpenPairInTerminal}
@@ -1905,8 +1842,10 @@ export default function App() {
               setActiveTab('terminal');
             }}
           />
-        ) : activeTab === 'terminal' ? (
-          activeMarketAsset ? (
+        </div>
+
+        <div className={activeTab === 'terminal' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>
+          {activeMarketAsset ? (
             <MarketDetails
               asset={activeMarketAsset}
               allAssets={marketAssets}
@@ -1970,10 +1909,34 @@ export default function App() {
               liveSymbolPrices={liveSymbolPrices}
               initialShowAiSignals={aiSignalsUnlocked}
             />
-          )
-        ) : (
+          )}
+        </div>
+
+        <div className={activeTab === 'quant' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>
+          <QuantAiView
+            activeSymbol={activeDemoSymbol}
+            liveSymbolPrices={liveSymbolPrices}
+            demoDefaultLot={demoAccount.defaultLot}
+            onExecuteDemoOrder={handleExecuteDemoOrder}
+            onSelectSymbol={(sym) => {
+              const tvMap: Partial<Record<SmcSymbol, string>> = {
+                XAUUSD: 'OANDA:XAUUSD',
+                BTCUSDT: 'BINANCE:BTCUSDT',
+                XAGUSD: 'OANDA:XAGUSD',
+                USOIL: 'TVC:USOIL',
+                EURUSD: 'FX:EURUSD',
+                NIFTY50: 'NSE:NIFTY',
+              };
+              const tv = tvMap[sym];
+              if (tv) handleSelectMarketSymbol(tv);
+            }}
+            onNavigateTab={handleSelectTab}
+          />
+        </div>
+
+        <div className={activeTab === 'news' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>
           <NewsTerminalView themeMode={themeMode} livePrices={liveSymbolPrices} />
-        )}
+        </div>
       </main>
 
       <DemoAccountDrawer

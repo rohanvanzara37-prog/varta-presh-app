@@ -7312,6 +7312,29 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     scheduleOverlayRafRef.current?.();
   }, [toggleAutoDrawMaster, setSelectedAutoDrawingId]);
 
+  const handleApplySniperPreset = useCallback(() => {
+    handleClearAllTools();
+    setShowVwapBands(true);
+    toggleAutoDrawCategories(['order_blocks', 'fvg', 'liquidity'], true);
+    scheduleOverlayRafRef.current?.();
+  }, [handleClearAllTools, toggleAutoDrawCategories]);
+
+  useEffect(() => {
+    const onDeskSetting = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ key: string; value?: boolean }>).detail;
+      if (!detail?.key) return;
+      if (detail.key === 'grid' && typeof detail.value === 'boolean') {
+        setShowGrid(detail.value);
+      } else if (detail.key === 'sniperPreset') {
+        handleApplySniperPreset();
+      } else if (detail.key === 'clearOverlays') {
+        handleClearAllTools();
+      }
+    };
+    window.addEventListener('tredaura-desk-setting', onDeskSetting);
+    return () => window.removeEventListener('tredaura-desk-setting', onDeskSetting);
+  }, [handleApplySniperPreset, handleClearAllTools]);
+
   const mergedMarketLivePrices = useMemo(() => {
     const out: Partial<Record<SmcSymbol, number>> = {
       ...getLatestBusPrices(),
@@ -8150,6 +8173,21 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* 1-Tap Sniper Preset (VWAP + SMC OB / FVG / Liquidity) */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleApplySniperPreset();
+                  }}
+                  className="w-full flex items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 text-[10.5px] font-bold text-[#059669] cursor-pointer transition-colors"
+                >
+                  <span>⚡ Sniper Preset</span>
+                  <span className="font-mono-tabular text-[9px] font-semibold text-emerald-700">
+                    VWAP + OB/FVG/Liq
+                  </span>
+                </button>
 
                 {/* 1. SMC / ICT Institutional Suite */}
                 <div className="space-y-1.5">
@@ -9989,19 +10027,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                             <button
                               type="button"
                               onClick={() => onPartialCloseDemoPosition?.(pos.id, 0.5)}
-                              className="rounded-md bg-slate-100 dark:bg-[#1E293B] px-1.5 py-0.5 text-[9.5px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                              title="50% Partial Close"
+                              className="rounded-md bg-slate-100 dark:bg-[#1E293B] hover:bg-slate-200 px-1.5 py-0.5 text-[9.5px] font-semibold text-slate-800 dark:text-slate-200 cursor-pointer whitespace-nowrap"
                             >
-                              50%
+                              50% Close
                             </button>
                           </>
                         )}
                         <button
                           type="button"
                           onClick={() => onUpdateDemoPositionTpSl?.(pos.id, pos.tp, pos.entryPrice)}
-                          title="Move SL to Breakeven"
-                          className="rounded-md bg-emerald-50 dark:bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-medium text-[#059669] dark:text-emerald-400 cursor-pointer"
+                          title="Move SL to Break-Even"
+                          className="rounded-md bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#059669] dark:text-emerald-400 cursor-pointer whitespace-nowrap"
                         >
-                          BE
+                          SL→BE
                         </button>
                         <button
                           type="button"

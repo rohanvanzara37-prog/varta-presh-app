@@ -218,7 +218,13 @@ export const GoldBotSignalPanel: React.FC<GoldBotSignalPanelProps> = ({
               <strong className="text-[#059669] dark:text-emerald-400">{signal.buyCount}B</strong>
               {' / '}
               <strong className="text-[#E11D48] dark:text-rose-400">{signal.sellCount}S</strong>
-              <span className="text-slate-400 dark:text-slate-500"> · 7 of 12</span>
+              {signal.htf1hLocked ? (
+                <span className="ml-1 rounded bg-amber-100 px-1 py-[0.5px] text-[7.5px] font-bold text-amber-800">
+                  1H {signal.htf1hBias} LOCK
+                </span>
+              ) : (
+                <span className="text-slate-400 dark:text-slate-500"> · 7 of 12</span>
+              )}
             </span>
             <span className="font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0">
               {signal.dominantCount}/12{signal.actionable ? ` · ${signal.rrText}` : ''}

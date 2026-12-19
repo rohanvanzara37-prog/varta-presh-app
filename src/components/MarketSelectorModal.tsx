@@ -24,9 +24,16 @@ export interface MarketSelectorAsset {
 type FilterTab = 'Fav' | 'All' | 'Gold' | 'Forex' | 'Crypto' | 'Indices';
 
 const FILTER_TABS: FilterTab[] = ['Fav', 'All', 'Gold', 'Forex', 'Crypto', 'Indices'];
-const FAVORITES_STORAGE_KEY = 'tredaura_favorite_markets_v1';
+const FAVORITES_STORAGE_KEY = 'tredaura_favorite_markets_v2';
 const MODAL_QUOTES_CACHE_KEY = 'tredaura_modal_quotes_v1';
-const DEFAULT_FAVORITES: SmcSymbol[] = ['XAUUSD', 'BTCUSDT', 'EURUSD'];
+const DEFAULT_FAVORITES: SmcSymbol[] = [
+  'XAUUSD',
+  'BTCUSDT',
+  'XAGUSD',
+  'USOIL',
+  'EURUSD',
+  'NIFTY50',
+];
 
 interface LiveQuoteEntry {
   price: number;

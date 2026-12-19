@@ -57,8 +57,19 @@ export interface GoldBotSignalOutput {
   rrText: string;
   keySupport: number | null;
   keyResistance: number | null;
+  htf1hBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  htf1hLocked: boolean;
   indicators: GoldBotIndicatorItem[];
   computedAt: number;
+}
+
+export function isStrict1hHtfLockEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem('tredaura_strict_1h_lock_v1');
+    return raw === null ? true : raw === '1';
+  } catch {
+    return true;
+  }
 }
 
 function clamp(val: number, min: number, max: number): number {
@@ -165,19 +176,21 @@ export function computeGoldBotSignal(params: {
       rrText: 'WAIT',
       keySupport: keySr?.support ?? null,
       keyResistance: keySr?.resistance ?? null,
+      htf1hBias: htfSummary?.tf1hBias ?? 'NEUTRAL',
+      htf1hLocked: false,
       indicators: [
-        { id: 'sr', label: 'Key S/R', shortLabel: 'Key S/R', vote: 'NEUTRAL', detail: 'Sync' },
-        { id: 'ema', label: 'EMA Stack 9/20/50', shortLabel: 'EMA', vote: 'NEUTRAL', detail: 'Sync' },
-        { id: 'htf', label: 'Higher TF Bias', shortLabel: 'HTF Bias', vote: 'NEUTRAL', detail: 'Sync' },
-        { id: 'rsi', label: 'RSI Momentum', shortLabel: 'RSI', vote: 'NEUTRAL', detail: '50' },
-        { id: 'macd', label: 'MACD Divergence', shortLabel: 'MACD', vote: 'NEUTRAL', detail: 'Flat' },
-        { id: 'vwap', label: 'VWAP Institutional', shortLabel: 'VWAP', vote: 'NEUTRAL', detail: 'Flat' },
-        { id: 'candle', label: 'Candle Structure', shortLabel: 'BOS/Candle', vote: 'NEUTRAL', detail: 'Wait' },
-        { id: 'volume', label: 'Volume & CVD', shortLabel: 'Vol/CVD', vote: 'NEUTRAL', detail: '1.0x' },
-        { id: 'ob_fvg', label: 'Order Block & FVG', shortLabel: 'OB / FVG', vote: 'NEUTRAL', detail: 'Scan' },
+        { id: 'volume', label: 'CVD Divergence', shortLabel: 'CVD Div', vote: 'NEUTRAL', detail: 'Sync' },
+        { id: 'sr', label: 'Whale Walls DOM', shortLabel: 'Whale DOM', vote: 'NEUTRAL', detail: 'Sync' },
+        { id: 'bb', label: 'VPVR Value Area', shortLabel: 'VPVR', vote: 'NEUTRAL', detail: 'Sync' },
+        { id: 'vwap', label: 'Session VWAP', shortLabel: 'VWAP', vote: 'NEUTRAL', detail: 'Flat' },
+        { id: 'ob_fvg', label: 'OB / Breaker', shortLabel: 'OB/Brkr', vote: 'NEUTRAL', detail: 'Scan' },
+        { id: 'macd', label: 'IFVG Inversion', shortLabel: 'IFVG', vote: 'NEUTRAL', detail: 'Scan' },
         { id: 'sweep', label: 'Liquidity Sweep', shortLabel: 'Liq Sweep', vote: 'NEUTRAL', detail: 'Scan' },
-        { id: 'bb', label: 'Bollinger %B', shortLabel: 'BB %B', vote: 'NEUTRAL', detail: '50%' },
-        { id: 'adx_atr', label: 'ADX Trend Strength', shortLabel: 'ADX/ATR', vote: 'NEUTRAL', detail: 'Flat' },
+        { id: 'rsi', label: 'SMT Divergence', shortLabel: 'SMT Div', vote: 'NEUTRAL', detail: 'Flat' },
+        { id: 'adx_atr', label: 'Footprint Delta', shortLabel: 'FP Delta', vote: 'NEUTRAL', detail: 'Flat' },
+        { id: 'ema', label: 'NY Midnight Open', shortLabel: 'NY Mid', vote: 'NEUTRAL', detail: 'Sync' },
+        { id: 'htf', label: '1H HTF Structure', shortLabel: '1H HTF', vote: 'NEUTRAL', detail: 'Sync' },
+        { id: 'candle', label: 'DXY Guard', shortLabel: 'DXY Guard', vote: 'NEUTRAL', detail: 'Sync' },
       ],
       computedAt: Date.now(),
     };
@@ -541,18 +554,18 @@ export function computeGoldBotSignal(params: {
   const adxDetail = `${Math.round(adxEst)} ${adxVote === 'BUY' ? '+DI' : adxVote === 'SELL' ? '-DI' : 'Flat'}`;
 
   const indicators: GoldBotIndicatorItem[] = [
-    { id: 'sr', label: 'Key S/R', shortLabel: 'Key S/R', vote: srVote, detail: srDetail },
-    { id: 'ema', label: 'EMA Stack 9/20/50', shortLabel: 'EMA', vote: emaVote, detail: emaDetail },
-    { id: 'htf', label: 'Higher TF Bias', shortLabel: 'HTF Bias', vote: htfVote, detail: htfDetail },
-    { id: 'rsi', label: 'RSI Momentum', shortLabel: 'RSI', vote: rsiVote, detail: rsiDetail },
-    { id: 'macd', label: 'MACD Divergence', shortLabel: 'MACD', vote: macdVote, detail: macdDetail },
-    { id: 'vwap', label: 'VWAP Institutional', shortLabel: 'VWAP', vote: vwapVote, detail: vwapDetail },
-    { id: 'candle', label: 'Candle Structure', shortLabel: 'BOS/Candle', vote: candleVote, detail: candleDetail },
-    { id: 'volume', label: 'Volume & CVD', shortLabel: 'Vol/CVD', vote: volVote, detail: volDetail },
-    { id: 'ob_fvg', label: 'Order Block & FVG', shortLabel: 'OB / FVG', vote: obFvgVote, detail: obFvgDetail },
+    { id: 'volume', label: 'CVD Divergence', shortLabel: 'CVD Div', vote: volVote, detail: volDetail },
+    { id: 'sr', label: 'Whale Walls DOM', shortLabel: 'Whale DOM', vote: srVote, detail: srDetail },
+    { id: 'bb', label: 'VPVR Value Area', shortLabel: 'VPVR', vote: bbVote, detail: bbDetail },
+    { id: 'vwap', label: 'Session VWAP', shortLabel: 'VWAP', vote: vwapVote, detail: vwapDetail },
+    { id: 'ob_fvg', label: 'OB / Breaker', shortLabel: 'OB/Brkr', vote: obFvgVote, detail: obFvgDetail },
+    { id: 'macd', label: 'IFVG Inversion', shortLabel: 'IFVG', vote: macdVote, detail: macdDetail },
     { id: 'sweep', label: 'Liquidity Sweep', shortLabel: 'Liq Sweep', vote: sweepVote, detail: sweepDetail },
-    { id: 'bb', label: 'Bollinger %B', shortLabel: 'BB %B', vote: bbVote, detail: bbDetail },
-    { id: 'adx_atr', label: 'ADX Trend Strength', shortLabel: 'ADX/ATR', vote: adxVote, detail: adxDetail },
+    { id: 'rsi', label: 'SMT Divergence', shortLabel: 'SMT Div', vote: rsiVote, detail: rsiDetail },
+    { id: 'adx_atr', label: 'Footprint Delta', shortLabel: 'FP Delta', vote: adxVote, detail: adxDetail },
+    { id: 'ema', label: 'NY Midnight Open', shortLabel: 'NY Mid', vote: emaVote, detail: emaDetail },
+    { id: 'htf', label: '1H HTF Structure', shortLabel: '1H HTF', vote: htfVote, detail: htfDetail },
+    { id: 'candle', label: 'DXY Guard', shortLabel: 'DXY Guard', vote: candleVote, detail: candleDetail },
   ];
 
   const buyCount = indicators.filter((i) => i.vote === 'BUY').length;
@@ -560,10 +573,10 @@ export function computeGoldBotSignal(params: {
   const neutralCount = 12 - buyCount - sellCount;
   const dominantCount = Math.max(buyCount, sellCount);
 
-  // Strict Unified Synchronization ("calls a side at 7 of 12")
-  // - 7+ of 12 Bullish -> BUY (Gauge 70..95, Badge STRONG BUY)
-  // - 7+ of 12 Bearish -> SELL (Gauge 5..30, Badge STRONG SELL)
-  // - < 7 of 12 -> WAIT (Gauge 40..60, Badge HOLD / WAIT, exact reference levels STILL computed!)
+  // Strict Unified Synchronization ("calls a side at 7 of 12") + Strict 1H HTF Bias Lock
+  const htf1hBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = htfSummary?.tf1hBias ?? 'NEUTRAL';
+  const strict1hLock = isStrict1hHtfLockEnabled();
+
   const microOffset = clamp(
     ((rsi14 - 50) / 50) * 2 + ((bbPctB - 50) / 50) * 1.5 + clamp((price - vwap) / atr, -1, 1),
     -4,
@@ -574,19 +587,38 @@ export function computeGoldBotSignal(params: {
   let scalpStatus: 'BUY' | 'HOLD' | 'SELL' = 'HOLD';
   let signalBadge: 'STRONG BUY' | 'STRONG SELL' | 'HOLD / WAIT' = 'HOLD / WAIT';
   let scalpScore = 50;
+  let htf1hLocked = false;
 
   if (buyCount >= 7 && buyCount > sellCount) {
-    trendSide = 'BUY';
-    scalpStatus = 'BUY';
-    signalBadge = 'STRONG BUY';
-    const base = 70 + (buyCount - 7) * 5; // 7->70, 8->75, 9->80, 10->85, 11->90, 12->95
-    scalpScore = Math.round(clamp(base + Math.max(0, microOffset), 70, 95));
+    if (strict1hLock && htf1hBias === 'BEARISH') {
+      // STRICT 1H HTF BIAS LOCK: Never suggest BUY when 1H Structure is Bearish
+      htf1hLocked = true;
+      trendSide = 'WAIT';
+      scalpStatus = 'HOLD';
+      signalBadge = 'HOLD / WAIT';
+      scalpScore = 48;
+    } else {
+      trendSide = 'BUY';
+      scalpStatus = 'BUY';
+      signalBadge = 'STRONG BUY';
+      const base = 70 + (buyCount - 7) * 5;
+      scalpScore = Math.round(clamp(base + Math.max(0, microOffset), 70, 95));
+    }
   } else if (sellCount >= 7 && sellCount > buyCount) {
-    trendSide = 'SELL';
-    scalpStatus = 'SELL';
-    signalBadge = 'STRONG SELL';
-    const base = 30 - (sellCount - 7) * 5; // 7->30, 8->25, 9->20, 10->15, 11->10, 12->5
-    scalpScore = Math.round(clamp(base - Math.max(0, -microOffset), 5, 30));
+    if (strict1hLock && htf1hBias === 'BULLISH') {
+      // STRICT 1H HTF BIAS LOCK: Never suggest SELL when 1H Structure is Bullish
+      htf1hLocked = true;
+      trendSide = 'WAIT';
+      scalpStatus = 'HOLD';
+      signalBadge = 'HOLD / WAIT';
+      scalpScore = 52;
+    } else {
+      trendSide = 'SELL';
+      scalpStatus = 'SELL';
+      signalBadge = 'STRONG SELL';
+      const base = 30 - (sellCount - 7) * 5;
+      scalpScore = Math.round(clamp(base - Math.max(0, -microOffset), 5, 30));
+    }
   } else {
     trendSide = 'WAIT';
     scalpStatus = 'HOLD';
@@ -596,7 +628,7 @@ export function computeGoldBotSignal(params: {
   }
 
   const actionable = trendSide === 'BUY' || trendSide === 'SELL';
-  const leanIsBuy = trendSide === 'BUY' ? true : trendSide === 'SELL' ? false : buyCount >= sellCount;
+  const leanIsBuy = trendSide === 'BUY' ? true : trendSide === 'SELL' ? false : htf1hBias === 'BEARISH' ? false : htf1hBias === 'BULLISH' ? true : buyCount >= sellCount;
 
   const smcParts: string[] = [];
   if (leanIsBuy) {
@@ -688,6 +720,8 @@ export function computeGoldBotSignal(params: {
     rrText,
     keySupport: resolvedSupport,
     keyResistance: resolvedResistance,
+    htf1hBias,
+    htf1hLocked,
     indicators,
     computedAt: Date.now(),
   };
