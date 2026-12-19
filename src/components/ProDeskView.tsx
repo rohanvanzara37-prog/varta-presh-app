@@ -143,7 +143,7 @@ export const ProDeskView: React.FC<ProDeskViewProps> = ({
 }) => {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [calendarEvents, setCalendarEvents] = useState<FallbackCalendarEvent[]>(() =>
-    buildFallbackCalendarEvents(Date.now())
+    buildFallbackCalendarEvents()
   );
 
   // Calculator state
@@ -509,13 +509,20 @@ export const ProDeskView: React.FC<ProDeskViewProps> = ({
                   </span>
                   {spikeShield.nextEvent && (
                     <span className="rounded bg-white border border-slate-200 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-700">
-                      {spikeShield.nextEvent.currency} · {spikeShield.nextEvent.timeIst}
+                      {spikeShield.nextEvent.currency} ·{' '}
+                      {new Date(spikeShield.nextEvent.timestampMs).toLocaleTimeString('en-IN', {
+                        timeZone: 'Asia/Kolkata',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: true,
+                      })}{' '}
+                      IST
                     </span>
                   )}
                 </div>
                 <p className="mt-0.5 text-xs font-medium text-slate-800 truncate">
                   {spikeShield.nextEvent
-                    ? `Next Red Impact: ${spikeShield.nextEvent.event} (Fcst: ${spikeShield.nextEvent.forecast ?? 'TBD'} · Prev: ${spikeShield.nextEvent.previous ?? 'TBD'})`
+                    ? `Next Red Impact: ${spikeShield.nextEvent.title} (Fcst: ${spikeShield.nextEvent.forecast ?? 'TBD'} · Prev: ${spikeShield.nextEvent.previous ?? 'TBD'})`
                     : 'No immediate High-Impact releases detected.'}
                 </p>
               </div>

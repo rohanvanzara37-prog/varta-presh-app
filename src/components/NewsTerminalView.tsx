@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
   Clock,
   ExternalLink,
   RefreshCw,
@@ -29,35 +31,9 @@ interface QuoteEntry {
   changePct24h?: number;
 }
 
-type CalendarFilter = 'ALL' | 'RED_IMPACT' | 'GOLD_USD' | 'CRYPTO';
-
 const AUTO_CALENDAR_POLL_MS = 15_000;
 const LIVE_QUOTES_POLL_MS = 3_000;
 const UPCOMING_GRACE_MS = 15 * 60 * 1000;
-
-const FILTER_TABS: { id: CalendarFilter; label: string }[] = [
-  { id: 'ALL', label: 'All' },
-  { id: 'RED_IMPACT', label: 'Red Impact' },
-  { id: 'GOLD_USD', label: 'Gold / USD' },
-  { id: 'CRYPTO', label: 'Crypto' },
-];
-
-const MONTHS_SHORT = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'Jun',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
-];
-
-const DAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 const IST_OFFSET_MS = 330 * 60 * 1000;
 const EST_OFFSET_MS = -300 * 60 * 1000;
@@ -70,25 +46,6 @@ function isSafeHttpUrl(rawUrl?: string): boolean {
   } catch {
     return false;
   }
-}
-
-function getIstDayKey(ts: number): string {
-  const d = new Date(ts + IST_OFFSET_MS);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(d.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
-function formatDayGroupLabel(dayKey: string, todayKey: string, tomorrowKey: string): string {
-  const [yStr, mStr, dStr] = dayKey.split('-');
-  const d = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr)));
-  const dayName = DAYS_SHORT[d.getUTCDay()] ?? '';
-  const monName = MONTHS_SHORT[d.getUTCMonth()] ?? '';
-  const base = `${dayName}, ${monName} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
-  if (dayKey === todayKey) return `आज · ${base}`;
-  if (dayKey === tomorrowKey) return `कल · ${base}`;
-  return base;
 }
 
 function formatOffsetTime12h(ts: number, offsetMs: number, zoneLabel: string): string {
@@ -350,32 +307,10 @@ function resolveHindiPredictor(
   };
 }
 
-function matchesFilter(ev: EnrichedCalendarEvent, filter: CalendarFilter): boolean {
-  if (filter === 'ALL') return true;
-  if (filter === 'RED_IMPACT') return ev.impact === 'High';
-  if (filter === 'GOLD_USD') {
-    return (
-      ev.currency === 'USD' ||
-      ev.currency === 'XAU' ||
-      ev.assetTag.includes('XAU') ||
-      ev.assetTag === 'USD' ||
-      ev.pairSignals.some((p) => p.pair.includes('XAU') || p.pair === 'USD')
-    );
-  }
-  if (filter === 'CRYPTO') {
-    return (
-      ev.currency === 'BTC' ||
-      ev.currency === 'ETH' ||
-      ev.assetTag.includes('BTC') ||
-      ev.assetTag.includes('ETH') ||
-      ev.pairSignals.some((p) => p.pair.includes('BTC') || p.pair.includes('ETH')) ||
-      (ev.currency === 'USD' && ev.impact === 'High' && /cpi|pce|fomc|rate|retail|payroll/i.test(ev.title))
-    );
-  }
-  return true;
-}
-
-const ImpactIndicator: React.FC<{ impact: EnrichedCalendarEvent['impact'] }> = ({ impact }) => {
+const ImpactIndicator: React.FC<{ impact: EnrichedCalendarEvent['impact']; compact?: boolean }> = ({
+  impact,
+  compact = false,
+}) => {
   const isHigh = impact === 'High';
   const isMed = impact === 'Medium';
   const color = isHigh ? '#DC2626' : isMed ? '#EA580C' : '#CA8A04';
@@ -393,20 +328,61 @@ const ImpactIndicator: React.FC<{ impact: EnrichedCalendarEvent['impact'] }> = (
         <rect x="4.5" y="3.5" width="2.5" height="7" rx="0.6" fill={activeBars >= 2 ? color : '#E2E8F0'} />
         <rect x="8.5" y="1" width="2.5" height="9.5" rx="0.6" fill={activeBars >= 3 ? color : '#E2E8F0'} />
       </svg>
-      <span>{label}</span>
+      {!compact && <span>{label}</span>}
     </span>
   );
 };
 
 export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }) => {
-  const [filter, setFilter] = useState<CalendarFilter>('ALL');
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [payload, setPayload] = useState<CalendarImpactResponse | null>(() => loadCachedCalendarImpact());
   const [liveQuoteMap, setLiveQuoteMap] = useState<Record<string, QuoteEntry>>({});
   const [loading, setLoading] = useState<boolean>(() => !loadCachedCalendarImpact());
   const [refreshing, setRefreshing] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
+  const toggleExpanded = useCallback((id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
   const lastFetchAtRef = useRef<number>(0);
+  const rafQueueRef = useRef<number | null>(null);
+  const pendingPayloadRef = useRef<CalendarImpactResponse | null>(null);
+  const pendingQuotesRef = useRef<Record<string, QuoteEntry> | null>(null);
+  const pendingNowRef = useRef<number | null>(null);
+
+  const scheduleNewsRafFlush = useCallback(() => {
+    if (rafQueueRef.current !== null) return;
+    rafQueueRef.current = window.requestAnimationFrame(() => {
+      rafQueueRef.current = null;
+      if (pendingPayloadRef.current) {
+        setPayload(pendingPayloadRef.current);
+        pendingPayloadRef.current = null;
+      }
+      if (pendingQuotesRef.current) {
+        setLiveQuoteMap(pendingQuotesRef.current);
+        pendingQuotesRef.current = null;
+      }
+      if (pendingNowRef.current !== null) {
+        setNowMs(pendingNowRef.current);
+        pendingNowRef.current = null;
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (rafQueueRef.current !== null) {
+        window.cancelAnimationFrame(rafQueueRef.current);
+        rafQueueRef.current = null;
+      }
+    };
+  }, []);
 
   const fetchCalendarImpact = useCallback(async (force = false, silent = false) => {
     if (force) setRefreshing(true);
@@ -418,10 +394,12 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
       if (!res.ok) return;
       const json = (await res.json()) as CalendarImpactResponse;
       if (json && Array.isArray(json.events) && json.events.length > 0) {
-        setPayload(json);
         saveCachedCalendarImpact(json);
-        lastFetchAtRef.current = Date.now();
-        setNowMs(Date.now());
+        const ts = Date.now();
+        lastFetchAtRef.current = ts;
+        pendingPayloadRef.current = json;
+        pendingNowRef.current = ts;
+        scheduleNewsRafFlush();
       }
     } catch {
       // keep cached feed seamlessly
@@ -429,7 +407,7 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [scheduleNewsRafFlush]);
 
   const fetchLiveQuotes = useCallback(async () => {
     try {
@@ -437,12 +415,13 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
       if (!res.ok) return;
       const json = (await res.json()) as { quotes?: Record<string, QuoteEntry> };
       if (json && json.quotes) {
-        setLiveQuoteMap(json.quotes);
+        pendingQuotesRef.current = json.quotes;
+        scheduleNewsRafFlush();
       }
     } catch {
       // silent fallback to parent livePrices & calendar payload
     }
-  }, []);
+  }, [scheduleNewsRafFlush]);
 
   useEffect(() => {
     void fetchCalendarImpact(false, Boolean(payload?.events?.length));
@@ -480,23 +459,12 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
   }, [fetchCalendarImpact, fetchLiveQuotes]);
 
   useEffect(() => {
-    const clockTimer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    const clockTimer = window.setInterval(() => {
+      pendingNowRef.current = Date.now();
+      scheduleNewsRafFlush();
+    }, 1000);
     return () => window.clearInterval(clockTimer);
-  }, []);
-
-  const istTodayStartMs = useMemo(() => {
-    const shifted = new Date(nowMs + IST_OFFSET_MS);
-    return (
-      Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate(), 0, 0, 0, 0) -
-      IST_OFFSET_MS
-    );
-  }, [nowMs]);
-
-  const todayKey = useMemo(() => getIstDayKey(istTodayStartMs), [istTodayStartMs]);
-  const tomorrowKey = useMemo(
-    () => getIstDayKey(istTodayStartMs + 24 * 60 * 60 * 1000),
-    [istTodayStartMs]
-  );
+  }, [scheduleNewsRafFlush]);
 
   // Real-time live market spots used dynamically inside Hindi AI impact calculations
   const liveSpots = useMemo(() => {
@@ -514,52 +482,16 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
     };
   }, [liveQuoteMap, livePrices, payload]);
 
-  // Show today's active/upcoming live events (eventTimestamp >= currentTime - 15m) right at the top, followed by earlier releases & future schedule
-  const orderedFeed = useMemo(() => {
+  // Show ONLY live/upcoming economic events (eventTimestamp >= currentTime - 15m), sorted soonest-first
+  const upcomingEvents = useMemo(() => {
     const events = payload?.events ?? [];
-    const matched = events.filter((ev) => {
-      if (ev.kind === 'economic' && ev.timestampMs < istTodayStartMs) return false;
-      return matchesFilter(ev, filter);
-    });
-
-    const activeWindow = matched
+    return events
       .filter((ev) => ev.kind === 'economic' && ev.timestampMs >= nowMs - UPCOMING_GRACE_MS)
       .sort((a, b) => a.timestampMs - b.timestampMs);
+  }, [payload?.events, nowMs]);
 
-    const earlierAndCatalysts = matched
-      .filter((ev) => ev.kind === 'catalyst' || ev.timestampMs < nowMs - UPCOMING_GRACE_MS)
-      .sort((a, b) => b.timestampMs - a.timestampMs);
-
-    return {
-      activeWindow,
-      earlierAndCatalysts,
-    };
-  }, [payload?.events, filter, istTodayStartMs, nowMs]);
-
-  const earlierDayGroups = useMemo(() => {
-    const groups: Array<{ dayKey: string; label: string; items: EnrichedCalendarEvent[] }> = [];
-    const map = new Map<string, EnrichedCalendarEvent[]>();
-
-    for (const ev of orderedFeed.earlierAndCatalysts) {
-      const k =
-        ev.kind === 'catalyst' && ev.timestampMs < istTodayStartMs ? todayKey : getIstDayKey(ev.timestampMs);
-      const list = map.get(k);
-      if (list) list.push(ev);
-      else map.set(k, [ev]);
-    }
-
-    const sortedKeys = Array.from(map.keys()).sort((a, b) => b.localeCompare(a));
-    for (const k of sortedKeys) {
-      groups.push({
-        dayKey: k,
-        label: formatDayGroupLabel(k, todayKey, tomorrowKey),
-        items: map.get(k) ?? [],
-      });
-    }
-    return groups;
-  }, [orderedFeed.earlierAndCatalysts, istTodayStartMs, todayKey, tomorrowKey]);
-
-  const renderEventCard = (ev: EnrichedCalendarEvent, isPriorityUpcoming: boolean) => {
+  const renderEventCard = (ev: EnrichedCalendarEvent) => {
+    const isExpanded = expandedIds.has(ev.id);
     const hasActual = Boolean(ev.actual && ev.actual.trim() !== '');
     const timeStr = formatOffsetTime12h(ev.timestampMs, IST_OFFSET_MS, 'IST');
     const estStr = formatOffsetTime12h(ev.timestampMs, EST_OFFSET_MS, 'EST');
@@ -576,99 +508,116 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
           ? 'text-[#B91C1C]'
           : 'text-[#0F172A]';
 
-    const predictor = resolveHindiPredictor(ev, liveSpots);
-    const goldBearishPct = 100 - predictor.goldBullishPct;
-    const btcBearishPct = 100 - predictor.btcBullishPct;
+    const predictor = isExpanded ? resolveHindiPredictor(ev, liveSpots) : null;
+    const goldBearishPct = predictor ? 100 - predictor.goldBullishPct : 50;
+    const btcBearishPct = predictor ? 100 - predictor.btcBullishPct : 50;
 
     const countdownClass =
       countdown.tone === 'urgent'
         ? 'bg-red-50 text-[#DC2626] border border-red-200'
         : countdown.tone === 'live'
           ? 'bg-emerald-50 text-[#15803D] border border-emerald-200'
-          : countdown.tone === 'upcoming'
-            ? 'bg-slate-100 text-[#0F172A] border border-slate-200'
-            : 'bg-slate-50 text-slate-600 border border-slate-200';
+          : 'bg-slate-100 text-[#0F172A] border border-slate-200';
 
     return (
       <article
         key={ev.id}
-        className={`rounded-xl border bg-[#FFFFFF] px-4 py-3.5 space-y-3 transition-colors ${
-          isPriorityUpcoming ? 'border-slate-300' : 'border-slate-200 hover:border-slate-300'
+        className={`rounded-xl border bg-[#FFFFFF] overflow-hidden transition-colors ${
+          isExpanded ? 'border-slate-300' : 'border-slate-200 hover:border-slate-300'
         }`}
       >
-        {/* Top Header: Countdown, Time, Impact, Title & Forecast/Previous/Actual */}
-        <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-2.5">
-          <div className="min-w-0 flex-1 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-              <span
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono-tabular text-[11px] font-bold whitespace-nowrap ${countdownClass}`}
-              >
-                <Clock className="h-3 w-3 shrink-0" />
-                <span>{countdown.label}</span>
-              </span>
+        {/* Sleek 1-Line Collapsed Accordion Header */}
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          onClick={() => toggleExpanded(ev.id)}
+          className="w-full px-3 py-2.5 flex items-center gap-2 text-left hover:bg-slate-50/70 transition-colors cursor-pointer min-w-0"
+        >
+          <span
+            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono-tabular text-[10.5px] font-bold whitespace-nowrap shrink-0 ${countdownClass}`}
+          >
+            <Clock className="h-2.5 w-2.5 shrink-0" />
+            <span>{countdown.label}</span>
+          </span>
 
-              <span className="font-mono-tabular text-xs font-semibold text-[#0F172A] whitespace-nowrap">
-                {timeStr}
-              </span>
-              {ev.kind === 'economic' && (
-                <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
-                  ({estStr})
-                </span>
-              )}
+          <span className="font-mono-tabular text-[10.5px] font-semibold text-slate-600 whitespace-nowrap shrink-0 hidden sm:inline">
+            {timeStr}
+          </span>
 
-              <span aria-hidden="true" className="text-slate-300">
-                ·
-              </span>
-              <ImpactIndicator impact={ev.impact} />
+          <ImpactIndicator impact={ev.impact} compact />
 
-              <span aria-hidden="true" className="text-slate-300">
-                ·
-              </span>
-              <span className="font-mono-tabular text-xs font-bold text-[#0F172A] whitespace-nowrap">
-                {ev.assetTag}
-              </span>
-            </div>
+          <span className="font-mono-tabular text-[10.5px] font-bold text-[#0F172A] whitespace-nowrap shrink-0">
+            {ev.currency}
+          </span>
 
-            <div className="flex items-start gap-1.5">
-              <h3 className="text-[15px] font-bold leading-snug text-[#0F172A] break-words">
-                {ev.title}
-              </h3>
-              {hasUrl && (
-                <a
-                  href={ev.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={`Open source link for ${ev.title}`}
-                  className="mt-0.5 text-slate-400 hover:text-[#0F172A] shrink-0"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-              )}
-            </div>
-          </div>
+          <span className="flex-1 min-w-0 truncate text-[12.5px] font-semibold text-[#0F172A]">
+            {ev.title}
+          </span>
 
-          {/* Forecast / Previous / Actual (Tabular Figures) */}
-          <div className="grid grid-cols-3 gap-3 shrink-0 md:w-[270px] pt-2 md:pt-0 border-t border-slate-100 md:border-t-0 font-mono-tabular">
-            <div className="flex flex-col">
-              <span className="text-[11px] font-medium text-slate-400 leading-none">Actual</span>
-              <span className={`mt-1 text-[13px] font-bold whitespace-nowrap ${actualColorClass}`}>
-                {hasActual ? ev.actual : 'प्रतीक्षित'}
+          <span className="hidden md:inline-flex items-center gap-2 font-mono-tabular text-[11px] text-slate-500 whitespace-nowrap shrink-0">
+            <span>
+              Fcst <strong className="text-[#0F172A]">{forecastLabel}</strong>
+            </span>
+            <span>
+              Prev <strong>{prevLabel}</strong>
+            </span>
+            {hasActual && (
+              <span className={actualColorClass}>
+                Act <strong>{ev.actual}</strong>
               </span>
+            )}
+          </span>
+
+          {isExpanded ? (
+            <ChevronUp className="h-4 w-4 text-slate-500 shrink-0" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-slate-500 shrink-0" />
+          )}
+        </button>
+
+        {/* Expanded Full Hindi AI Breakdown */}
+        {isExpanded && predictor && (
+          <div className="border-t border-slate-100 px-3.5 py-3 space-y-3 bg-[#FFFFFF]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+                <span className="font-mono-tabular font-semibold text-[#0F172A]">{timeStr}</span>
+                <span className="font-mono-tabular text-slate-400">({estStr})</span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <ImpactIndicator impact={ev.impact} />
+                {hasUrl && (
+                  <a
+                    href={ev.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={`Open source link for ${ev.title}`}
+                    className="inline-flex items-center gap-1 text-slate-500 hover:text-[#0F172A]"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-3 font-mono-tabular text-xs">
+                <div className="flex flex-col">
+                  <span className="text-[10px] font-medium text-slate-400 leading-none">Actual</span>
+                  <span className={`mt-1 font-bold whitespace-nowrap ${actualColorClass}`}>
+                    {hasActual ? ev.actual : 'प्रतीक्षित'}
+                  </span>
+                </div>
+                <div className="flex flex-col">
+                  <span className="text-[10px] font-medium text-slate-400 leading-none">Forecast</span>
+                  <span className="mt-1 font-semibold text-[#0F172A] whitespace-nowrap">
+                    {forecastLabel}
+                  </span>
+                </div>
+                <div className="flex flex-col">
+                  <span className="text-[10px] font-medium text-slate-400 leading-none">Previous</span>
+                  <span className="mt-1 font-medium text-slate-500 whitespace-nowrap">
+                    {prevLabel}
+                  </span>
+                </div>
+              </div>
             </div>
-            <div className="flex flex-col">
-              <span className="text-[11px] font-medium text-slate-400 leading-none">Forecast</span>
-              <span className="mt-1 text-[13px] font-semibold text-[#0F172A] whitespace-nowrap">
-                {forecastLabel}
-              </span>
-            </div>
-            <div className="flex flex-col">
-              <span className="text-[11px] font-medium text-slate-400 leading-none">Previous</span>
-              <span className="mt-1 text-[13px] font-medium text-slate-500 whitespace-nowrap">
-                {prevLabel}
-              </span>
-            </div>
-          </div>
-        </div>
 
         {/* Section 1 & 2: Event Summary + Market vs Fed/Govt View (Clean Hairline Grid, Zero Nested Boxes) */}
         <div className="border-t border-slate-100 pt-2.5 grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -796,150 +745,80 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
             <span>{predictor.trapAlert}</span>
           </p>
         </div>
+          </div>
+        )}
       </article>
     );
   };
 
-  const totalVisible = orderedFeed.activeWindow.length + orderedFeed.earlierAndCatalysts.length;
-
   return (
     <div className="h-full flex-1 min-h-0 w-full bg-[#FFFFFF] text-[#0F172A] flex flex-col overflow-hidden">
-      {/* Slim, Ultra-Minimal Top Bar + 4-Tab Horizontal Filter Strip */}
+      {/* Slim, Ultra-Minimal Top Bar (Zero Filter Pills) */}
       <div className="shrink-0 bg-[#FFFFFF] border-b border-slate-200">
-        <div className="mx-auto w-full max-w-5xl px-4 sm:px-6 py-2.5 space-y-2">
-          <div className="flex items-center justify-between gap-3">
+        <div className="mx-auto w-full max-w-5xl px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
             <h2 className="text-sm sm:text-[15px] font-bold tracking-tight text-[#0F172A] whitespace-nowrap truncate">
               AI News Terminal <span className="font-normal text-slate-400">·</span>{' '}
-              <span className="font-semibold text-slate-600">Live IST</span>
+              <span className="font-semibold text-slate-600">Live &amp; Upcoming IST</span>
             </h2>
-
-            <button
-              type="button"
-              onClick={() => {
-                void fetchLiveQuotes();
-                void fetchCalendarImpact(true, true);
-              }}
-              disabled={refreshing}
-              aria-label="Refresh AI News"
-              title="ताज़ा डेटा और AI विश्लेषण रीफ़्रेश करें"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-[#0F172A] cursor-pointer transition-colors shrink-0"
-            >
-              <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
-            </button>
+            {upcomingEvents.length > 0 && (
+              <span className="font-mono-tabular text-[11px] font-semibold text-slate-500 whitespace-nowrap shrink-0">
+                {upcomingEvents.length} live
+              </span>
+            )}
           </div>
 
-          {/* Clean Horizontal Filter Strip (padded on mobile so nothing clips on left/right edges) */}
-          <div
-            role="tablist"
-            aria-label="News impact filters"
-            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0"
+          <button
+            type="button"
+            onClick={() => {
+              void fetchLiveQuotes();
+              void fetchCalendarImpact(true, true);
+            }}
+            disabled={refreshing}
+            aria-label="Refresh AI News"
+            title="ताज़ा डेटा और AI विश्लेषण रीफ़्रेश करें"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-[#0F172A] cursor-pointer transition-colors shrink-0"
           >
-            {FILTER_TABS.map((tab) => {
-              const active = filter === tab.id;
-              const isRed = tab.id === 'RED_IMPACT';
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setFilter(tab.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    active
-                      ? isRed
-                        ? 'border-[#DC2626] bg-[#DC2626] text-white'
-                        : 'border-[#0F172A] bg-[#0F172A] text-white'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-[#0F172A]'
-                  }`}
-                >
-                  {isRed && (
-                    <svg
-                      width="10"
-                      height="9"
-                      viewBox="0 0 12 11"
-                      fill="none"
-                      aria-hidden="true"
-                      className="shrink-0"
-                    >
-                      <rect x="0.5" y="6" width="2.5" height="4.5" rx="0.6" fill={active ? '#FFFFFF' : '#DC2626'} />
-                      <rect x="4.5" y="3.5" width="2.5" height="7" rx="0.6" fill={active ? '#FFFFFF' : '#DC2626'} />
-                      <rect x="8.5" y="1" width="2.5" height="9.5" rx="0.6" fill={active ? '#FFFFFF' : '#DC2626'} />
-                    </svg>
-                  )}
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
+            <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
         </div>
       </div>
 
-      {/* Scrollable Pure-White AI News Intelligence Stream */}
+      {/* Scrollable Pure-White Collapsible Hindi AI News Stream */}
       <div className="vp-touch-scroll flex-1 min-h-0 overflow-y-auto bg-[#FFFFFF]">
-        <div className="mx-auto w-full max-w-5xl px-4 sm:px-6 py-3 pb-24 space-y-4">
-          {loading && totalVisible === 0 ? (
-            <div className="space-y-3">
-              {[1, 2, 3].map((n) => (
+        <div className="mx-auto w-full max-w-5xl px-4 sm:px-6 py-3 pb-24 space-y-2">
+          {loading && upcomingEvents.length === 0 ? (
+            <div className="space-y-2">
+              {[1, 2, 3, 4, 5].map((n) => (
                 <div
                   key={n}
-                  className="rounded-xl border border-slate-200 bg-[#FFFFFF] p-4 space-y-3 animate-pulse"
+                  className="rounded-xl border border-slate-200 bg-[#FFFFFF] px-3 py-3 animate-pulse"
                 >
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="h-4 w-56 rounded bg-slate-100" />
-                    <div className="h-4 w-36 rounded bg-slate-100" />
-                  </div>
-                  <div className="h-3.5 w-full rounded bg-slate-100" />
-                  <div className="h-3.5 w-4/5 rounded bg-slate-100" />
+                  <div className="h-4 w-3/4 rounded bg-slate-100" />
                 </div>
               ))}
             </div>
-          ) : totalVisible === 0 ? (
+          ) : upcomingEvents.length === 0 ? (
             <div className="rounded-xl border border-slate-200 bg-[#FFFFFF] py-12 px-4 text-center space-y-3">
               <p className="text-sm font-semibold text-[#0F172A]">
-                इस फ़िल्टर में अभी कोई लाइव आर्थिक ख़बर उपलब्ध नहीं है।
+                अभी कोई आगामी आर्थिक ख़बर उपलब्ध नहीं है।
               </p>
               <button
                 type="button"
-                onClick={() => setFilter('ALL')}
-                className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 cursor-pointer"
+                onClick={() => {
+                  void fetchLiveQuotes();
+                  void fetchCalendarImpact(true, true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 cursor-pointer"
               >
-                सभी ख़बरें देखें (All)
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>रीफ़्रेश करें</span>
               </button>
             </div>
           ) : (
-            <>
-              {/* Priority Section: Live & Upcoming Events Right at the Top */}
-              {orderedFeed.activeWindow.length > 0 && (
-                <section aria-label="Live and Upcoming Events" className="space-y-2.5">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
-                    <h3 className="text-xs font-bold text-[#0F172A]">
-                      लाइव और आगामी ख़बरें <span className="font-normal text-slate-400">· Live &amp; Upcoming</span>
-                    </h3>
-                    <span className="text-[11px] font-mono-tabular text-slate-500">
-                      {orderedFeed.activeWindow.length} events
-                    </span>
-                  </div>
-                  <div className="space-y-3">
-                    {orderedFeed.activeWindow.map((ev) => renderEventCard(ev, true))}
-                  </div>
-                </section>
-              )}
-
-              {/* Earlier Prints Today & Live Market Catalysts */}
-              {earlierDayGroups.map((group) => (
-                <section key={group.dayKey} className="space-y-2.5">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
-                    <h3 className="text-xs font-bold text-slate-700">{group.label}</h3>
-                    <span className="text-[11px] font-mono-tabular text-slate-400">
-                      {group.items.length} events
-                    </span>
-                  </div>
-                  <div className="space-y-3">
-                    {group.items.map((ev) => renderEventCard(ev, false))}
-                  </div>
-                </section>
-              ))}
-            </>
+            <section aria-label="Live and Upcoming Events" className="space-y-2">
+              {upcomingEvents.map((ev) => renderEventCard(ev))}
+            </section>
           )}
         </div>
       </div>

@@ -317,8 +317,8 @@ function getChartThemeOptions(themeMode: ThemeMode, showGrid = true, crosshairAc
       fixRightEdge: false,
     },
     rightPriceScale: {
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.2)' : '#E2E8F0',
-      autoScale: true,
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.2)' : '#E5E7EB',
+      autoScale: false,
       minimumWidth: 78,
       scaleMargins: { top: 0.08, bottom: 0.08 },
     },
@@ -1193,8 +1193,22 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     try {
       chart.applyOptions({
         crosshair: themeOpts.crosshair,
-        handleScroll: !next,
-        handleScale: !next,
+        handleScroll: next
+          ? false
+          : {
+              horzTouchDrag: true,
+              vertTouchDrag: true,
+              mouseWheel: true,
+              pressedMouseMove: true,
+            },
+        handleScale: next
+          ? false
+          : {
+              pinch: true,
+              mouseWheel: true,
+              axisPressedMouseMove: { time: true, price: true },
+              axisDoubleClickReset: { time: true, price: true },
+            },
       });
     } catch {
       // ignore
@@ -1789,19 +1803,35 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       trackingMode: {
         exitMode: TrackingModeExitMode.OnNextTap,
       },
-      handleScroll: true,
-      handleScale: true,
+      handleScroll: {
+        horzTouchDrag: true,
+        vertTouchDrag: true,
+        mouseWheel: true,
+        pressedMouseMove: true,
+      },
+      handleScale: {
+        pinch: true,
+        mouseWheel: true,
+        axisPressedMouseMove: {
+          time: true,
+          price: true,
+        },
+        axisDoubleClickReset: {
+          time: true,
+          price: true,
+        },
+      },
       kineticScroll: {
-        touch: false,
+        touch: true,
         mouse: false,
       },
       timeScale: {
         ...initialChartTheme.timeScale,
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 5,
+        rightOffset: 25,
         barSpacing: 10,
-        minBarSpacing: 1.5,
+        minBarSpacing: 0.5,
         maxBarSpacing: 72,
         fixLeftEdge: false,
         fixRightEdge: false,
@@ -1811,7 +1841,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       rightPriceScale: {
         ...initialChartTheme.rightPriceScale,
         visible: true,
-        autoScale: true,
+        autoScale: false,
+        borderColor: themeMode === 'light' ? '#E5E7EB' : initialChartTheme.rightPriceScale.borderColor,
         ticksVisible: true,
         entireTextOnly: true,
         alignLabels: true,
@@ -1826,24 +1857,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const candleSeries = chart.addSeries(CandlestickSeries, {
       ...getCandleStyleOptions(themeMode),
       wickVisible: true,
-      priceLineVisible: true,
+      priceLineVisible: false,
       priceLineWidth: 1,
       priceLineStyle: LineStyle.Dashed,
-      priceLineColor: '#16A34A',
+      priceLineColor: '#089981',
       lastValueVisible: false,
     });
     candleSeries.priceScale().applyOptions({
-      autoScale: true,
+      autoScale: false,
       scaleMargins: { top: 0.08, bottom: 0.08 },
     });
 
     const lineModeSeries = chart.addSeries(LineSeries, {
-      color: '#16A34A',
+      color: '#089981',
       lineWidth: 2,
-      priceLineVisible: true,
+      priceLineVisible: false,
       priceLineWidth: 1,
       priceLineStyle: LineStyle.Dashed,
-      priceLineColor: '#16A34A',
+      priceLineColor: '#089981',
       lastValueVisible: false,
       visible: false,
     });
@@ -2959,8 +2990,22 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       },
       grid: themeOpts.grid,
       crosshair: themeOpts.crosshair,
-      handleScroll: !crosshairEnabled,
-      handleScale: !crosshairEnabled,
+      handleScroll: crosshairEnabled
+        ? false
+        : {
+            horzTouchDrag: true,
+            vertTouchDrag: true,
+            mouseWheel: true,
+            pressedMouseMove: true,
+          },
+      handleScale: crosshairEnabled
+        ? false
+        : {
+            pinch: true,
+            mouseWheel: true,
+            axisPressedMouseMove: { time: true, price: true },
+            axisDoubleClickReset: { time: true, price: true },
+          },
       timeScale: {
         borderColor: themeOpts.timeScale.borderColor,
       },
@@ -3106,29 +3151,31 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       },
       handleScroll: {
         horzTouchDrag: true,
-        vertTouchDrag: false,
+        vertTouchDrag: true,
         mouseWheel: true,
         pressedMouseMove: true,
       },
       handleScale: {
         mouseWheel: true,
         pinch: true,
-        axisPressedMouseMove: { time: true, price: false },
+        axisPressedMouseMove: { time: true, price: true },
         axisDoubleClickReset: { time: true, price: true },
       },
       kineticScroll: { touch: true, mouse: true },
       timeScale: {
         ...themeOpts.timeScale,
         timeVisible: true,
-        rightOffset: 2,
+        rightOffset: 25,
         barSpacing: 8,
-        minBarSpacing: 2.5,
+        minBarSpacing: 0.5,
         fixLeftEdge: false,
         fixRightEdge: false,
+        shiftVisibleRangeOnNewBar: false,
       },
       rightPriceScale: {
         ...themeOpts.rightPriceScale,
-        autoScale: true,
+        autoScale: false,
+        borderColor: themeMode === 'light' ? '#E5E7EB' : themeOpts.rightPriceScale.borderColor,
         scaleMargins: { top: 0.18, bottom: 0.18 },
         minimumWidth: 78,
       },
@@ -3178,17 +3225,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const controller = new AbortController();
     const syncSplit = async () => {
       try {
-        const res = await fetchCandles(symbol, splitTf, controller.signal, { limit: 120 });
+        const res = await fetchCandles(symbol, splitTf, controller.signal, { limit: 500 });
         if (!splitDisposed && splitChartApiRef.current === sc && res.candles.length > 0 && splitSeriesRef.current) {
           splitSeriesRef.current.setData(res.candles.map(toPureCandle));
           const sw = Math.max(180, el.clientWidth - 68);
           const sVisible = Math.min(res.candles.length, 48);
-          const sSpacing = Math.max(5.5, Math.min(12, sw / (sVisible + 2)));
-          const sFit = Math.max(14, Math.min(res.candles.length, Math.floor(sw / sSpacing) - 2));
-          sc.timeScale().applyOptions({ barSpacing: sSpacing, rightOffset: 2, fixLeftEdge: res.candles.length >= sFit });
+          const sSpacing = Math.max(4, Math.min(12, sw / (sVisible + 4)));
+          const sFit = Math.max(14, Math.min(res.candles.length, Math.floor(sw / sSpacing) - 4));
+          sc.timeScale().applyOptions({
+            barSpacing: sSpacing,
+            minBarSpacing: 0.5,
+            rightOffset: 25,
+            fixLeftEdge: false,
+            fixRightEdge: false,
+            shiftVisibleRangeOnNewBar: false,
+          });
           sc.timeScale().setVisibleLogicalRange({
             from: Math.max(0, res.candles.length - sFit),
-            to: res.candles.length - 1 + 2,
+            to: res.candles.length - 1 + 6,
           });
         }
       } catch {
@@ -3342,23 +3396,25 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     });
 
     const plotW = Math.max(120, containerW - scaleMinW);
-    const rightPad = 5;
-    const visibleBars = Math.min(candles.length, 32);
-    const idealSpacing = Math.max(8, Math.min(18, plotW / (visibleBars + rightPad)));
-    const fitCount = Math.max(12, Math.min(candles.length, Math.floor(plotW / idealSpacing) - rightPad));
+    const rightPad = 25;
+    const initialEdgeBars = 6;
+    const visibleBars = Math.min(candles.length, 36);
+    const idealSpacing = Math.max(6, Math.min(18, plotW / (visibleBars + initialEdgeBars)));
+    const fitCount = Math.max(12, Math.min(candles.length, Math.floor(plotW / idealSpacing) - initialEdgeBars));
 
     chart.timeScale().applyOptions({
       barSpacing: idealSpacing,
-      minBarSpacing: candles.length >= 30 ? Math.max(1.5, plotW / Math.max(15, candles.length)) : 1.5,
+      minBarSpacing: 0.5,
       maxBarSpacing: 72,
       rightOffset: rightPad,
       fixLeftEdge: false,
+      fixRightEdge: false,
       shiftVisibleRangeOnNewBar: false,
     });
 
     chart.timeScale().setVisibleLogicalRange({
       from: Math.max(0, candles.length - fitCount),
-      to: candles.length - 1 + rightPad,
+      to: candles.length - 1 + initialEdgeBars,
     });
 
     scheduleOverlayRafRef.current?.();
@@ -3366,6 +3422,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     tradeOverlaySyncRef.current?.();
     countdownSyncRef.current?.();
     window.requestAnimationFrame(() => {
+      // Unlock Y-axis immediately after initial frame so vertical drag & price-scale squeeze stay free
+      chartApiRef.current?.priceScale('right').applyOptions({ autoScale: false });
+      candleSeriesRef.current?.priceScale().applyOptions({ autoScale: false });
       refreshCollisionPriceFormatRef.current?.();
     });
   }, []);
@@ -3379,25 +3438,20 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (!range) return;
     const containerW = chartWrapRef.current?.clientWidth || chart.paneSize(0).width || 360;
     const plotW = Math.max(120, containerW - 78);
-    const curSpacing = Number(ts.options().barSpacing) || Math.max(1.5, plotW / Math.max(10, range.to - range.from));
+    const curSpacing = Number(ts.options().barSpacing) || Math.max(0.5, plotW / Math.max(10, range.to - range.from));
     const nextSpacing = Math.min(72, curSpacing * 1.45);
-    const nextSpan = Math.max(6, Math.min(250, plotW / nextSpacing));
-    const candles = latestCandlesRef.current;
-    const minRightTo = candles.length > 0 ? Math.min(candles.length, 5) : 0;
-    const maxRightTo = candles.length > 0 ? candles.length - 1 + 15 : range.to;
-    const minFromZoomIn = candles.length > 0 ? minRightTo - nextSpan : range.to - nextSpan;
-    const maxFromZoomIn = candles.length > 0 ? Math.min(maxRightTo - nextSpan, Math.max(minFromZoomIn, candles.length - 2)) : range.to - nextSpan;
-    const nextFrom = Math.max(minFromZoomIn, Math.min(maxFromZoomIn, range.to - nextSpan));
-    const nextRange = { from: nextFrom, to: nextFrom + nextSpan };
+    const nextSpan = Math.max(6, plotW / nextSpacing);
+    const nextFrom = range.to - nextSpan;
     ts.applyOptions({
       barSpacing: nextSpacing,
-      minBarSpacing: 1.5,
+      minBarSpacing: 0.5,
       maxBarSpacing: 72,
-      rightOffset: 5,
+      rightOffset: 25,
       fixLeftEdge: false,
+      fixRightEdge: false,
       shiftVisibleRangeOnNewBar: false,
     });
-    ts.setVisibleLogicalRange(nextRange);
+    ts.setVisibleLogicalRange({ from: nextFrom, to: range.to });
     scheduleOverlayRafRef.current?.();
     tradeOverlaySyncRef.current?.();
     window.requestAnimationFrame(() => {
@@ -3412,29 +3466,22 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const ts = chart.timeScale();
     const range = ts.getVisibleLogicalRange();
     if (!range) return;
-    const candles = latestCandlesRef.current;
     const containerW = chartWrapRef.current?.clientWidth || chart.paneSize(0).width || 360;
     const plotW = Math.max(120, containerW - 78);
-    const curSpacing = Number(ts.options().barSpacing) || Math.max(1.5, plotW / Math.max(10, range.to - range.from));
-    const minSpacing = candles.length >= 30 ? Math.max(1.5, plotW / Math.max(15, candles.length)) : 1.5;
-    const nextSpacing = Math.max(minSpacing, curSpacing * 0.68);
-    const maxSpan = Math.max(15, candles.length > 0 ? candles.length : 180);
-    const nextSpan = Math.min(maxSpan, Math.max(10, plotW / nextSpacing));
-    const minRightTo = Math.min(candles.length, 5);
-    const maxRightTo = candles.length - 1 + 15;
-    const minAllowedFrom = minRightTo - nextSpan;
-    const maxAllowedFrom = Math.min(maxRightTo - nextSpan, Math.max(minAllowedFrom, candles.length - 2));
-    const nextFrom = candles.length > 0 ? Math.max(minAllowedFrom, Math.min(maxAllowedFrom, range.to - nextSpan)) : range.to - nextSpan;
-    const nextRange = { from: nextFrom, to: nextFrom + nextSpan };
+    const curSpacing = Number(ts.options().barSpacing) || Math.max(0.5, plotW / Math.max(10, range.to - range.from));
+    const nextSpacing = Math.max(0.5, curSpacing * 0.68);
+    const nextSpan = Math.max(10, plotW / nextSpacing);
+    const nextFrom = range.to - nextSpan;
     ts.applyOptions({
       barSpacing: nextSpacing,
-      minBarSpacing: minSpacing,
+      minBarSpacing: 0.5,
       maxBarSpacing: 72,
-      rightOffset: 5,
+      rightOffset: 25,
       fixLeftEdge: false,
+      fixRightEdge: false,
       shiftVisibleRangeOnNewBar: false,
     });
-    ts.setVisibleLogicalRange(nextRange);
+    ts.setVisibleLogicalRange({ from: nextFrom, to: range.to });
     scheduleOverlayRafRef.current?.();
     tradeOverlaySyncRef.current?.();
     window.requestAnimationFrame(() => {
@@ -3455,6 +3502,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const handleRefreshAndJumpToLatest = useCallback(() => {
     hasUserInteractedRef.current = false;
     fitCandlesToViewport(false);
+    chartApiRef.current?.timeScale().scrollToRealTime();
     setIsRefreshingLatest(true);
     if (refreshSpinTimerRef.current !== null) window.clearTimeout(refreshSpinTimerRef.current);
     refreshSpinTimerRef.current = window.setTimeout(() => {
@@ -3524,8 +3572,22 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         },
         grid: themeOpts.grid,
         crosshair: themeOpts.crosshair,
-        handleScroll: !crosshairEnabledRef.current,
-        handleScale: !crosshairEnabledRef.current,
+        handleScroll: crosshairEnabledRef.current
+          ? false
+          : {
+              horzTouchDrag: true,
+              vertTouchDrag: true,
+              mouseWheel: true,
+              pressedMouseMove: true,
+            },
+        handleScale: crosshairEnabledRef.current
+          ? false
+          : {
+              pinch: true,
+              mouseWheel: true,
+              axisPressedMouseMove: { time: true, price: true },
+              axisDoubleClickReset: { time: true, price: true },
+            },
         timeScale: {
           borderColor: themeOpts.timeScale.borderColor,
         },
@@ -4345,8 +4407,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (!warmSeeded && prevSymbol !== symbol) {
       chartApiRef.current?.timeScale().applyOptions({
         barSpacing: 10,
-        rightOffset: 5,
+        minBarSpacing: 0.5,
+        rightOffset: 25,
         fixLeftEdge: false,
+        fixRightEdge: false,
         shiftVisibleRangeOnNewBar: false,
       });
       fullCandlesRef.current = [];
@@ -5692,7 +5756,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (symbolMeta.isCrypto) {
       const binanceSym = symbol.toLowerCase().replace('/', '').replace(/usd$/, 'usdt');
       const tf = timeframe.toLowerCase();
-      fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${binanceSym.toUpperCase()}&interval=${tf}&limit=300`, {
+      fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${binanceSym.toUpperCase()}&interval=${tf}&limit=500`, {
         signal: controller.signal,
       })
         .then((res) => res.json())
@@ -6283,7 +6347,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const ac = new AbortController();
       activeAc = ac;
       try {
-        const res = await fetchCandles(fetchSymbol as SmcSymbol, timeframe, ac.signal, { limit: 300 });
+        const res = await fetchCandles(fetchSymbol as SmcSymbol, timeframe, ac.signal, { limit: 500 });
         if (!disposed && !ac.signal.aborted && Array.isArray(res.candles) && res.candles.length > 0) {
           setSmtCorrCandles(res.candles);
         }
@@ -7295,7 +7359,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               width: '100vw',
               minHeight: '100dvh',
               height: '100dvh',
-              paddingTop: 'env(safe-area-inset-top)',
+              paddingTop: 'max(2rem, env(safe-area-inset-top))',
               paddingRight: 'env(safe-area-inset-right)',
               paddingBottom: 'env(safe-area-inset-bottom)',
               paddingLeft: 'env(safe-area-inset-left)',
@@ -7306,10 +7370,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
       className={
         isFullScreen
-          ? 'vp-fullscreen-root flex flex-col w-screen min-h-[100dvh] h-[100dvh] bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-hidden'
+          ? 'vp-fullscreen-root pt-8 flex flex-col w-screen min-h-[100dvh] h-[100dvh] bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-hidden'
           : compactMode
-            ? 'h-full min-h-0 flex-1 flex flex-col bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full max-w-full overflow-clip'
-            : 'h-full min-h-0 flex-1 flex flex-col gap-0.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full max-w-full overflow-clip'
+            ? 'h-full min-h-0 flex-1 flex flex-col bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full max-w-full'
+            : 'h-full min-h-0 flex-1 flex flex-col gap-0.5 bg-[var(--vp-canvas)] text-[var(--vp-text)] w-full max-w-full'
       }
     >
       {/* Initial Single-Screen Workspace (Expanded Chart + Single-Row SELL/Lot/BUY + Trades Bar + Disclaimer) */}
@@ -7318,8 +7382,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           isFullScreen
             ? 'flex-1 min-h-0 flex flex-col w-full h-full bg-[var(--vp-canvas)]'
             : compactMode
-              ? 'flex-1 min-h-0 flex flex-col w-full max-w-full h-full overflow-hidden'
-              : 'flex-1 min-h-0 flex flex-col justify-between gap-0.5 w-full max-w-full h-full overflow-y-auto overflow-x-clip md:overflow-clip no-scrollbar'
+              ? 'flex-1 min-h-0 flex flex-col w-full max-w-full h-full'
+              : 'flex-1 min-h-0 flex flex-col justify-between gap-0.5 w-full max-w-full h-full overflow-y-auto overflow-x-clip md:overflow-visible no-scrollbar'
         }
       >
       {/* 1. Primary Chart Area (fills remaining viewport cleanly on mobile & desktop) */}
@@ -7328,24 +7392,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           isFullScreen
             ? 'flex-1 min-h-0 flex flex-col w-full h-full bg-[var(--vp-canvas)]'
             : compactMode
-              ? 'flex-1 min-h-0 flex flex-col w-full max-w-full h-full overflow-clip'
-              : 'flex-1 min-h-[340px] flex flex-col w-full max-w-full overflow-clip'
+              ? 'flex-1 min-h-0 flex flex-col w-full max-w-full h-full'
+              : 'flex-1 min-h-[340px] flex flex-col w-full max-w-full'
         }
       >
         <div
           className={
             isFullScreen
-              ? 'relative flex-1 flex flex-col min-w-0 min-h-0 h-full w-full overflow-clip bg-[var(--vp-canvas)]'
+              ? 'relative flex-1 flex flex-col min-w-0 min-h-0 h-full w-full bg-[var(--vp-canvas)]'
               : compactMode
-                ? 'relative flex-1 min-h-0 h-full flex flex-col bg-[var(--vp-canvas)] overflow-clip w-full max-w-full min-w-0'
-                : 'flex-1 min-h-0 flex flex-col rounded-xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] shadow-[var(--vp-card-shadow)] overflow-clip w-full max-w-full min-w-0'
+                ? 'relative flex-1 min-h-0 h-full flex flex-col bg-[var(--vp-canvas)] w-full max-w-full min-w-0'
+                : 'relative flex-1 min-h-0 flex flex-col rounded-xl border border-[var(--vp-border)] bg-[var(--vp-canvas)] shadow-[var(--vp-card-shadow)] w-full max-w-full min-w-0'
           }
         >
           {/* Full-screen controls now float directly inside the top corners of the chart canvas below */}
 
           {/* Clean Pure-White 2-Row Top Header: Row 1 (Market + Price + Actions) | Row 2 (Timeframes + fx + Crosshair + Tools) */}
           {!isFullScreen && !compactMode && (
-            <div className="shrink-0 w-full max-w-full border-b border-slate-200 bg-[#FFFFFF] px-2 sm:px-3 py-1 space-y-1">
+            <div className="shrink-0 w-full max-w-full rounded-t-xl border-b border-slate-200 bg-[#FFFFFF] px-2 sm:px-3 py-1 space-y-1">
               <div className="flex items-center justify-between gap-1.5 sm:gap-3 w-full min-w-0 overflow-x-auto no-scrollbar">
                 <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
                   <button
@@ -7760,10 +7824,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             style={{ backgroundColor: 'var(--vp-canvas)', touchAction: 'none', overscrollBehavior: 'contain' }}
             className={
               isFullScreen
-                ? 'relative flex-1 min-w-0 w-full max-w-full min-h-0 h-full overflow-clip touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
+                ? 'relative flex-1 min-w-0 w-full max-w-full min-h-0 h-full touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
                 : compactMode
-                  ? 'relative flex-1 min-h-0 h-full w-full max-w-full min-w-0 overflow-clip touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
-                  : 'relative flex-1 min-h-[340px] w-full max-w-full min-w-0 overflow-clip touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
+                  ? 'relative flex-1 min-h-0 h-full w-full max-w-full min-w-0 touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
+                  : 'relative flex-1 min-h-[340px] w-full max-w-full min-w-0 rounded-b-xl touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
             }
           >
             <div
@@ -8034,7 +8098,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
                 onTouchStart={(e) => e.stopPropagation()}
-                className="absolute top-1.5 right-2 z-[45] w-[286px] max-w-[calc(100vw-1rem)] max-h-[74vh] overflow-y-auto no-scrollbar rounded-xl border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#0F172A] p-2.5 shadow-2xl space-y-2.5 text-[#0F172A] dark:text-slate-100"
+                className="absolute top-1.5 right-2 z-50 w-[286px] max-w-[calc(100vw-1rem)] max-h-[65vh] overflow-y-auto pb-6 rounded-xl border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#0F172A] p-2.5 shadow-2xl space-y-2.5 text-[#0F172A] dark:text-slate-100"
               >
                 {/* Popover Header + Settings + Clear All */}
                 <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E2E8F0] dark:border-[#334155]">
@@ -8746,7 +8810,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
                 onTouchStart={(e) => e.stopPropagation()}
-                className="absolute top-1.5 right-2 z-[46] w-[294px] max-w-[calc(100vw-1rem)] max-h-[74vh] overflow-y-auto no-scrollbar rounded-xl border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#0F172A] p-2.5 shadow-2xl space-y-2 text-[#0F172A] dark:text-slate-100"
+                className="absolute top-1.5 right-2 z-50 w-[294px] max-w-[calc(100vw-1rem)] max-h-[65vh] overflow-y-auto pb-6 rounded-xl border border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#0F172A] p-2.5 shadow-2xl space-y-2 text-[#0F172A] dark:text-slate-100"
               >
                 <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E2E8F0] dark:border-[#334155]">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -9438,31 +9502,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 </button>
               </div>
             )}
-
-            {/* Sleek Bottom-Left Floating Drawing Menu Trigger (3-Line Icon + Live) & Popup Palette */}
-            <button
-              ref={bottomDrawBtnRef}
-              type="button"
-              aria-expanded={bottomDrawMenuOpen}
-              aria-label="Drawing Tools & Live Snap Menu"
-              onPointerDown={(e) => e.stopPropagation()}
-              onTouchStart={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                setLayersOpen(false);
-                setFxMenuOpen(false);
-                setBottomDrawMenuOpen((o) => !o);
-              }}
-              className={`absolute bottom-7 left-2 z-[25] inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 shadow-sm backdrop-blur-md cursor-pointer transition-colors whitespace-nowrap ${
-                bottomDrawMenuOpen || activeDrawTool !== 'none'
-                  ? 'border-[#2563EB] bg-[#0F172A] text-white'
-                  : 'border-slate-200/90 dark:border-slate-700/90 bg-white/92 dark:bg-[#0F172A]/92 text-[#0F172A] dark:text-white hover:bg-slate-50 dark:hover:bg-[#1E293B]'
-              }`}
-            >
-              <Menu className="h-3.5 w-3.5 stroke-[2.25] shrink-0" />
-              <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
-              <span className="text-[10.5px] font-semibold leading-none">Live</span>
-            </button>
 
             {/* Compact Floating Bottom-Right Refresh / Jump-to-Latest Button (Above Time Axis, Left of Price Axis) */}
             <button
@@ -10423,9 +10462,10 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
     timeframe,
     latestBarTime,
   }) => {
-    const elRef = useRef<HTMLDivElement | null>(null);
-    const priceSpanRef = useRef<HTMLSpanElement | null>(null);
-    const timerSpanRef = useRef<HTMLSpanElement | null>(null);
+    const lineRef = useRef<HTMLDivElement | null>(null);
+    const badgeRef = useRef<HTMLDivElement | null>(null);
+    const textRef = useRef<HTMLSpanElement | null>(null);
+    const rafIdRef = useRef<number | null>(null);
     const propsRef = useRef({
       chart,
       candleSeries,
@@ -10449,23 +10489,19 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
       latestBarTime,
     };
 
-    const syncDom = useCallback(() => {
-      const el = elRef.current;
-      const priceEl = priceSpanRef.current;
-      const timerEl = timerSpanRef.current;
-      if (!el || !priceEl || !timerEl) return;
-      const {
-        chart: c,
-        candleSeries: s,
-        precision: prec,
-        timeframe: tf,
-        latestBarTime: lbt,
-      } = propsRef.current;
+    const flushDom = useCallback(() => {
+      rafIdRef.current = null;
+      const line = lineRef.current;
+      const badge = badgeRef.current;
+      const text = textRef.current;
+      if (!line || !badge || !text) return;
+      const { chart: c, candleSeries: s, precision: prec } = propsRef.current;
       const lp = livePriceRef?.current ?? propsRef.current.livePrice;
       const bull = isBullTickRef?.current ?? propsRef.current.isBullTick;
 
       const hideAll = () => {
-        if (el.style.display !== 'none') el.style.display = 'none';
+        if (line.style.display !== 'none') line.style.display = 'none';
+        if (badge.style.display !== 'none') badge.style.display = 'none';
       };
 
       if (!c || !s || lp === null || !Number.isFinite(lp)) {
@@ -10491,49 +10527,43 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
         return;
       }
 
-      const liveY = Number(rawY);
-      const badgeH = 30;
-      let top = liveY - badgeH / 2;
-      if (top + badgeH > pane.height - 2) {
-        top = pane.height - badgeH - 2;
-      } else if (top < 2) {
-        top = 2;
-      }
+      const paneW = Math.floor(pane.width);
+      const y = Math.max(1, Math.min(pane.height - 2, Number(rawY)));
+      const badgeH = 18;
+      const badgeTop = Math.max(2, Math.min(pane.height - badgeH - 2, y - badgeH / 2));
+      const left = paneW + 2;
+      const width = Math.min(Math.max(40, Math.floor(scaleWidth) - 3), Math.max(46, Math.floor(scaleWidth) - 4));
+      const color = bull ? '#089981' : '#F23645';
 
-      const left = Math.floor(pane.width) + 2;
-      const maxAxisBadgeW = Math.max(40, Math.floor(scaleWidth) - 3);
-      const width = Math.min(maxAxisBadgeW, Math.max(46, Math.floor(scaleWidth) - 4));
-      const nextTransform = `translate3d(${left}px, ${top.toFixed(2)}px, 0)`;
-      const nextPriceText = lp.toFixed(prec);
-      const nextTimerText = formatCandleCountdown(tf, lbt, Date.now(), propsRef.current.symbol);
+      if (line.style.display !== 'block') line.style.display = 'block';
+      line.style.width = `${paneW}px`;
+      line.style.backgroundColor = color;
+      line.style.transform = `translate3d(0px, ${y.toFixed(1)}px, 0)`;
 
-      if (el.style.display !== 'flex') el.style.display = 'flex';
-      if (el.style.transform !== nextTransform) el.style.transform = nextTransform;
-      const wStr = `${width}px`;
-      if (el.style.width !== wStr) el.style.width = wStr;
-      if (priceEl.textContent !== nextPriceText) priceEl.textContent = nextPriceText;
-      if (timerEl.textContent !== nextTimerText) timerEl.textContent = nextTimerText;
+      if (badge.style.display !== 'flex') badge.style.display = 'flex';
+      badge.style.width = `${width}px`;
+      badge.style.backgroundColor = color;
+      badge.style.transform = `translate3d(${left}px, ${badgeTop.toFixed(1)}px, 0)`;
+
+      const nextPriceStr = lp.toFixed(prec);
+      if (text.textContent !== nextPriceStr) text.textContent = nextPriceStr;
     }, [livePriceRef, isBullTickRef]);
+
+    const syncDom = useCallback(() => {
+      if (rafIdRef.current !== null) return;
+      rafIdRef.current = window.requestAnimationFrame(flushDom);
+    }, [flushDom]);
 
     useEffect(() => {
       if (syncRef) {
         syncRef.current = syncDom;
       }
       syncDom();
-      const timer = window.setInterval(() => {
-        const timerEl = timerSpanRef.current;
-        if (!timerEl) return;
-        const next = formatCandleCountdown(
-          propsRef.current.timeframe,
-          propsRef.current.latestBarTime,
-          Date.now(),
-          propsRef.current.symbol
-        );
-        if (timerEl.textContent !== next) timerEl.textContent = next;
-      }, 1000);
-
       return () => {
-        window.clearInterval(timer);
+        if (rafIdRef.current !== null) {
+          window.cancelAnimationFrame(rafIdRef.current);
+          rafIdRef.current = null;
+        }
         if (syncRef && syncRef.current === syncDom) {
           syncRef.current = null;
         }
@@ -10542,14 +10572,19 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
 
     return (
       <>
+        {/* Single Crisp Horizontal Live Price Line */}
         <div
-          ref={elRef}
-          aria-label="Live price and candle closing countdown"
-          style={{ boxShadow: '0 0 0 2px var(--vp-canvas), 0 2px 6px rgba(0,0,0,0.22)' }}
-          className="pointer-events-none absolute top-0 left-0 z-[30] hidden h-[30px] flex-col items-center justify-center rounded-[4px] border border-white/25 bg-[#0F172A] px-1 py-0.5 font-mono-tabular leading-none text-[#FFFFFF] dark:border-slate-300 dark:bg-[#FFFFFF] dark:text-[#0F172A] will-change-transform"
+          ref={lineRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 left-0 z-[18] hidden h-[1px] bg-[#089981] opacity-85 will-change-transform"
+        />
+        {/* Single Normal Right-Axis Green/Red Price Badge */}
+        <div
+          ref={badgeRef}
+          aria-label="Live price"
+          className="pointer-events-none absolute top-0 left-0 z-[30] hidden h-[18px] items-center justify-center rounded-[3px] bg-[#089981] px-1 font-mono-tabular leading-none text-white will-change-transform"
         >
-          <span ref={priceSpanRef} className="text-[10px] font-medium tracking-tight leading-none" />
-          <span ref={timerSpanRef} className="mt-[2px] text-[8.5px] font-medium opacity-95 leading-none" />
+          <span ref={textRef} className="text-[10px] font-semibold tracking-tight leading-none" />
         </div>
       </>
     );

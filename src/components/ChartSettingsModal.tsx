@@ -361,7 +361,7 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
         onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
-        className="vp-glass-card vp-modal-in w-full max-w-md rounded-2xl overflow-hidden"
+        className="vp-glass-card vp-modal-in w-full max-w-md max-h-[90vh] flex flex-col rounded-2xl overflow-hidden z-50"
         style={{
           color: 'var(--vp-text)',
         }}
@@ -459,7 +459,7 @@ export const ChartSettingsModal: React.FC<ChartSettingsModalProps> = ({
 
         {/* Body */}
         <div
-          className="p-4 space-y-4 max-h-[70vh] overflow-y-auto"
+          className="p-4 space-y-4 max-h-[65vh] overflow-y-auto z-50 pb-6"
           style={{ touchAction: 'pan-y' }}
         >
           {activeTab === 'overlays' && (

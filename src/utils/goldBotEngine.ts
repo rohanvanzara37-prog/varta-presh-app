@@ -15,7 +15,19 @@ import {
 export type IndicatorVote = 'BUY' | 'SELL' | 'NEUTRAL';
 
 export interface GoldBotIndicatorItem {
-  id: 'sr' | 'ema' | 'htf' | 'rsi' | 'macd' | 'vwap' | 'candle' | 'volume';
+  id:
+    | 'sr'
+    | 'ema'
+    | 'htf'
+    | 'rsi'
+    | 'macd'
+    | 'vwap'
+    | 'candle'
+    | 'volume'
+    | 'ob_fvg'
+    | 'sweep'
+    | 'bb'
+    | 'adx_atr';
   label: string;
   shortLabel: string;
   vote: IndicatorVote;
@@ -26,7 +38,7 @@ export interface GoldBotSignalOutput {
   scalpScore: number; // 5..30 SELL, 40..60 HOLD/WAIT, 70..95 BUY
   scalpStatus: 'BUY' | 'HOLD' | 'SELL';
   signalBadge: 'STRONG BUY' | 'STRONG SELL' | 'HOLD / WAIT';
-  trendSide: 'BUY' | 'SELL' | 'WAIT'; // calls a side at 5 of 8
+  trendSide: 'BUY' | 'SELL' | 'WAIT'; // calls a side at 7 of 12
   buyCount: number;
   sellCount: number;
   neutralCount: number;
@@ -137,7 +149,7 @@ export function computeGoldBotSignal(params: {
       trendSide: 'WAIT',
       buyCount: 0,
       sellCount: 0,
-      neutralCount: 8,
+      neutralCount: 12,
       dominantCount: 0,
       actionable: false,
       entry: null,
@@ -155,13 +167,17 @@ export function computeGoldBotSignal(params: {
       keyResistance: keySr?.resistance ?? null,
       indicators: [
         { id: 'sr', label: 'Key S/R', shortLabel: 'Key S/R', vote: 'NEUTRAL', detail: 'Sync' },
-        { id: 'ema', label: 'EMA Trend', shortLabel: 'EMA', vote: 'NEUTRAL', detail: 'Sync' },
+        { id: 'ema', label: 'EMA Stack 9/20/50', shortLabel: 'EMA', vote: 'NEUTRAL', detail: 'Sync' },
         { id: 'htf', label: 'Higher TF Bias', shortLabel: 'HTF Bias', vote: 'NEUTRAL', detail: 'Sync' },
         { id: 'rsi', label: 'RSI Momentum', shortLabel: 'RSI', vote: 'NEUTRAL', detail: '50' },
         { id: 'macd', label: 'MACD Divergence', shortLabel: 'MACD', vote: 'NEUTRAL', detail: 'Flat' },
-        { id: 'vwap', label: 'VWAP Position', shortLabel: 'VWAP', vote: 'NEUTRAL', detail: 'Flat' },
-        { id: 'candle', label: 'Candle Structure', shortLabel: 'Candle', vote: 'NEUTRAL', detail: 'Wait' },
-        { id: 'volume', label: 'Volume Spike', shortLabel: 'Volume', vote: 'NEUTRAL', detail: '1.0x' },
+        { id: 'vwap', label: 'VWAP Institutional', shortLabel: 'VWAP', vote: 'NEUTRAL', detail: 'Flat' },
+        { id: 'candle', label: 'Candle Structure', shortLabel: 'BOS/Candle', vote: 'NEUTRAL', detail: 'Wait' },
+        { id: 'volume', label: 'Volume & CVD', shortLabel: 'Vol/CVD', vote: 'NEUTRAL', detail: '1.0x' },
+        { id: 'ob_fvg', label: 'Order Block & FVG', shortLabel: 'OB / FVG', vote: 'NEUTRAL', detail: 'Scan' },
+        { id: 'sweep', label: 'Liquidity Sweep', shortLabel: 'Liq Sweep', vote: 'NEUTRAL', detail: 'Scan' },
+        { id: 'bb', label: 'Bollinger %B', shortLabel: 'BB %B', vote: 'NEUTRAL', detail: '50%' },
+        { id: 'adx_atr', label: 'ADX Trend Strength', shortLabel: 'ADX/ATR', vote: 'NEUTRAL', detail: 'Flat' },
       ],
       computedAt: Date.now(),
     };
@@ -435,26 +451,119 @@ export function computeGoldBotSignal(params: {
   }
   const volDetail = `${volRatio.toFixed(1)}x ${volVote === 'BUY' ? '▲' : volVote === 'SELL' ? '▼' : '·'}`;
 
+  const bullOb = struct?.orderBlocks?.find((o) => o.type === 'Bullish' && !o.mitigated);
+  const bearOb = struct?.orderBlocks?.find((o) => o.type === 'Bearish' && !o.mitigated);
+  const bullFvg = struct?.fvgs?.find((f) => f.type === 'Bullish' && !f.mitigated);
+  const bearFvg = struct?.fvgs?.find((f) => f.type === 'Bearish' && !f.mitigated);
+  const latestSweep = struct?.liquiditySweeps?.[struct.liquiditySweeps.length - 1];
+  const latestBreak = struct?.breaks?.[struct.breaks.length - 1];
+
+  // 9) Order Block & FVG Institutional Zone
+  let obFvgVote: IndicatorVote = 'NEUTRAL';
+  let obFvgDetail = 'No Zone';
+  const nearBullOb = Boolean(bullOb && price >= bullOb.low - atr * 0.6 && price <= bullOb.high + atr * 2.2);
+  const nearBearOb = Boolean(bearOb && price <= bearOb.high + atr * 0.6 && price >= bearOb.low - atr * 2.2);
+  const nearBullFvg = Boolean(bullFvg && price >= bullFvg.low - atr * 0.6 && price <= bullFvg.high + atr * 2.0);
+  const nearBearFvg = Boolean(bearFvg && price <= bearFvg.high + atr * 0.6 && price >= bearFvg.low - atr * 2.0);
+  if ((nearBullOb || nearBullFvg) && !(nearBearOb || nearBearFvg)) {
+    obFvgVote = 'BUY';
+    obFvgDetail = nearBullOb ? 'Bull OB ▲' : 'Bull FVG ▲';
+  } else if ((nearBearOb || nearBearFvg) && !(nearBullOb || nearBullFvg)) {
+    obFvgVote = 'SELL';
+    obFvgDetail = nearBearOb ? 'Bear OB ▼' : 'Bear FVG ▼';
+  } else if (bullOb && !bearOb) {
+    obFvgVote = 'BUY';
+    obFvgDetail = 'Bull OB';
+  } else if (bearOb && !bullOb) {
+    obFvgVote = 'SELL';
+    obFvgDetail = 'Bear OB';
+  } else if (bullOb && bearOb) {
+    const bullDist = Math.abs(price - (bullOb.low + bullOb.high) / 2);
+    const bearDist = Math.abs(price - (bearOb.low + bearOb.high) / 2);
+    obFvgVote = bullDist <= bearDist ? 'BUY' : 'SELL';
+    obFvgDetail = bullDist <= bearDist ? 'Near +OB' : 'Near -OB';
+  }
+
+  // 10) Liquidity Sweep / Stop Hunt
+  let sweepVote: IndicatorVote = 'NEUTRAL';
+  let sweepDetail = 'No Sweep';
+  if (latestSweep?.direction === 'bull') {
+    sweepVote = 'BUY';
+    sweepDetail = 'SSL Sweep ▲';
+  } else if (latestSweep?.direction === 'bear') {
+    sweepVote = 'SELL';
+    sweepDetail = 'BSL Sweep ▼';
+  } else if (last.low < swingLowWindow + atr * 0.05 && last.close > last.open) {
+    sweepVote = 'BUY';
+    sweepDetail = 'Low Wick ▲';
+  } else if (last.high > swingHighWindow - atr * 0.05 && last.close < last.open) {
+    sweepVote = 'SELL';
+    sweepDetail = 'High Wick ▼';
+  }
+
+  // 11) Bollinger %B Squeeze & Momentum
+  let bbVote: IndicatorVote = 'NEUTRAL';
+  if (bbPctB >= 55 && bbPctB <= 92) {
+    bbVote = 'BUY';
+  } else if (bbPctB <= 22 && last.close >= last.open) {
+    bbVote = 'BUY';
+  } else if (bbPctB <= 45 && bbPctB >= 8) {
+    bbVote = 'SELL';
+  } else if (bbPctB >= 78 && last.close <= last.open) {
+    bbVote = 'SELL';
+  }
+  const bbDetail = `${Math.round(bbPctB)}% ${bbVote === 'BUY' ? '▲' : bbVote === 'SELL' ? '▼' : '·'}`;
+
+  // 12) ADX / DI Trend Strength (14-period directional movement)
+  let plusDmSum = 0;
+  let minusDmSum = 0;
+  let adxTrSum = 0;
+  const dmStart = Math.max(1, tail.length - 14);
+  for (let i = dmStart; i < tail.length; i += 1) {
+    const cur = tail[i];
+    const prv = tail[i - 1];
+    const upMove = cur.high - prv.high;
+    const downMove = prv.low - cur.low;
+    plusDmSum += upMove > downMove && upMove > 0 ? upMove : 0;
+    minusDmSum += downMove > upMove && downMove > 0 ? downMove : 0;
+    adxTrSum += Math.max(cur.high - cur.low, Math.abs(cur.high - prv.close), Math.abs(cur.low - prv.close));
+  }
+  const plusDi = adxTrSum > 0 ? (plusDmSum / adxTrSum) * 100 : 0;
+  const minusDi = adxTrSum > 0 ? (minusDmSum / adxTrSum) * 100 : 0;
+  const diSum = plusDi + minusDi;
+  const adxEst = diSum > 0 ? (Math.abs(plusDi - minusDi) / diSum) * 100 : 0;
+  let adxVote: IndicatorVote = 'NEUTRAL';
+  if (plusDi > minusDi + 3) {
+    adxVote = 'BUY';
+  } else if (minusDi > plusDi + 3) {
+    adxVote = 'SELL';
+  }
+  const adxDetail = `${Math.round(adxEst)} ${adxVote === 'BUY' ? '+DI' : adxVote === 'SELL' ? '-DI' : 'Flat'}`;
+
   const indicators: GoldBotIndicatorItem[] = [
     { id: 'sr', label: 'Key S/R', shortLabel: 'Key S/R', vote: srVote, detail: srDetail },
-    { id: 'ema', label: 'EMA Trend', shortLabel: 'EMA', vote: emaVote, detail: emaDetail },
+    { id: 'ema', label: 'EMA Stack 9/20/50', shortLabel: 'EMA', vote: emaVote, detail: emaDetail },
     { id: 'htf', label: 'Higher TF Bias', shortLabel: 'HTF Bias', vote: htfVote, detail: htfDetail },
     { id: 'rsi', label: 'RSI Momentum', shortLabel: 'RSI', vote: rsiVote, detail: rsiDetail },
     { id: 'macd', label: 'MACD Divergence', shortLabel: 'MACD', vote: macdVote, detail: macdDetail },
-    { id: 'vwap', label: 'VWAP Position', shortLabel: 'VWAP', vote: vwapVote, detail: vwapDetail },
-    { id: 'candle', label: 'Candle Structure', shortLabel: 'Candle', vote: candleVote, detail: candleDetail },
-    { id: 'volume', label: 'Volume Spike', shortLabel: 'Volume', vote: volVote, detail: volDetail },
+    { id: 'vwap', label: 'VWAP Institutional', shortLabel: 'VWAP', vote: vwapVote, detail: vwapDetail },
+    { id: 'candle', label: 'Candle Structure', shortLabel: 'BOS/Candle', vote: candleVote, detail: candleDetail },
+    { id: 'volume', label: 'Volume & CVD', shortLabel: 'Vol/CVD', vote: volVote, detail: volDetail },
+    { id: 'ob_fvg', label: 'Order Block & FVG', shortLabel: 'OB / FVG', vote: obFvgVote, detail: obFvgDetail },
+    { id: 'sweep', label: 'Liquidity Sweep', shortLabel: 'Liq Sweep', vote: sweepVote, detail: sweepDetail },
+    { id: 'bb', label: 'Bollinger %B', shortLabel: 'BB %B', vote: bbVote, detail: bbDetail },
+    { id: 'adx_atr', label: 'ADX Trend Strength', shortLabel: 'ADX/ATR', vote: adxVote, detail: adxDetail },
   ];
 
   const buyCount = indicators.filter((i) => i.vote === 'BUY').length;
   const sellCount = indicators.filter((i) => i.vote === 'SELL').length;
-  const neutralCount = 8 - buyCount - sellCount;
+  const neutralCount = 12 - buyCount - sellCount;
   const dominantCount = Math.max(buyCount, sellCount);
 
-  // Strict Unified Synchronization ("calls a side at 5 of 8")
-  // - 5+ of 8 Bullish -> BUY (Gauge 70..95, Badge STRONG BUY)
-  // - 5+ of 8 Bearish -> SELL (Gauge 5..30, Badge STRONG SELL)
-  // - < 5 of 8 -> WAIT (Gauge 40..60, Badge HOLD / WAIT, EXECUTE ENTRY locked)
+  // Strict Unified Synchronization ("calls a side at 7 of 12")
+  // - 7+ of 12 Bullish -> BUY (Gauge 70..95, Badge STRONG BUY)
+  // - 7+ of 12 Bearish -> SELL (Gauge 5..30, Badge STRONG SELL)
+  // - < 7 of 12 -> WAIT (Gauge 40..60, Badge HOLD / WAIT, exact reference levels STILL computed!)
   const microOffset = clamp(
     ((rsi14 - 50) / 50) * 2 + ((bbPctB - 50) / 50) * 1.5 + clamp((price - vwap) / atr, -1, 1),
     -4,
@@ -466,112 +575,95 @@ export function computeGoldBotSignal(params: {
   let signalBadge: 'STRONG BUY' | 'STRONG SELL' | 'HOLD / WAIT' = 'HOLD / WAIT';
   let scalpScore = 50;
 
-  if (buyCount >= 5 && buyCount > sellCount) {
+  if (buyCount >= 7 && buyCount > sellCount) {
     trendSide = 'BUY';
     scalpStatus = 'BUY';
     signalBadge = 'STRONG BUY';
-    const base = 70 + (buyCount - 5) * 7; // 5->70, 6->77, 7->84, 8->91
+    const base = 70 + (buyCount - 7) * 5; // 7->70, 8->75, 9->80, 10->85, 11->90, 12->95
     scalpScore = Math.round(clamp(base + Math.max(0, microOffset), 70, 95));
-  } else if (sellCount >= 5 && sellCount > buyCount) {
+  } else if (sellCount >= 7 && sellCount > buyCount) {
     trendSide = 'SELL';
     scalpStatus = 'SELL';
     signalBadge = 'STRONG SELL';
-    const base = 30 - (sellCount - 5) * 7; // 5->30, 6->23, 7->16, 8->9
+    const base = 30 - (sellCount - 7) * 5; // 7->30, 8->25, 9->20, 10->15, 11->10, 12->5
     scalpScore = Math.round(clamp(base - Math.max(0, -microOffset), 5, 30));
   } else {
     trendSide = 'WAIT';
     scalpStatus = 'HOLD';
     signalBadge = 'HOLD / WAIT';
     const netDiff = buyCount - sellCount;
-    scalpScore = Math.round(clamp(50 + netDiff * 2.5 + microOffset * 0.5, 40, 60));
+    scalpScore = Math.round(clamp(50 + netDiff * 1.8 + microOffset * 0.4, 40, 60));
   }
 
   const actionable = trendSide === 'BUY' || trendSide === 'SELL';
-
-  let entry: number | null = null;
-  let entryZoneLow: number | null = null;
-  let entryZoneHigh: number | null = null;
-  let sl: number | null = null;
-  let slPoints: number | null = null;
-  let tp1: number | null = null;
-  let tp2: number | null = null;
-  let tp3: number | null = null;
-  let rrText = 'WAIT';
-
-  const bullOb = struct?.orderBlocks?.find((o) => o.type === 'Bullish' && !o.mitigated);
-  const bearOb = struct?.orderBlocks?.find((o) => o.type === 'Bearish' && !o.mitigated);
-  const bullFvg = struct?.fvgs?.find((f) => f.type === 'Bullish' && !f.mitigated);
-  const bearFvg = struct?.fvgs?.find((f) => f.type === 'Bearish' && !f.mitigated);
-  const latestSweep = struct?.liquiditySweeps?.[struct.liquiditySweeps.length - 1];
-  const latestBreak = struct?.breaks?.[struct.breaks.length - 1];
+  const leanIsBuy = trendSide === 'BUY' ? true : trendSide === 'SELL' ? false : buyCount >= sellCount;
 
   const smcParts: string[] = [];
-  if (trendSide === 'BUY') {
+  if (leanIsBuy) {
     if (bullOb) smcParts.push('Bullish OB');
     if (bullFvg) smcParts.push('FVG');
-    if (latestSweep?.side === 'bull') smcParts.push('SSL Sweep');
+    if (latestSweep?.direction === 'bull') smcParts.push('SSL Sweep');
     if (latestBreak?.direction === 'bull') smcParts.push(latestBreak.kind);
-  } else if (trendSide === 'SELL') {
+  } else {
     if (bearOb) smcParts.push('Bearish OB');
     if (bearFvg) smcParts.push('FVG');
-    if (latestSweep?.side === 'bear') smcParts.push('BSL Sweep');
+    if (latestSweep?.direction === 'bear') smcParts.push('BSL Sweep');
     if (latestBreak?.direction === 'bear') smcParts.push(latestBreak.kind);
-  } else {
+  }
+  if (smcParts.length === 0) {
     if (bullOb || bearOb) smcParts.push('Order Block');
     if (bullFvg || bearFvg) smcParts.push('FVG');
     if (latestSweep) smcParts.push('Liquidity Sweep');
   }
   const smcTag = smcParts.length > 0 ? smcParts.slice(0, 3).join(' · ') : 'Price Action Range';
 
-  // Confidence Score (0-100) calibrated by indicator alignment, gauge extremity & SMC confluence
+  // Confidence Score (0-100) calibrated by 12-indicator alignment, gauge extremity & SMC confluence
   const smcBonus = Math.min(8, smcParts.length * 3);
   const rawConfidence = actionable
-    ? 52 + dominantCount * 4.5 + (Math.abs(scalpScore - 50) / 45) * 6 + smcBonus
-    : 36 + dominantCount * 4.5 + smcBonus * 0.5;
+    ? 50 + dominantCount * 3.2 + (Math.abs(scalpScore - 50) / 45) * 6 + smcBonus
+    : 34 + dominantCount * 3.1 + smcBonus * 0.5;
   const confidencePct = Math.round(clamp(rawConfidence, 35, 96));
 
-  if (actionable) {
-    const isBuy = trendSide === 'BUY';
-    entry = Number(price.toFixed(precision));
-    const tickStep = Math.pow(10, -precision);
-    const localLow = Math.min(...tail.slice(-14).map((b) => b.low));
-    const localHigh = Math.max(...tail.slice(-14).map((b) => b.high));
-    const slBuffer = Math.max(atr * 0.25, tickStep * 2);
-    const minRisk = Math.max(price * 0.0005, atr * 0.7);
-    const maxRisk = Math.max(price * 0.025, atr * 3.8);
+  // ALWAYS compute exact Entry Zone, SL, TP1 (1.5R), TP2 (3.0R), and TP3 (4.5R) numbers from dominant lean
+  const entry = Number(price.toFixed(precision));
+  const tickStep = Math.pow(10, -precision);
+  const localLow = Math.min(...tail.slice(-14).map((b) => b.low));
+  const localHigh = Math.max(...tail.slice(-14).map((b) => b.high));
+  const slBuffer = Math.max(atr * 0.25, tickStep * 2);
+  const minRisk = Math.max(price * 0.0005, atr * 0.7);
+  const maxRisk = Math.max(price * 0.025, atr * 3.8);
 
-    const matchingOb = isBuy ? bullOb : bearOb;
-    const matchingFvg = isBuy ? bullFvg : bearFvg;
-    const zoneCenter =
-      matchingOb && Math.abs((matchingOb.high + matchingOb.low) / 2 - entry) <= atr * 2.2
-        ? (matchingOb.high + matchingOb.low) / 2
-        : matchingFvg && Math.abs((matchingFvg.high + matchingFvg.low) / 2 - entry) <= atr * 2.0
-          ? (matchingFvg.high + matchingFvg.low) / 2
-          : entry;
-    const zoneHalf = Math.max(tickStep * 2, Math.min(atr * 0.35, Math.abs(entry - zoneCenter) + atr * 0.18));
-    entryZoneLow = Number(Math.max(1e-4, Math.min(entry, zoneCenter) - zoneHalf * 0.55).toFixed(precision));
-    entryZoneHigh = Number((Math.max(entry, zoneCenter) + zoneHalf * 0.55).toFixed(precision));
+  const matchingOb = leanIsBuy ? bullOb : bearOb;
+  const matchingFvg = leanIsBuy ? bullFvg : bearFvg;
+  const zoneCenter =
+    matchingOb && Math.abs((matchingOb.high + matchingOb.low) / 2 - entry) <= atr * 2.2
+      ? (matchingOb.high + matchingOb.low) / 2
+      : matchingFvg && Math.abs((matchingFvg.high + matchingFvg.low) / 2 - entry) <= atr * 2.0
+        ? (matchingFvg.high + matchingFvg.low) / 2
+        : entry;
+  const zoneHalf = Math.max(tickStep * 2, Math.min(atr * 0.35, Math.abs(entry - zoneCenter) + atr * 0.18));
+  const entryZoneLow = Number(Math.max(1e-4, Math.min(entry, zoneCenter) - zoneHalf * 0.55).toFixed(precision));
+  const entryZoneHigh = Number((Math.max(entry, zoneCenter) + zoneHalf * 0.55).toFixed(precision));
 
-    let slRaw: number;
-    if (isBuy) {
-      const obAnchor = matchingOb && matchingOb.low < entry ? matchingOb.low : resolvedSupport;
-      const structAnchor = Math.min(resolvedSupport, localLow, obAnchor);
-      const candidate = structAnchor < entry ? structAnchor - slBuffer : entry - minRisk;
-      slRaw = Math.min(entry - minRisk, Math.max(entry - maxRisk, candidate));
-    } else {
-      const obAnchor = matchingOb && matchingOb.high > entry ? matchingOb.high : resolvedResistance;
-      const structAnchor = Math.max(resolvedResistance, localHigh, obAnchor);
-      const candidate = structAnchor > entry ? structAnchor + slBuffer : entry + minRisk;
-      slRaw = Math.max(entry + minRisk, Math.min(entry + maxRisk, candidate));
-    }
-    sl = Number(Math.max(1e-4, slRaw).toFixed(precision));
-    const riskDist = Math.max(tickStep, Math.abs(entry - sl));
-    slPoints = Number(riskDist.toFixed(precision));
-    tp1 = Number((isBuy ? entry + riskDist * 1.5 : Math.max(1e-4, entry - riskDist * 1.5)).toFixed(precision));
-    tp2 = Number((isBuy ? entry + riskDist * 3.0 : Math.max(1e-4, entry - riskDist * 3.0)).toFixed(precision));
-    tp3 = Number((isBuy ? entry + riskDist * 4.5 : Math.max(1e-4, entry - riskDist * 4.5)).toFixed(precision));
-    rrText = '1:4.5';
+  let slRaw: number;
+  if (leanIsBuy) {
+    const obAnchor = matchingOb && matchingOb.low < entry ? matchingOb.low : resolvedSupport;
+    const structAnchor = Math.min(resolvedSupport, localLow, obAnchor);
+    const candidate = structAnchor < entry ? structAnchor - slBuffer : entry - minRisk;
+    slRaw = Math.min(entry - minRisk, Math.max(entry - maxRisk, candidate));
+  } else {
+    const obAnchor = matchingOb && matchingOb.high > entry ? matchingOb.high : resolvedResistance;
+    const structAnchor = Math.max(resolvedResistance, localHigh, obAnchor);
+    const candidate = structAnchor > entry ? structAnchor + slBuffer : entry + minRisk;
+    slRaw = Math.max(entry + minRisk, Math.min(entry + maxRisk, candidate));
   }
+  const sl = Number(Math.max(1e-4, slRaw).toFixed(precision));
+  const riskDist = Math.max(tickStep, Math.abs(entry - sl));
+  const slPoints = Number(riskDist.toFixed(precision));
+  const tp1 = Number((leanIsBuy ? entry + riskDist * 1.5 : Math.max(1e-4, entry - riskDist * 1.5)).toFixed(precision));
+  const tp2 = Number((leanIsBuy ? entry + riskDist * 3.0 : Math.max(1e-4, entry - riskDist * 3.0)).toFixed(precision));
+  const tp3 = Number((leanIsBuy ? entry + riskDist * 4.5 : Math.max(1e-4, entry - riskDist * 4.5)).toFixed(precision));
+  const rrText = actionable ? '1:4.5' : 'REF 1:4.5';
 
   return {
     scalpScore,
@@ -665,7 +757,7 @@ export function toUnifiedAiScalpState(
   const direction: 'BUY' | 'SELL' | 'WAIT' = signal.trendSide;
   const grade: AiScalpAnalysisState['grade'] = !signal.actionable
     ? 'WAIT — Low Probability'
-    : signal.dominantCount >= 7
+    : signal.dominantCount >= 9
       ? 'A+ High Probability'
       : 'B Moderate';
 
@@ -675,7 +767,7 @@ export function toUnifiedAiScalpState(
     direction,
     verdictLabel: signal.signalBadge,
     confluenceCount: signal.dominantCount,
-    maxConfluence: 8,
+    maxConfluence: 12,
     atr14: 0,
     swingAnchor: signal.actionable
       ? signal.trendSide === 'BUY'
@@ -699,12 +791,12 @@ export function toUnifiedAiScalpState(
       stage2Passed: signal.actionable,
       statusLabel: signal.signalBadge,
       detail: signal.actionable
-        ? `${signal.dominantCount}/8 indicators aligned ${signal.trendSide} · Gauge ${signal.scalpScore} (${signal.signalBadge}).`
-        : `${signal.buyCount}B / ${signal.sellCount}S active — calls a side at 5 of 8.`,
+        ? `${signal.dominantCount}/12 paid indicators aligned ${signal.trendSide} · Gauge ${signal.scalpScore} (${signal.signalBadge}).`
+        : `${signal.buyCount}B / ${signal.sellCount}S active — calls a side at 7 of 12.`,
     },
     reason: signal.actionable
-      ? `${signal.signalBadge}: ${signal.dominantCount}/8 indicators aligned. Support ${signal.keySupport?.toFixed(precision) ?? '--'} · Resistance ${signal.keyResistance?.toFixed(precision) ?? '--'}.`
-      : `HOLD / WAIT (${signal.buyCount}B / ${signal.sellCount}S) — waiting for 5 of 8 agreement.`,
+      ? `${signal.signalBadge}: ${signal.dominantCount}/12 paid indicators aligned. Support ${signal.keySupport?.toFixed(precision) ?? '--'} · Resistance ${signal.keyResistance?.toFixed(precision) ?? '--'}.`
+      : `HOLD / WAIT (${signal.buyCount}B / ${signal.sellCount}S) — waiting for 7 of 12 agreement.`,
     whySignals: signal.indicators.map((ind) => ({
       id: ind.id,
       text: ind.label,

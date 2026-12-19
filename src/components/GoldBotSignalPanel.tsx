@@ -46,7 +46,7 @@ export const GoldBotSignalPanel: React.FC<GoldBotSignalPanelProps> = ({
         ? '#E11D48'
         : '#475569';
 
-  // Order 8 segments: BUY (Emerald) left -> NEUTRAL (Slate) middle -> SELL (Rose) right
+  // Order 12 segments: BUY (Emerald) left -> NEUTRAL (Slate) middle -> SELL (Rose) right
   const segments: IndicatorVote[] = [
     ...Array.from({ length: signal.buyCount }, () => 'BUY' as const),
     ...Array.from({ length: signal.neutralCount }, () => 'NEUTRAL' as const),
@@ -163,15 +163,15 @@ export const GoldBotSignalPanel: React.FC<GoldBotSignalPanelProps> = ({
           </div>
         </div>
 
-        {/* Right: 8-Indicator Trend Signal ("calls a side at 5 of 8") */}
+        {/* Right: 12-Indicator Paid Consensus Trend Signal ("calls a side at 7 of 12") */}
         <div
-          aria-label="Trend Signal 8-Indicator Consensus"
+          aria-label="Trend Signal 12-Indicator Consensus"
           className="col-span-7 sm:col-span-7 flex flex-col justify-between rounded-xl border border-slate-200/80 dark:border-[#334155] bg-slate-50/90 dark:bg-[#0F172A] px-1.5 sm:px-2.5 py-1 gap-1 min-w-0"
         >
           <div className="flex items-center justify-between gap-1 min-w-0">
             <div className="flex items-center gap-1.5 min-w-0 shrink-0">
               <span className="text-[9px] sm:text-[10.5px] tracking-tight sm:tracking-normal font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0">
-                Trend Signal
+                12 Paid Ind.
               </span>
               {signal.keySupport !== null && signal.keyResistance !== null && (
                 <span className="hidden sm:inline font-mono-tabular text-[8.5px] sm:text-[9.5px] text-slate-500 dark:text-slate-400 truncate">
@@ -190,14 +190,14 @@ export const GoldBotSignalPanel: React.FC<GoldBotSignalPanelProps> = ({
             </span>
           </div>
 
-          {/* 8-Segment Progress Bar */}
+          {/* 12-Segment Progress Bar */}
           <div
             role="meter"
             aria-valuemin={0}
-            aria-valuemax={8}
+            aria-valuemax={12}
             aria-valuenow={signal.dominantCount}
-            aria-label={`${signal.buyCount} Buy, ${signal.sellCount} Sell out of 8 indicators`}
-            className="grid grid-cols-8 gap-0.5 h-2 w-full"
+            aria-label={`${signal.buyCount} Buy, ${signal.sellCount} Sell out of 12 paid indicators`}
+            className="grid grid-cols-12 gap-[2px] h-2 w-full"
           >
             {segments.map((seg, idx) => (
               <div
@@ -218,19 +218,19 @@ export const GoldBotSignalPanel: React.FC<GoldBotSignalPanelProps> = ({
               <strong className="text-[#059669] dark:text-emerald-400">{signal.buyCount}B</strong>
               {' / '}
               <strong className="text-[#E11D48] dark:text-rose-400">{signal.sellCount}S</strong>
-              <span className="text-slate-400 dark:text-slate-500"> · 5 of 8</span>
+              <span className="text-slate-400 dark:text-slate-500"> · 7 of 12</span>
             </span>
             <span className="font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0">
-              {signal.actionable ? `${signal.rrText} RR` : `${signal.dominantCount}/8`}
+              {signal.dominantCount}/12{signal.actionable ? ` · ${signal.rrText}` : ''}
             </span>
           </div>
         </div>
       </div>
 
-      {/* Compact 8-Indicator Breakdown Grid (4x2) */}
+      {/* Compact 12-Indicator Paid Breakdown Grid (3x4 mobile / 4x3 desktop) */}
       <div
-        aria-label="8-Indicator Trend Breakdown"
-        className="grid grid-cols-4 gap-[2px] sm:gap-1"
+        aria-label="12-Indicator Institutional Breakdown"
+        className="grid grid-cols-3 sm:grid-cols-4 gap-[2px] sm:gap-1"
       >
         {signal.indicators.map((ind) => {
           const isBuy = ind.vote === 'BUY';

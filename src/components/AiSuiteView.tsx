@@ -727,15 +727,17 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
 
       const scaleMinW = width < 400 ? 74 : 86;
       const plotWidth = Math.max(120, width - scaleMinW);
-      const rightPad = 1;
+      const rightPad = 25;
       const visibleBars = Math.min(total, 40);
-      const idealSpacing = Math.max(9, Math.min(14, plotWidth / (visibleBars + rightPad)));
-      const fitCount = Math.max(12, Math.min(total, Math.floor(plotWidth / idealSpacing) - rightPad));
+      const idealSpacing = Math.max(9, Math.min(14, plotWidth / (visibleBars + 4)));
+      const fitCount = Math.max(12, Math.min(total, Math.floor(plotWidth / idealSpacing) - 4));
 
       chart.timeScale().applyOptions({
         barSpacing: idealSpacing,
+        minBarSpacing: 0.5,
         rightOffset: rightPad,
-        fixLeftEdge: total >= fitCount,
+        fixLeftEdge: false,
+        fixRightEdge: false,
         shiftVisibleRangeOnNewBar: false,
       });
       chart.priceScale('right').applyOptions({
@@ -748,11 +750,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       try {
         chart.timeScale().setVisibleLogicalRange({
           from: Math.max(0, total - fitCount),
-          to: total - 1 + rightPad,
+          to: total - 1 + 4,
         });
       } finally {
         isProgrammaticRangeRef.current = false;
       }
+      window.requestAnimationFrame(() => {
+        chartApiRef.current?.priceScale('right').applyOptions({ autoScale: false });
+      });
     } catch {
       return;
     }
@@ -873,7 +878,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         pinch: true,
         axisPressedMouseMove: {
           time: true,
-          price: false,
+          price: true,
         },
         axisDoubleClickReset: {
           time: true,
@@ -885,12 +890,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         mouse: true,
       },
       timeScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
+        borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E5E7EB',
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 1,
+        rightOffset: 25,
         barSpacing: 7,
-        minBarSpacing: 0.35,
+        minBarSpacing: 0.5,
         maxBarSpacing: 36,
         fixLeftEdge: false,
         fixRightEdge: false,
@@ -898,8 +903,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         shiftVisibleRangeOnNewBar: false,
       },
       rightPriceScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
-        autoScale: true,
+        borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E5E7EB',
+        autoScale: false,
         ticksVisible: true,
         entireTextOnly: true,
         alignLabels: true,
@@ -948,7 +953,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       },
     });
     candleSeries.priceScale().applyOptions({
-      autoScale: true,
+      autoScale: false,
       scaleMargins: { top: 0.20, bottom: 0.20 },
     });
 
@@ -1360,14 +1365,16 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       if (totalBars <= 0) return;
       const scaleMinW = w < 400 ? 64 : 78;
       const plotWidth = Math.max(120, w - scaleMinW);
-      const rightPad = 2;
+      const rightPad = 25;
       const visibleBars = Math.min(totalBars, 40);
-      const idealSpacing = Math.max(9, Math.min(14, plotWidth / (visibleBars + rightPad)));
-      const fitCount = Math.max(12, Math.min(totalBars, Math.floor(plotWidth / idealSpacing) - rightPad));
+      const idealSpacing = Math.max(9, Math.min(14, plotWidth / (visibleBars + 4)));
+      const fitCount = Math.max(12, Math.min(totalBars, Math.floor(plotWidth / idealSpacing) - 4));
       chart.timeScale().applyOptions({
         barSpacing: idealSpacing,
+        minBarSpacing: 0.5,
         rightOffset: rightPad,
         fixLeftEdge: false,
+        fixRightEdge: false,
         shiftVisibleRangeOnNewBar: false,
       });
       if (!manualPriceScaleRef.current) {
@@ -1381,11 +1388,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       try {
         chart.timeScale().setVisibleLogicalRange({
           from: Math.max(0, totalBars - fitCount),
-          to: totalBars - 1 + rightPad,
+          to: totalBars - 1 + 4,
         });
       } finally {
         isProgrammaticRangeRef.current = false;
       }
+      window.requestAnimationFrame(() => {
+        chartApiRef.current?.priceScale('right').applyOptions({ autoScale: false });
+      });
     };
 
     const syncChartSize = (refit = false) => {
@@ -1401,9 +1411,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           try {
             chart.resize(w, h);
             chart.priceScale('right').applyOptions({
-              ...(manualPriceScaleRef.current || isDraggingPriceAxisRef.current || isInteractingRef.current || isMouseDraggingRef.current
-                ? {}
-                : { autoScale: true }),
+              autoScale: false,
               minimumWidth: w < 400 ? 74 : 86,
               scaleMargins: { top: 0.20, bottom: 0.20 },
             });
@@ -1417,7 +1425,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 }
                 if (!manualPriceScaleRef.current) {
                   chart.priceScale('right').applyOptions({
-                    autoScale: true,
+                    autoScale: false,
                     minimumWidth: w < 400 ? 74 : 86,
                     scaleMargins: { top: 0.20, bottom: 0.20 },
                   });
@@ -1456,9 +1464,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           try {
             chart.resize(w, h);
             chart.priceScale('right').applyOptions({
-              ...(manualPriceScaleRef.current || isDraggingPriceAxisRef.current || isInteractingRef.current || isMouseDraggingRef.current
-                ? {}
-                : { autoScale: true }),
+              autoScale: false,
               minimumWidth: w < 400 ? 74 : 86,
               scaleMargins: { top: 0.20, bottom: 0.20 },
             });
@@ -1474,7 +1480,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 }
                 if (!manualPriceScaleRef.current) {
                   chart.priceScale('right').applyOptions({
-                    autoScale: true,
+                    autoScale: false,
                     minimumWidth: w < 400 ? 74 : 86,
                     scaleMargins: { top: 0.20, bottom: 0.20 },
                   });
@@ -1564,13 +1570,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         horzLines: { color: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(148, 163, 184, 0.14)' },
       },
       timeScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
+        borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E5E7EB',
         fixLeftEdge: false,
         fixRightEdge: false,
       },
       rightPriceScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E2E8F0',
-        autoScale: true,
+        borderColor: isDark ? 'rgba(255, 255, 255, 0.25)' : '#E5E7EB',
+        autoScale: false,
         minimumWidth: cw < 400 ? 74 : 86,
         scaleMargins: { top: 0.20, bottom: 0.20 },
       },
@@ -2830,7 +2836,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   );
   void liveStructure;
 
-  // Instant zero-lag GoldBot Scalping Gauge (0-100) + 8-Indicator Trend Signal (calls a side at 5 of 8)
+  // Instant zero-lag GoldBot Scalping Gauge (0-100) + 12-Indicator Paid Trend Signal (calls a side at 7 of 12)
   const goldBotSignal = useMemo(
     () =>
       computeGoldBotSignal({
@@ -2856,7 +2862,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           ? {
               ...item,
               scoreCount: goldBotSignal.dominantCount,
-              maxCount: 8,
+              maxCount: 12,
               direction: goldBotSignal.actionable ? goldBotSignal.trendSide : 'WAIT',
               actionable: goldBotSignal.actionable,
             }
@@ -2874,7 +2880,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       actionable,
       direction,
       verdictLabel: goldBotSignal.signalBadge,
-      isStrong: actionable && dominantCount >= 6,
+      isStrong: actionable && dominantCount >= 9,
       confluenceCount: dominantCount,
       confidencePct: goldBotSignal.confidencePct,
       smcTag: goldBotSignal.smcTag,
@@ -2889,12 +2895,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       rrText: goldBotSignal.rrText,
       winRatePct,
       reason: actionable
-        ? `${dominantCount}/8 indicators aligned ${direction} (${goldBotSignal.smcTag}). Conviction ${goldBotSignal.confidencePct}%.`
-        : `${goldBotSignal.buyCount}B / ${goldBotSignal.sellCount}S active — scanning ${goldBotSignal.smcTag} for 5/8 lock.`,
+        ? `${dominantCount}/12 paid indicators aligned ${direction} (${goldBotSignal.smcTag}). Conviction ${goldBotSignal.confidencePct}%.`
+        : `${goldBotSignal.buyCount}B / ${goldBotSignal.sellCount}S active — scanning ${goldBotSignal.smcTag} for 7/12 lock.`,
       riskNote:
-        actionable && goldBotSignal.sl !== null
+        goldBotSignal.sl !== null
           ? `SL behind Key S/R at ${goldBotSignal.sl.toFixed(activeAssetSpec.precision)}. TP1 1.5R · TP2 3.0R · TP3 4.5R.`
-          : 'Waiting for 5 of 8 trend indicators to agree on BUY or SELL.',
+          : 'Waiting for 7 of 12 paid trend indicators to agree on BUY or SELL.',
       whySignals: goldBotSignal.indicators.map((ind) => ({
         id: ind.id,
         text: ind.label,
@@ -3295,7 +3301,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       return;
     }
     if (!vipSignal.actionable || vipSignal.direction === 'WAIT' || vipSignal.entry === null) {
-      setExecNotice('Waiting for 5 of 8 trend indicators to agree on BUY or SELL.');
+      setExecNotice('Waiting for 7 of 12 paid trend indicators to agree on BUY or SELL.');
       return;
     }
 
@@ -3359,7 +3365,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       autoBreakeven: true,
       partialAtTp1: true,
       trailingMode: 'atr',
-      note: `TREDAURA AI ARENA (${vipSignal.confidencePct}% · ${vipSignal.confluenceCount}/8 · ${riskPct}% Risk)`,
+      note: `TREDAURA AI ARENA (${vipSignal.confidencePct}% · ${vipSignal.confluenceCount}/12 · ${riskPct}% Risk)`,
     });
     if (err) {
       executeLockRef.current = false;
@@ -3412,8 +3418,8 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     const px = (livePriceRef.current ?? candles[candles.length - 1]?.close)?.toFixed(activeAssetSpec.precision) ?? '--';
     const text =
       vipSignal.actionable && vipSignal.direction !== 'WAIT'
-        ? `TREDAURA Scalping Signal on ${activeAssetSpec.label} ${timeframe} is ${goldBotSignal.scalpStatus} at ${goldBotSignal.scalpScore}. Trend Signal calls ${vipSignal.direction} with ${vipSignal.confluenceCount} of 8 indicators aligned at ${px}.`
-        : `TREDAURA Scalping Signal on ${activeAssetSpec.label} ${timeframe} is ${goldBotSignal.scalpStatus} at ${goldBotSignal.scalpScore}. Trend Signal has ${goldBotSignal.buyCount} Buy and ${goldBotSignal.sellCount} Sell, calling a side at 5 of 8.`;
+        ? `TREDAURA Scalping Signal on ${activeAssetSpec.label} ${timeframe} is ${goldBotSignal.scalpStatus} at ${goldBotSignal.scalpScore}. Trend Signal calls ${vipSignal.direction} with ${vipSignal.confluenceCount} of 12 paid indicators aligned at ${px}.`
+        : `TREDAURA Scalping Signal on ${activeAssetSpec.label} ${timeframe} is ${goldBotSignal.scalpStatus} at ${goldBotSignal.scalpScore}. Trend Signal has ${goldBotSignal.buyCount} Buy and ${goldBotSignal.sellCount} Sell, calling a side at 7 of 12.`;
     speakBriefingText(text, 'en');
   };
 
@@ -3676,7 +3682,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               Entry Zone
             </span>
             <span className="block text-[9.5px] sm:text-[11px] leading-tight font-semibold text-slate-900 truncate">
-              {vipSignal.actionable && vipSignal.entryZoneLow !== null && vipSignal.entryZoneHigh !== null
+              {vipSignal.entryZoneLow !== null && vipSignal.entryZoneHigh !== null
                 ? `${vipSignal.entryZoneLow.toFixed(activeAssetSpec.precision)}–${vipSignal.entryZoneHigh.toFixed(activeAssetSpec.precision)}`
                 : '--.--'}
             </span>
@@ -3686,14 +3692,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1 min-w-0">
               <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#E11D48] shrink-0" />
-                SL {vipSignal.actionable && vipSignal.slPoints !== null ? `(-${vipSignal.slPoints})` : ''}
+                SL {vipSignal.slPoints !== null ? `(-${vipSignal.slPoints})` : ''}
               </span>
               <span
                 className={`block text-[10.5px] sm:text-[11.5px] leading-tight font-semibold text-[#E11D48] truncate ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
-                {vipSignal.actionable && vipSignal.sl !== null
+                {vipSignal.sl !== null
                   ? vipSignal.sl.toFixed(activeAssetSpec.precision)
                   : '--.--'}
               </span>
@@ -3709,7 +3715,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
-                {vipSignal.actionable && vipSignal.tp1 !== null
+                {vipSignal.tp1 !== null
                   ? vipSignal.tp1.toFixed(activeAssetSpec.precision)
                   : '--.--'}
               </span>
@@ -3725,7 +3731,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
-                {vipSignal.actionable && vipSignal.tp2 !== null
+                {vipSignal.tp2 !== null
                   ? vipSignal.tp2.toFixed(activeAssetSpec.precision)
                   : '--.--'}
               </span>
@@ -3741,7 +3747,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
-                {vipSignal.actionable && vipSignal.tp3 !== null
+                {vipSignal.tp3 !== null
                   ? vipSignal.tp3.toFixed(activeAssetSpec.precision)
                   : '--.--'}
               </span>
@@ -3861,7 +3867,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 <>
                   <Lock className="h-3.5 w-3.5 text-white shrink-0" />
                   <span className="font-medium truncate max-w-full">
-                    WAIT FOR 5/8 CONFLUENCE ({vipSignal.confluenceCount}/8)
+                    WAIT FOR 7/12 CONFLUENCE ({vipSignal.confluenceCount}/12)
                   </span>
                 </>
               ) : tradeConfirmBusy ? (
