@@ -4,13 +4,15 @@ import {
   BrainCircuit,
   CheckCircle2,
   Flame,
+  Lock,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   Target,
   Zap,
 } from 'lucide-react';
 import type { AppTab } from '../types/news';
-import { DEMO_SYMBOL_SPECS } from '../utils/demoAccount';
+import { DEMO_SYMBOL_SPECS, type DemoClosedTrade } from '../utils/demoAccount';
 import { apiUrl } from '../utils/apiConfig';
 import {
   getUnifiedSignal,
@@ -22,12 +24,14 @@ import {
   type QuantCandle,
   type QuantDepthLevel,
 } from '../utils/apexQuantEngine';
+import { syncClosedTradesToGuard } from '../utils/sniperGuardEngine';
 import type { ExecuteOrderOptions, SmcSymbol } from './ProSmcTerminal';
 
 interface QuantAiViewProps {
   activeSymbol: SmcSymbol;
   liveSymbolPrices: Partial<Record<SmcSymbol, number>>;
   demoDefaultLot: number;
+  demoHistory?: DemoClosedTrade[];
   onExecuteDemoOrder: (
     sym: SmcSymbol,
     side: 'BUY' | 'SELL',
@@ -63,6 +67,7 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
   activeSymbol,
   liveSymbolPrices,
   demoDefaultLot,
+  demoHistory = [],
   onExecuteDemoOrder,
   onSelectSymbol,
   onNavigateTab,
@@ -71,6 +76,8 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
     QUANT_SYMBOLS.includes(activeSymbol) ? activeSymbol : 'XAUUSD'
   );
   const [candles, setCandles] = useState<QuantCandle[]>([]);
+  const [tf1hCandles, setTf1hCandles] = useState<QuantCandle[]>([]);
+  const [tf4hCandles, setTf4hCandles] = useState<QuantCandle[]>([]);
   const [eurCandles, setEurCandles] = useState<QuantCandle[]>([]);
   const [dxySpot, setDxySpot] = useState<number | null>(null);
   const [realBids, setRealBids] = useState<QuantDepthLevel[]>([]);
@@ -78,6 +85,8 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
   const [depthSource, setDepthSource] = useState<'BINANCE_L2' | 'FLOW_EST'>('FLOW_EST');
   const [loading, setLoading] = useState<boolean>(false);
   const [executedFlash, setExecutedFlash] = useState<'BUY' | 'SELL' | null>(null);
+  const [execError, setExecError] = useState<string | null>(null);
+  const [guardTick, setGuardTick] = useState<number>(0);
   const [unifiedSig, setUnifiedSig] = useState<GoldBotSignalOutput | null>(() =>
     getUnifiedSignal(`${symbol}:15m`) ??
     getUnifiedSignal(`${symbol}:5m`) ??
@@ -85,6 +94,14 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
     getUnifiedSignal(`${symbol}:1m`) ??
     null
   );
+
+  // Sync closed trades into localStorage Self-Learning Streak Guard
+  useEffect(() => {
+    if (demoHistory.length > 0) {
+      syncClosedTradesToGuard(demoHistory);
+      setGuardTick((t) => t + 1);
+    }
+  }, [demoHistory]);
 
   // Sync if user changes activeSymbol elsewhere
   useEffect(() => {
@@ -131,26 +148,35 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
     async (targetSym: SmcSymbol, showSpinner = false) => {
       if (showSpinner) setLoading(true);
       try {
-        const [symRes, eurRes, calRes] = await Promise.allSettled([
-          fetch(apiUrl(`/api/klines?symbol=${encodeURIComponent(targetSym)}&interval=15m&limit=120`), {
-            cache: 'no-store',
-          }),
+        const enc = encodeURIComponent(targetSym);
+        const [sym15Res, sym1hRes, sym4hRes, eurRes, calRes] = await Promise.allSettled([
+          fetch(apiUrl(`/api/klines?symbol=${enc}&interval=15m&limit=500`), { cache: 'no-store' }),
+          fetch(apiUrl(`/api/klines?symbol=${enc}&interval=1h&limit=100`), { cache: 'no-store' }),
+          fetch(apiUrl(`/api/klines?symbol=${enc}&interval=4h&limit=80`), { cache: 'no-store' }),
           fetch(apiUrl('/api/klines?symbol=EURUSD&interval=15m&limit=60'), { cache: 'no-store' }),
           fetch(apiUrl('/api/calendar-impact'), { cache: 'no-store' }),
         ]);
 
-        let nextCandles: QuantCandle[] = [];
-        if (symRes.status === 'fulfilled' && symRes.value.ok) {
-          const json = (await symRes.value.json()) as { candles?: QuantCandle[] };
-          if (Array.isArray(json.candles)) nextCandles = json.candles;
+        let next15: QuantCandle[] = [];
+        if (sym15Res.status === 'fulfilled' && sym15Res.value.ok) {
+          const json = (await sym15Res.value.json()) as { candles?: QuantCandle[] };
+          if (Array.isArray(json.candles)) next15 = json.candles;
         }
-
+        let next1h: QuantCandle[] = [];
+        if (sym1hRes.status === 'fulfilled' && sym1hRes.value.ok) {
+          const json = (await sym1hRes.value.json()) as { candles?: QuantCandle[] };
+          if (Array.isArray(json.candles)) next1h = json.candles;
+        }
+        let next4h: QuantCandle[] = [];
+        if (sym4hRes.status === 'fulfilled' && sym4hRes.value.ok) {
+          const json = (await sym4hRes.value.json()) as { candles?: QuantCandle[] };
+          if (Array.isArray(json.candles)) next4h = json.candles;
+        }
         let nextEur: QuantCandle[] = [];
         if (eurRes.status === 'fulfilled' && eurRes.value.ok) {
           const json = (await eurRes.value.json()) as { candles?: QuantCandle[] };
           if (Array.isArray(json.candles)) nextEur = json.candles;
         }
-
         let nextDxySpot: number | null = null;
         if (calRes.status === 'fulfilled' && calRes.value.ok) {
           const json = (await calRes.value.json()) as { dxySpotPrice?: number | null };
@@ -192,24 +218,20 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
                 ...aRaw.map((x) => x.qty)
               );
               if (bRaw.length > 0 && aRaw.length > 0) {
-                fetchedBids = bRaw.map((x) => ({
-                  ...x,
-                  pct: Math.round((x.qty / maxQ) * 100),
-                }));
-                fetchedAsks = aRaw.map((x) => ({
-                  ...x,
-                  pct: Math.round((x.qty / maxQ) * 100),
-                }));
+                fetchedBids = bRaw.map((x) => ({ ...x, pct: Math.round((x.qty / maxQ) * 100) }));
+                fetchedAsks = aRaw.map((x) => ({ ...x, pct: Math.round((x.qty / maxQ) * 100) }));
                 src = 'BINANCE_L2';
               }
             }
           } catch {
-            // Silent fallback to candle-based flow engine
+            // Silent fallback to candle flow engine
           }
         }
 
         scheduleFlush(() => {
-          if (nextCandles.length > 0) setCandles(nextCandles);
+          if (next15.length > 0) setCandles(next15);
+          if (next1h.length > 0) setTf1hCandles(next1h);
+          if (next4h.length > 0) setTf4hCandles(next4h);
           if (nextEur.length > 0) setEurCandles(nextEur);
           if (nextDxySpot !== null) setDxySpot(nextDxySpot);
           setRealBids(fetchedBids);
@@ -225,7 +247,7 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
 
   useEffect(() => {
     void fetchQuantFeeds(symbol, true);
-    const id = window.setInterval(() => void fetchQuantFeeds(symbol, false), 12_000);
+    const id = window.setInterval(() => void fetchQuantFeeds(symbol, false), 15_000);
     return () => window.clearInterval(id);
   }, [symbol, fetchQuantFeeds]);
 
@@ -239,7 +261,7 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
       ? (liveSymbolPrices[symbol] as number)
       : lastCandleClose) ?? null;
 
-  // Run all 26 institutional algorithms silently in background
+  // Run all 26 institutional algos + Triple-TF Lock + Golden Pocket + 1:2.5 RR + 500-candle Backtest + Streak Guard
   const apex = useMemo(
     () =>
       runApexQuantEngine({
@@ -247,6 +269,8 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
         precision: prec,
         liveSpot,
         candles,
+        tf1hCandles,
+        tf4hCandles,
         eurCandles,
         dxySpot,
         realBids,
@@ -254,23 +278,27 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
         depthSource,
         unifiedSig,
       }),
-    [symbol, prec, liveSpot, candles, eurCandles, dxySpot, realBids, realAsks, depthSource, unifiedSig]
+    [
+      symbol,
+      prec,
+      liveSpot,
+      candles,
+      tf1hCandles,
+      tf4hCandles,
+      eurCandles,
+      dxySpot,
+      realBids,
+      realAsks,
+      depthSource,
+      unifiedSig,
+      guardTick,
+    ]
   );
 
-  const executeSide: 'BUY' | 'SELL' | null =
-    apex.quantSide === 'BUY' || apex.quantSide === 'SELL'
-      ? apex.quantSide
-      : apex.bullishAlgos > apex.bearishAlgos
-        ? 'BUY'
-        : apex.bearishAlgos > apex.bullishAlgos
-          ? 'SELL'
-          : null;
-
-  const canExecute = apex.hasData && apex.entry > 0 && executeSide !== null;
-
   const handleOneTapExecute = () => {
-    if (!canExecute || !executeSide) return;
-    const ok = onExecuteDemoOrder(symbol, executeSide, demoDefaultLot, {
+    if (!apex.canExecute) return;
+    setExecError(null);
+    const err = onExecuteDemoOrder(symbol, apex.tradeSide, demoDefaultLot, {
       executionPrice: apex.entry,
       sl: apex.sl,
       tp: apex.tp1,
@@ -278,15 +306,55 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
       partialAtTp1: true,
       autoBreakeven: true,
       note: apex.godModeConfirmed
-        ? `GOD-MODE A+ Quant (${apex.confluencePct}%)`
-        : `Quant AI (${apex.confluencePct}%)`,
+        ? `GOD-MODE A+ ${apex.tradeSide} (${apex.confluencePct}%)`
+        : `Quant Sniper ${apex.tradeSide} (${apex.confluencePct}%)`,
     });
-    if (ok) {
-      setExecutedFlash(executeSide);
-      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
-      flashTimerRef.current = window.setTimeout(() => setExecutedFlash(null), 2200);
+    if (err) {
+      setExecError(err);
+      return;
     }
+    setExecutedFlash(apex.tradeSide);
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => setExecutedFlash(null), 2200);
   };
+
+  const isLockedWarning =
+    apex.statusLock === 'MOVE_MISSED' ||
+    apex.statusLock === 'SKIP_LOW_RR' ||
+    apex.statusLock === 'TRAP_BLOCKED' ||
+    apex.statusLock === 'STREAK_GUARD_WAIT';
+
+  const cardTheme = apex.godModeConfirmed
+    ? apex.tradeSide === 'BUY'
+      ? 'border-emerald-300 bg-emerald-50/50'
+      : 'border-rose-300 bg-rose-50/50'
+    : isLockedWarning
+      ? 'border-amber-300 bg-amber-50/40'
+      : 'border-slate-200 bg-white';
+
+  const verdictColor = apex.godModeConfirmed
+    ? apex.tradeSide === 'BUY'
+      ? 'text-[#059669]'
+      : 'text-[#E11D48]'
+    : apex.statusLock === 'TRAP_BLOCKED'
+      ? 'text-[#E11D48]'
+      : isLockedWarning
+        ? 'text-amber-700'
+        : apex.tradeSide === 'SELL' && apex.statusLock === 'READY_SNIPER'
+          ? 'text-[#E11D48]'
+          : apex.tradeSide === 'BUY' && apex.statusLock === 'READY_SNIPER'
+            ? 'text-[#059669]'
+            : 'text-slate-900';
+
+  const tfBadgeClass = (bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL') =>
+    bias === 'BULLISH'
+      ? 'text-[#059669]'
+      : bias === 'BEARISH'
+        ? 'text-[#E11D48]'
+        : 'text-slate-600';
+
+  const tfShort = (bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL') =>
+    bias === 'BULLISH' ? 'BULL' : bias === 'BEARISH' ? 'BEAR' : 'FLAT';
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto bg-[#FFFFFF] text-[#0F172A] pb-6">
@@ -307,7 +375,7 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 truncate">
-                {apex.algoCount} Institutional Algos Running Silently
+                {apex.algoCount} Algos · 500-Bar Backtest: {apex.backtest.bestLabel} {apex.backtest.bestWinRate}%
               </p>
             </div>
           </div>
@@ -363,48 +431,28 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
         {/* CARD 1: Dual-AI Master Verdict */}
         <section
           aria-label="Dual-AI Master Verdict"
-          className={`rounded-2xl border p-4 space-y-3 transition-colors ${
-            apex.godModeConfirmed
-              ? apex.quantSide === 'BUY'
-                ? 'border-emerald-300 bg-emerald-50/50'
-                : 'border-rose-300 bg-rose-50/50'
-              : apex.isDivergent
-                ? 'border-amber-300 bg-amber-50/40'
-                : 'border-slate-200 bg-white'
-          }`}
+          className={`rounded-2xl border p-4 space-y-3 transition-colors ${cardTheme}`}
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                <ShieldCheck
-                  className={`h-3.5 w-3.5 ${
-                    apex.godModeConfirmed
-                      ? apex.quantSide === 'BUY'
-                        ? 'text-[#059669]'
-                        : 'text-[#E11D48]'
-                      : 'text-slate-500'
-                  }`}
-                />
+                {isLockedWarning ? (
+                  <ShieldAlert className="h-3.5 w-3.5 text-amber-600" />
+                ) : (
+                  <ShieldCheck
+                    className={`h-3.5 w-3.5 ${
+                      apex.godModeConfirmed
+                        ? apex.tradeSide === 'BUY'
+                          ? 'text-[#059669]'
+                          : 'text-[#E11D48]'
+                        : 'text-slate-500'
+                    }`}
+                  />
+                )}
                 <span>Dual-AI Master Verdict</span>
               </div>
-              <h2
-                className={`mt-1 text-base sm:text-lg font-extrabold tracking-tight leading-tight ${
-                  apex.godModeConfirmed
-                    ? apex.quantSide === 'BUY'
-                      ? 'text-[#059669]'
-                      : 'text-[#E11D48]'
-                    : apex.isDivergent
-                      ? 'text-amber-700'
-                      : 'text-slate-900'
-                }`}
-              >
-                {apex.godModeConfirmed
-                  ? `GOD-MODE A+ CONFIRMED · ${apex.quantSide}`
-                  : apex.isDivergent
-                    ? 'DIVERGENT — WAIT CONFIRMATION'
-                    : apex.quantSide !== 'WAIT'
-                      ? `QUANT BIAS: ${apex.quantSide} (SYNC 1H)`
-                      : 'WAITING A+ CONFLUENCE'}
+              <h2 className={`mt-1 text-sm sm:text-base font-extrabold tracking-tight leading-tight ${verdictColor}`}>
+                {apex.verdictTitle}
               </h2>
             </div>
 
@@ -418,61 +466,33 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
             </div>
           </div>
 
-          {/* 3 Compact Sync Indicators */}
+          {/* Triple-Timeframe Fractal Lock Strip (4H + 1H + 15m) */}
           <div className="grid grid-cols-3 gap-2 font-mono-tabular text-[11px]">
             <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-center">
-              <span className="block text-[9px] uppercase text-slate-500">AI Analysis</span>
-              <span
-                className={`font-bold ${
-                  apex.aiSide === 'BUY'
-                    ? 'text-[#059669]'
-                    : apex.aiSide === 'SELL'
-                      ? 'text-[#E11D48]'
-                      : 'text-slate-700'
-                }`}
-              >
-                {apex.aiSide}
+              <span className="block text-[9px] uppercase text-slate-500">4H HTF</span>
+              <span className={`font-bold ${tfBadgeClass(apex.tripleTf.tf4h)}`}>
+                {tfShort(apex.tripleTf.tf4h)}
               </span>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-center">
-              <span className="block text-[9px] uppercase text-slate-500">Quant ({apex.algoCount})</span>
-              <span
-                className={`font-bold ${
-                  apex.quantSide === 'BUY'
-                    ? 'text-[#059669]'
-                    : apex.quantSide === 'SELL'
-                      ? 'text-[#E11D48]'
-                      : 'text-slate-700'
-                }`}
-              >
-                {apex.quantSide}
+              <span className="block text-[9px] uppercase text-slate-500">1H Lock</span>
+              <span className={`font-bold ${tfBadgeClass(apex.tripleTf.tf1h)}`}>
+                {tfShort(apex.tripleTf.tf1h)}
               </span>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-center">
-              <span className="block text-[9px] uppercase text-slate-500">1H HTF</span>
-              <span
-                className={`font-bold ${
-                  apex.htf1hBias === 'BULLISH'
-                    ? 'text-[#059669]'
-                    : apex.htf1hBias === 'BEARISH'
-                      ? 'text-[#E11D48]'
-                      : 'text-slate-700'
-                }`}
-              >
-                {apex.htf1hBias === 'BULLISH'
-                  ? 'BULL'
-                  : apex.htf1hBias === 'BEARISH'
-                    ? 'BEAR'
-                    : 'WAIT'}
+              <span className="block text-[9px] uppercase text-slate-500">15m Trigger</span>
+              <span className={`font-bold ${tfBadgeClass(apex.tripleTf.tf15m)}`}>
+                {tfShort(apex.tripleTf.tf15m)}
               </span>
             </div>
           </div>
 
-          {/* Exact Levels Grid */}
+          {/* Exact Levels Grid — STRICTLY aligned with tradeSide (SELL => SL > Entry > TP1 > TP2) */}
           <div className="grid grid-cols-4 gap-1.5 font-mono-tabular text-center">
             <div className="rounded-xl border border-slate-200 bg-white px-2 py-2">
               <span className="block text-[9.5px] font-semibold uppercase text-slate-500">
-                Entry
+                Entry ({apex.tradeSide})
               </span>
               <span className="block mt-0.5 text-[11.5px] sm:text-xs font-bold text-slate-900">
                 {apex.hasData ? apex.entry.toFixed(prec) : '--'}
@@ -498,20 +518,41 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
             </div>
           </div>
 
+          {/* Compact Zone & Guard Row */}
+          <div className="flex flex-wrap items-center gap-1.5 font-mono-tabular text-[10px]">
+            <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-semibold text-slate-700">
+              {apex.goldenPocket.tag}
+            </span>
+            <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-semibold text-slate-700">
+              RR {apex.rrLabel}
+            </span>
+            {apex.guard.consecutiveLosses >= 2 && (
+              <span className="rounded-md bg-rose-100 px-2 py-0.5 font-bold text-[#E11D48]">
+                Guard 90% ({apex.guard.consecutiveLosses}L)
+              </span>
+            )}
+          </div>
+
           {/* 1-line Plain Hindi Reason */}
           <p className="text-[12.5px] font-medium text-slate-700 leading-snug">
             {apex.hindiReason}
           </p>
 
-          {/* 1-Tap Execute Button */}
+          {execError && (
+            <p className="text-[11px] font-semibold text-[#E11D48]">{execError}</p>
+          )}
+
+          {/* 1-Tap Execute Button — Strictly locked to tradeSide & disabled when guarded */}
           <button
             type="button"
-            disabled={!canExecute}
+            disabled={!apex.canExecute}
             onClick={handleOneTapExecute}
-            className={`w-full min-h-[44px] rounded-xl px-4 py-2.5 text-sm font-bold text-white flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed ${
-              executeSide === 'SELL'
-                ? 'bg-[#E11D48] hover:bg-[#BE123C]'
-                : 'bg-[#059669] hover:bg-[#047857]'
+            className={`w-full min-h-[44px] rounded-xl px-4 py-2.5 text-sm font-bold text-white flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.99] disabled:cursor-not-allowed ${
+              !apex.canExecute
+                ? 'bg-slate-400 opacity-90'
+                : apex.tradeSide === 'SELL'
+                  ? 'bg-[#E11D48] hover:bg-[#BE123C]'
+                  : 'bg-[#059669] hover:bg-[#047857]'
             }`}
           >
             {executedFlash ? (
@@ -519,11 +560,16 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
                 <CheckCircle2 className="h-4 w-4" />
                 <span>{executedFlash} Order Executed · SL &amp; TP Placed</span>
               </>
+            ) : !apex.canExecute ? (
+              <>
+                <Lock className="h-4 w-4" />
+                <span>{apex.executeButtonLabel}</span>
+              </>
             ) : (
               <>
                 <Zap className="h-4 w-4" />
                 <span>
-                  1-Tap Execute {executeSide ?? ''} · {demoDefaultLot} Lot ({apex.rrLabel})
+                  {apex.executeButtonLabel} · {demoDefaultLot} Lot ({apex.rrLabel})
                 </span>
               </>
             )}
@@ -632,6 +678,10 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
               }`}
             >
               Trap Alert: {apex.trapAlert}
+            </span>
+
+            <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 font-mono-tabular text-[11px] font-semibold text-slate-700">
+              500-Bar WR: {apex.backtest.overallWinRate}%
             </span>
           </div>
         </section>

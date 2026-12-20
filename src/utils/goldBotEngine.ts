@@ -11,6 +11,13 @@ import {
   type HtfTrendSummary,
   type TerminalCandle,
 } from './chartAnalysis';
+import {
+  detectGoldenPocket,
+  getAssetAtrDna,
+  getSymbolGuardState,
+  isPriceInTrapBlacklist,
+  runFast500Backtest,
+} from './sniperGuardEngine';
 
 export type IndicatorVote = 'BUY' | 'SELL' | 'NEUTRAL';
 
@@ -58,7 +65,20 @@ export interface GoldBotSignalOutput {
   keySupport: number | null;
   keyResistance: number | null;
   htf1hBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  tf4hBias?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  tf15mBias?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   htf1hLocked: boolean;
+  goldenPocketTag?: string;
+  moveMissed?: boolean;
+  lowRrSkipped?: boolean;
+  trapBlocked?: boolean;
+  streakGuardActive?: boolean;
+  requiredConfluencePct?: number;
+  backtestBestLabel?: string;
+  backtestBestWinRate?: number;
+  distFromZoneAtr?: number;
+  lockStatusLabel?: string;
+  executeButtonLabel?: string;
   indicators: GoldBotIndicatorItem[];
   computedAt: number;
 }
@@ -142,6 +162,7 @@ export function computeSwingSupportResistance(
 }
 
 export function computeGoldBotSignal(params: {
+  symbol?: string;
   bars: TerminalCandle[];
   precision: number;
   struct: ChartStructureOverlayData | null;
@@ -149,7 +170,7 @@ export function computeGoldBotSignal(params: {
   keySr: { support: number; resistance: number } | null;
   livePriceOverride?: number | null;
 }): GoldBotSignalOutput {
-  const { bars: rawBars, precision, struct, htfSummary, keySr, livePriceOverride } = params;
+  const { symbol = 'XAUUSD', bars: rawBars, precision, struct, htfSummary, keySr, livePriceOverride } = params;
   const bars = filterValidCandles(rawBars);
 
   if (bars.length < 20) {
@@ -573,15 +594,25 @@ export function computeGoldBotSignal(params: {
   const neutralCount = 12 - buyCount - sellCount;
   const dominantCount = Math.max(buyCount, sellCount);
 
-  // Strict Unified Synchronization ("calls a side at 7 of 12") + Strict 1H HTF Bias Lock
+  // Strict Triple-Timeframe Fractal Lock (4H + 1H + 15m)
   const htf1hBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = htfSummary?.tf1hBias ?? 'NEUTRAL';
+  const tf4hBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = htfSummary?.tf4hBias ?? 'NEUTRAL';
+  const tf15mBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = htfSummary?.tf15mBias ?? 'NEUTRAL';
   const strict1hLock = isStrict1hHtfLockEnabled();
+
+  const dna = getAssetAtrDna(symbol);
+  const guard = getSymbolGuardState(symbol);
+  const backtest = runFast500Backtest(symbol, bars);
 
   const microOffset = clamp(
     ((rsi14 - 50) / 50) * 2 + ((bbPctB - 50) / 50) * 1.5 + clamp((price - vwap) / atr, -1, 1),
     -4,
     4
   );
+
+  // CRITICAL DIRECTION LOCK: If 1H is BEARISH, NEVER emit BUY targets or green BUY button!
+  const forcedHtfSide: 'BUY' | 'SELL' | null =
+    htf1hBias === 'BEARISH' ? 'SELL' : htf1hBias === 'BULLISH' ? 'BUY' : null;
 
   let trendSide: 'BUY' | 'SELL' | 'WAIT' = 'WAIT';
   let scalpStatus: 'BUY' | 'HOLD' | 'SELL' = 'HOLD';
@@ -590,13 +621,12 @@ export function computeGoldBotSignal(params: {
   let htf1hLocked = false;
 
   if (buyCount >= 7 && buyCount > sellCount) {
-    if (strict1hLock && htf1hBias === 'BEARISH') {
-      // STRICT 1H HTF BIAS LOCK: Never suggest BUY when 1H Structure is Bearish
+    if (strict1hLock && (htf1hBias === 'BEARISH' || tf4hBias === 'BEARISH')) {
       htf1hLocked = true;
       trendSide = 'WAIT';
       scalpStatus = 'HOLD';
       signalBadge = 'HOLD / WAIT';
-      scalpScore = 48;
+      scalpScore = 44;
     } else {
       trendSide = 'BUY';
       scalpStatus = 'BUY';
@@ -605,13 +635,12 @@ export function computeGoldBotSignal(params: {
       scalpScore = Math.round(clamp(base + Math.max(0, microOffset), 70, 95));
     }
   } else if (sellCount >= 7 && sellCount > buyCount) {
-    if (strict1hLock && htf1hBias === 'BULLISH') {
-      // STRICT 1H HTF BIAS LOCK: Never suggest SELL when 1H Structure is Bullish
+    if (strict1hLock && (htf1hBias === 'BULLISH' || tf4hBias === 'BULLISH')) {
       htf1hLocked = true;
       trendSide = 'WAIT';
       scalpStatus = 'HOLD';
       signalBadge = 'HOLD / WAIT';
-      scalpScore = 52;
+      scalpScore = 56;
     } else {
       trendSide = 'SELL';
       scalpStatus = 'SELL';
@@ -627,75 +656,122 @@ export function computeGoldBotSignal(params: {
     scalpScore = Math.round(clamp(50 + netDiff * 1.8 + microOffset * 0.4, 40, 60));
   }
 
-  const actionable = trendSide === 'BUY' || trendSide === 'SELL';
-  const leanIsBuy = trendSide === 'BUY' ? true : trendSide === 'SELL' ? false : htf1hBias === 'BEARISH' ? false : htf1hBias === 'BULLISH' ? true : buyCount >= sellCount;
+  // Strictly lock leanIsBuy to HTF 1H direction first — NEVER flip against 1H BEAR/BULL
+  const leanIsBuy =
+    forcedHtfSide === 'SELL'
+      ? false
+      : forcedHtfSide === 'BUY'
+        ? true
+        : trendSide === 'BUY'
+          ? true
+          : trendSide === 'SELL'
+            ? false
+            : buyCount >= sellCount;
+  const leanSide: 'BUY' | 'SELL' = leanIsBuy ? 'BUY' : 'SELL';
+
+  // Golden Pocket Overlap (OB + FVG + Liquidity Sweep) & Anti-Chasing Pullback Lock (>35% ATR)
+  const goldenPocket = detectGoldenPocket({
+    bars: tail,
+    side: leanSide,
+    spot: price,
+    atr,
+    precision,
+    pullbackAtrCap: dna.pullbackAtrCap,
+  });
 
   const smcParts: string[] = [];
-  if (leanIsBuy) {
-    if (bullOb) smcParts.push('Bullish OB');
-    if (bullFvg) smcParts.push('FVG');
-    if (latestSweep?.direction === 'bull') smcParts.push('SSL Sweep');
-    if (latestBreak?.direction === 'bull') smcParts.push(latestBreak.kind);
+  if (goldenPocket.hasOverlap) {
+    smcParts.push('Golden Pocket');
   } else {
-    if (bearOb) smcParts.push('Bearish OB');
-    if (bearFvg) smcParts.push('FVG');
-    if (latestSweep?.direction === 'bear') smcParts.push('BSL Sweep');
-    if (latestBreak?.direction === 'bear') smcParts.push(latestBreak.kind);
+    if (leanIsBuy) {
+      if (bullOb) smcParts.push('Bullish OB');
+      if (bullFvg) smcParts.push('FVG');
+      if (latestSweep?.direction === 'bull' || goldenPocket.hasSweep) smcParts.push('SSL Sweep');
+    } else {
+      if (bearOb) smcParts.push('Bearish OB');
+      if (bearFvg) smcParts.push('FVG');
+      if (latestSweep?.direction === 'bear' || goldenPocket.hasSweep) smcParts.push('BSL Sweep');
+    }
   }
-  if (smcParts.length === 0) {
-    if (bullOb || bearOb) smcParts.push('Order Block');
-    if (bullFvg || bearFvg) smcParts.push('FVG');
-    if (latestSweep) smcParts.push('Liquidity Sweep');
-  }
-  const smcTag = smcParts.length > 0 ? smcParts.slice(0, 3).join(' · ') : 'Price Action Range';
+  if (smcParts.length === 0) smcParts.push(goldenPocket.tag);
+  const smcTag = smcParts.slice(0, 3).join(' · ');
 
-  // Confidence Score (0-100) calibrated by 12-indicator alignment, gauge extremity & SMC confluence
-  const smcBonus = Math.min(8, smcParts.length * 3);
-  const rawConfidence = actionable
-    ? 50 + dominantCount * 3.2 + (Math.abs(scalpScore - 50) / 45) * 6 + smcBonus
-    : 34 + dominantCount * 3.1 + smcBonus * 0.5;
-  const confidencePct = Math.round(clamp(rawConfidence, 35, 96));
+  // Confidence Score boosted by 500-candle auto-backtest + Golden Pocket confluence
+  const smcBonus = Math.min(10, smcParts.length * 3 + (goldenPocket.hasOverlap ? 5 : 0));
+  const rawConfidence =
+    trendSide !== 'WAIT'
+      ? 52 + dominantCount * 3.1 + (Math.abs(scalpScore - 50) / 45) * 6 + smcBonus + backtest.boostPct
+      : 36 + dominantCount * 3.0 + smcBonus * 0.5 + backtest.boostPct * 0.5;
+  const confidencePct = Math.round(clamp(rawConfidence, 35, 97));
 
-  // ALWAYS compute exact Entry Zone, SL, TP1 (1.5R), TP2 (3.0R), and TP3 (4.5R) numbers from dominant lean
+  // Auto-ATR Calibration for Entry, SL (strictly opposite side of Entry), and TP1/TP2/TP3 (>=2.5R)
   const entry = Number(price.toFixed(precision));
   const tickStep = Math.pow(10, -precision);
-  const localLow = Math.min(...tail.slice(-14).map((b) => b.low));
-  const localHigh = Math.max(...tail.slice(-14).map((b) => b.high));
-  const slBuffer = Math.max(atr * 0.25, tickStep * 2);
-  const minRisk = Math.max(price * 0.0005, atr * 0.7);
-  const maxRisk = Math.max(price * 0.025, atr * 3.8);
+  const slDist = clamp(atr * dna.slMult, price * dna.minSlPct, price * dna.maxSlPct);
+  const dirSign = leanIsBuy ? 1 : -1;
 
-  const matchingOb = leanIsBuy ? bullOb : bearOb;
-  const matchingFvg = leanIsBuy ? bullFvg : bearFvg;
-  const zoneCenter =
-    matchingOb && Math.abs((matchingOb.high + matchingOb.low) / 2 - entry) <= atr * 2.2
-      ? (matchingOb.high + matchingOb.low) / 2
-      : matchingFvg && Math.abs((matchingFvg.high + matchingFvg.low) / 2 - entry) <= atr * 2.0
-        ? (matchingFvg.high + matchingFvg.low) / 2
-        : entry;
-  const zoneHalf = Math.max(tickStep * 2, Math.min(atr * 0.35, Math.abs(entry - zoneCenter) + atr * 0.18));
-  const entryZoneLow = Number(Math.max(1e-4, Math.min(entry, zoneCenter) - zoneHalf * 0.55).toFixed(precision));
-  const entryZoneHigh = Number((Math.max(entry, zoneCenter) + zoneHalf * 0.55).toFixed(precision));
-
-  let slRaw: number;
-  if (leanIsBuy) {
-    const obAnchor = matchingOb && matchingOb.low < entry ? matchingOb.low : resolvedSupport;
-    const structAnchor = Math.min(resolvedSupport, localLow, obAnchor);
-    const candidate = structAnchor < entry ? structAnchor - slBuffer : entry - minRisk;
-    slRaw = Math.min(entry - minRisk, Math.max(entry - maxRisk, candidate));
-  } else {
-    const obAnchor = matchingOb && matchingOb.high > entry ? matchingOb.high : resolvedResistance;
-    const structAnchor = Math.max(resolvedResistance, localHigh, obAnchor);
-    const candidate = structAnchor > entry ? structAnchor + slBuffer : entry + minRisk;
-    slRaw = Math.max(entry + minRisk, Math.min(entry + maxRisk, candidate));
-  }
-  const sl = Number(Math.max(1e-4, slRaw).toFixed(precision));
+  const sl = Number(Math.max(tickStep, entry - dirSign * slDist).toFixed(precision));
   const riskDist = Math.max(tickStep, Math.abs(entry - sl));
   const slPoints = Number(riskDist.toFixed(precision));
-  const tp1 = Number((leanIsBuy ? entry + riskDist * 1.5 : Math.max(1e-4, entry - riskDist * 1.5)).toFixed(precision));
-  const tp2 = Number((leanIsBuy ? entry + riskDist * 3.0 : Math.max(1e-4, entry - riskDist * 3.0)).toFixed(precision));
-  const tp3 = Number((leanIsBuy ? entry + riskDist * 4.5 : Math.max(1e-4, entry - riskDist * 4.5)).toFixed(precision));
-  const rrText = actionable ? '1:4.5' : 'REF 1:4.5';
+
+  // Measure distance to opposing liquidity pool for Minimum 1:2.5 RR Filter
+  const wideHigh = Math.max(...bars.slice(-96).map((b) => b.high));
+  const wideLow = Math.min(...bars.slice(-96).map((b) => b.low));
+  const opposingLiq = leanIsBuy
+    ? Math.max(resolvedResistance, wideHigh + atr * 0.4)
+    : Math.min(resolvedSupport, wideLow - atr * 0.4);
+  const opposingDist = Math.abs(opposingLiq - entry);
+  const achievableRr = opposingDist / Math.max(tickStep, riskDist);
+  const lowRrSkipped = achievableRr < dna.minRr;
+
+  const tp1 = Number(Math.max(tickStep, entry + dirSign * riskDist * 2.5).toFixed(precision));
+  const tp2 = Number(Math.max(tickStep, entry + dirSign * riskDist * 3.5).toFixed(precision));
+  const tp3 = Number(Math.max(tickStep, entry + dirSign * riskDist * 4.5).toFixed(precision));
+
+  // Self-Learning Trap Blacklist & Streak Guard (90% after 2 consecutive losses)
+  const trapBlocked = isPriceInTrapBlacklist(guard, entry, leanSide, atr, symbol);
+  const streakGuardActive = guard.consecutiveLosses >= 2;
+  const requiredConfluencePct = guard.requiredConfluencePct;
+  const streakBlocked = streakGuardActive && confidencePct < requiredConfluencePct;
+
+  let actionable = trendSide === 'BUY' || trendSide === 'SELL';
+  let lockStatusLabel: string | undefined;
+  let executeButtonLabel: string | undefined;
+
+  if (trapBlocked) {
+    actionable = false;
+    trendSide = 'WAIT';
+    scalpStatus = 'HOLD';
+    signalBadge = 'HOLD / WAIT';
+    lockStatusLabel = 'TRAP LEVEL BLACKLISTED';
+    executeButtonLabel = 'Blocked — Previous SL Trap';
+  } else if (goldenPocket.moveMissed) {
+    actionable = false;
+    trendSide = 'WAIT';
+    scalpStatus = 'HOLD';
+    signalBadge = 'HOLD / WAIT';
+    lockStatusLabel = 'MOVE MISSED — WAIT FOR PULLBACK';
+    executeButtonLabel = 'Waiting for Pullback...';
+  } else if (lowRrSkipped) {
+    actionable = false;
+    trendSide = 'WAIT';
+    scalpStatus = 'HOLD';
+    signalBadge = 'HOLD / WAIT';
+    lockStatusLabel = 'SKIP — LOW RR';
+    executeButtonLabel = 'Skipped — RR Below 1:2.5';
+  } else if (streakBlocked && actionable) {
+    actionable = false;
+    trendSide = 'WAIT';
+    scalpStatus = 'HOLD';
+    signalBadge = 'HOLD / WAIT';
+    lockStatusLabel = `STREAK GUARD · NEED ${requiredConfluencePct}%`;
+    executeButtonLabel = `Need ${requiredConfluencePct}% (${confidencePct}%)`;
+  } else if (htf1hLocked) {
+    lockStatusLabel = `1H ${htf1hBias} LOCK (${leanSide} ONLY)`;
+    executeButtonLabel = `Waiting ${leanSide} Alignment...`;
+  }
+
+  const rrText = lowRrSkipped ? `1:${achievableRr.toFixed(1)} (<2.5)` : actionable ? '1:2.5+' : 'REF 1:2.5+';
 
   return {
     scalpScore,
@@ -708,8 +784,8 @@ export function computeGoldBotSignal(params: {
     dominantCount,
     actionable,
     entry,
-    entryZoneLow,
-    entryZoneHigh,
+    entryZoneLow: goldenPocket.zoneLow,
+    entryZoneHigh: goldenPocket.zoneHigh,
     sl,
     slPoints,
     tp1,
@@ -721,7 +797,20 @@ export function computeGoldBotSignal(params: {
     keySupport: resolvedSupport,
     keyResistance: resolvedResistance,
     htf1hBias,
+    tf4hBias,
+    tf15mBias,
     htf1hLocked,
+    goldenPocketTag: goldenPocket.tag,
+    moveMissed: goldenPocket.moveMissed,
+    lowRrSkipped,
+    trapBlocked,
+    streakGuardActive,
+    requiredConfluencePct,
+    backtestBestLabel: backtest.bestLabel,
+    backtestBestWinRate: backtest.bestWinRate,
+    distFromZoneAtr: goldenPocket.distFromZoneAtr,
+    lockStatusLabel,
+    executeButtonLabel,
     indicators,
     computedAt: Date.now(),
   };
@@ -767,6 +856,7 @@ export function computeAndPublishUnifiedSignal(params: {
   livePriceOverride?: number | null;
 }): GoldBotSignalOutput {
   const signal = computeGoldBotSignal({
+    symbol: params.symbol,
     bars: params.bars,
     precision: params.precision,
     struct: params.struct,

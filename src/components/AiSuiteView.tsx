@@ -2840,6 +2840,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
   const goldBotSignal = useMemo(
     () =>
       computeGoldBotSignal({
+        symbol,
         bars: recentAnalysisCandles,
         precision: activeAssetSpec.precision,
         struct: liveStructure,
@@ -2847,7 +2848,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         keySr: keySrZones,
         livePriceOverride: liveGaugePrice,
       }),
-    [recentAnalysisCandles, activeAssetSpec.precision, liveStructure, htfSummary, keySrZones, liveGaugePrice, scanBump]
+    [symbol, recentAnalysisCandles, activeAssetSpec.precision, liveStructure, htfSummary, keySrZones, liveGaugePrice, scanBump]
   );
 
   // Sync every AI Analysis update to the shared calculation store so Chart tab always agrees
@@ -2899,7 +2900,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         : `${goldBotSignal.buyCount}B / ${goldBotSignal.sellCount}S active — scanning ${goldBotSignal.smcTag} for 7/12 lock.`,
       riskNote:
         goldBotSignal.sl !== null
-          ? `SL behind Key S/R at ${goldBotSignal.sl.toFixed(activeAssetSpec.precision)}. TP1 1.5R · TP2 3.0R · TP3 4.5R.`
+          ? `ATR-calibrated SL at ${goldBotSignal.sl.toFixed(activeAssetSpec.precision)}. TP1 2.5R · TP2 3.5R · TP3 4.5R.`
           : 'Waiting for 7 of 12 paid trend indicators to agree on BUY or SELL.',
       whySignals: goldBotSignal.indicators.map((ind) => ({
         id: ind.id,
@@ -3301,7 +3302,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       return;
     }
     if (!vipSignal.actionable || vipSignal.direction === 'WAIT' || vipSignal.entry === null) {
-      setExecNotice('Waiting for 7 of 12 paid trend indicators to agree on BUY or SELL.');
+      setExecNotice(
+        goldBotSignal.lockStatusLabel ?? 'Waiting for 7 of 12 paid trend indicators to agree on BUY or SELL.'
+      );
       return;
     }
 
@@ -3635,7 +3638,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 ? vipSignal.direction === 'BUY'
                   ? 'STRONG BUY ▲'
                   : 'STRONG SELL ▼'
-                : 'WAIT · SCANNING'}
+                : goldBotSignal.lockStatusLabel ?? 'WAIT · SCANNING'}
             </span>
             <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 truncate max-w-[175px] sm:max-w-none">
               {vipSignal.smcTag}
@@ -3708,7 +3711,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1 min-w-0">
               <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#059669] shrink-0" />
-                TP 1 (1.5R)
+                TP 1 (2.5R)
               </span>
               <span
                 className={`block text-[10.5px] sm:text-[11.5px] leading-tight font-semibold text-[#059669] truncate ${
@@ -3724,7 +3727,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1 min-w-0">
               <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#059669] shrink-0" />
-                TP 2 (3.0R)
+                TP 2 (3.5R)
               </span>
               <span
                 className={`block text-[10.5px] sm:text-[11.5px] leading-tight font-semibold text-[#059669] truncate ${
@@ -3867,7 +3870,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 <>
                   <Lock className="h-3.5 w-3.5 text-white shrink-0" />
                   <span className="font-medium truncate max-w-full">
-                    WAIT FOR 7/12 CONFLUENCE ({vipSignal.confluenceCount}/12)
+                    {goldBotSignal.executeButtonLabel ?? `WAIT FOR 7/12 CONFLUENCE (${vipSignal.confluenceCount}/12)`}
                   </span>
                 </>
               ) : tradeConfirmBusy ? (

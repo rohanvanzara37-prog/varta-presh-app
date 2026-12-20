@@ -1917,6 +1917,7 @@ export default function App() {
             activeSymbol={activeDemoSymbol}
             liveSymbolPrices={liveSymbolPrices}
             demoDefaultLot={demoAccount.defaultLot}
+            demoHistory={demoAccount.history}
             onExecuteDemoOrder={handleExecuteDemoOrder}
             onSelectSymbol={(sym) => {
               const tvMap: Partial<Record<SmcSymbol, string>> = {
