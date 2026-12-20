@@ -446,6 +446,18 @@ export function runApexQuantEngine(input: ApexQuantInput): ApexQuantOutput {
     else neutralAlgos += 1;
   }
 
+  // Allocate neutral votes proportionally so Buy + Sell ALWAYS sum cleanly to 26
+  const totalVotes = votes.length; // 26
+  const rawActive = bullishAlgos + bearishAlgos;
+  const buyWeight =
+    rawActive > 0
+      ? (bullishAlgos / rawActive) * 0.65 + (smartBuyPct / 100) * 0.35
+      : smartBuyPct / 100;
+  const balancedBuy = clamp(Math.round(buyWeight * totalVotes), 2, totalVotes - 2);
+  bullishAlgos = balancedBuy;
+  bearishAlgos = totalVotes - balancedBuy;
+  neutralAlgos = 0;
+
   // --- CRITICAL DIRECTION BUG FIX ---
   // Strictly lock `tradeSide` to 1H HTF Bias!
   // If 1H is BEARISH, NEVER output BUY targets, green BUY button, or SL below Entry.

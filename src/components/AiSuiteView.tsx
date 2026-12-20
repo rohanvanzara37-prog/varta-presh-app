@@ -3684,14 +3684,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             </span>
           </div>
 
-          <div className="relative sm:col-span-4 grid grid-cols-4 items-stretch divide-x divide-slate-200/80">
-            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1.5 sm:py-1 min-w-0">
-              <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
+          <div className="relative sm:col-span-4 grid grid-cols-2 sm:grid-cols-4 items-stretch divide-y sm:divide-y-0 divide-x divide-slate-200/80">
+            <div className="flex flex-row sm:flex-col items-center sm:items-start justify-between gap-1 px-2.5 sm:px-2 py-1.5 sm:py-1 min-w-0">
+              <span className="flex items-center gap-1 text-[8.5px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#E11D48] shrink-0" />
                 SL {vipSignal.slPoints !== null ? `(-${vipSignal.slPoints})` : ''}
               </span>
               <span
-                className={`block text-[10.5px] sm:text-[11px] font-mono leading-tight font-semibold text-[#E11D48] whitespace-nowrap ${
+                className={`block text-[11px] font-mono leading-tight font-semibold text-[#E11D48] whitespace-nowrap ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
@@ -3701,13 +3701,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1.5 sm:py-1 min-w-0">
-              <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
+            <div className="flex flex-row sm:flex-col items-center sm:items-start justify-between gap-1 px-2.5 sm:px-2 py-1.5 sm:py-1 min-w-0">
+              <span className="flex items-center gap-1 text-[8.5px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#059669] shrink-0" />
-                TP 1 (2.5R)
+                TP1 (2.5R)
               </span>
               <span
-                className={`block text-[10.5px] sm:text-[11px] font-mono leading-tight font-semibold text-[#059669] whitespace-nowrap ${
+                className={`block text-[11px] font-mono leading-tight font-semibold text-[#059669] whitespace-nowrap ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
@@ -3717,13 +3717,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1.5 sm:py-1 min-w-0">
-              <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
+            <div className="flex flex-row sm:flex-col items-center sm:items-start justify-between gap-1 px-2.5 sm:px-2 py-1.5 sm:py-1 min-w-0">
+              <span className="flex items-center gap-1 text-[8.5px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#059669] shrink-0" />
-                TP 2 (3.5R)
+                TP2 (3.5R)
               </span>
               <span
-                className={`block text-[10.5px] sm:text-[11px] font-mono leading-tight font-semibold text-[#059669] whitespace-nowrap ${
+                className={`block text-[11px] font-mono leading-tight font-semibold text-[#059669] whitespace-nowrap ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
@@ -3733,13 +3733,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1.5 sm:py-1 min-w-0">
-              <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
+            <div className="flex flex-row sm:flex-col items-center sm:items-start justify-between gap-1 px-2.5 sm:px-2 py-1.5 sm:py-1 min-w-0">
+              <span className="flex items-center gap-1 text-[8.5px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
-                TP 3 (4.5R)
+                TP3 (4.5R)
               </span>
               <span
-                className={`block text-[10.5px] sm:text-[11px] font-mono leading-tight font-semibold text-[#059669] whitespace-nowrap ${
+                className={`block text-[11px] font-mono leading-tight font-semibold text-[#059669] whitespace-nowrap ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >

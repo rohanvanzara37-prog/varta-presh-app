@@ -2,9 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronDown,
   ChevronUp,
-  Clock,
   ExternalLink,
-  RefreshCw,
   ShieldAlert,
   TrendingDown,
   TrendingUp,
@@ -76,27 +74,27 @@ function formatCountdownBadge(
   const diffMs = ts - nowMs;
   if (diffMs > 0) {
     const mins = Math.ceil(diffMs / 60_000);
-    if (mins <= 60) return { label: `${mins}m left`, tone: 'urgent' };
+    if (mins <= 60) return { label: `${mins}m`, tone: 'urgent' };
     const hrs = Math.floor(mins / 60);
     const remM = mins % 60;
     if (hrs < 24) {
       return {
-        label: remM > 0 ? `${hrs}h ${remM}m left` : `${hrs}h left`,
+        label: remM > 0 ? `${hrs}h ${remM}m` : `${hrs}h`,
         tone: 'upcoming',
       };
     }
     const days = Math.floor(hrs / 24);
-    return { label: `${days}d ${hrs % 24}h left`, tone: 'upcoming' };
+    return { label: `${days}d ${hrs % 24}h`, tone: 'upcoming' };
   }
 
   if (diffMs >= -UPCOMING_GRACE_MS) {
     return {
-      label: actual && actual.trim() !== '' ? 'अभी जारी' : 'LIVE विंडो',
+      label: actual && actual.trim() !== '' ? 'OUT' : 'LIVE',
       tone: 'live',
     };
   }
 
-  return { label: 'जारी', tone: 'released' };
+  return { label: 'DONE', tone: 'released' };
 }
 
 function computeGoldZones(
@@ -341,8 +339,6 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
     () => loadCachedCalendarImpact() ?? buildDefaultCalendarImpactPayload()
   );
   const [liveQuoteMap, setLiveQuoteMap] = useState<Record<string, QuoteEntry>>({});
-  const [loading, setLoading] = useState<boolean>(false);
-  const [refreshing, setRefreshing] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const toggleExpanded = useCallback((id: string) => {
@@ -388,10 +384,7 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
     };
   }, []);
 
-  const fetchCalendarImpact = useCallback(async (force = false, silent = false) => {
-    if (force) setRefreshing(true);
-    else if (!silent) setLoading((prev) => prev || !loadCachedCalendarImpact());
-
+  const fetchCalendarImpact = useCallback(async (force = false, _silent = false) => {
     try {
       const endpoint = apiUrl(force ? '/api/calendar-impact?refresh=1' : '/api/calendar-impact');
       const res = await fetch(endpoint, { cache: 'no-store' });
@@ -406,10 +399,7 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
         scheduleNewsRafFlush();
       }
     } catch {
-      // keep cached feed seamlessly
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+      // silent automatic background retry
     }
   }, [scheduleNewsRafFlush]);
 
@@ -486,11 +476,16 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
     };
   }, [liveQuoteMap, livePrices, payload]);
 
-  // Show live/upcoming economic events; always fall back to built-in week-ahead calendar so News never shows empty/error
+  // Show BOTH HIGH and MEDIUM live/upcoming economic events (always fallback to built-in week-ahead schedule)
   const upcomingEvents = useMemo(() => {
     const events = payload?.events ?? [];
     const liveUpcoming = events
-      .filter((ev) => ev.kind === 'economic' && ev.timestampMs >= nowMs - UPCOMING_GRACE_MS)
+      .filter(
+        (ev) =>
+          ev.kind === 'economic' &&
+          (ev.impact === 'High' || ev.impact === 'Medium') &&
+          ev.timestampMs >= nowMs - UPCOMING_GRACE_MS
+      )
       .sort((a, b) => a.timestampMs - b.timestampMs);
     if (liveUpcoming.length > 0) return liveUpcoming;
     return buildDefaultUpcomingWeekEvents(nowMs);
@@ -532,31 +527,30 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
           isExpanded ? 'border-slate-300' : 'border-slate-200 hover:border-slate-300'
         }`}
       >
-        {/* Sleek 1-Line Collapsed Accordion Header */}
+        {/* Compact 1-Line Collapsed Accordion Header */}
         <button
           type="button"
           aria-expanded={isExpanded}
           onClick={() => toggleExpanded(ev.id)}
-          className="w-full px-3 py-2.5 flex items-center gap-2 text-left hover:bg-slate-50/70 transition-colors cursor-pointer min-w-0"
+          className="w-full px-2.5 py-2 flex items-center gap-1.5 text-left hover:bg-slate-50/70 transition-colors cursor-pointer min-w-0"
         >
           <span
-            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono-tabular text-[10.5px] font-bold whitespace-nowrap shrink-0 ${countdownClass}`}
+            className={`inline-flex items-center justify-center rounded-md px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold leading-none whitespace-nowrap shrink-0 ${countdownClass}`}
           >
-            <Clock className="h-2.5 w-2.5 shrink-0" />
-            <span>{countdown.label}</span>
+            {countdown.label}
           </span>
 
-          <span className="font-mono-tabular text-[10.5px] font-semibold text-slate-600 whitespace-nowrap shrink-0 hidden sm:inline">
+          <span className="font-mono-tabular text-[10px] font-semibold text-slate-500 whitespace-nowrap shrink-0 hidden sm:inline">
             {timeStr}
           </span>
 
           <ImpactIndicator impact={ev.impact} compact />
 
-          <span className="font-mono-tabular text-[10.5px] font-bold text-[#0F172A] whitespace-nowrap shrink-0">
+          <span className="font-mono-tabular text-[10px] font-bold text-[#0F172A] whitespace-nowrap shrink-0">
             {ev.currency}
           </span>
 
-          <span className="flex-1 min-w-0 truncate text-[12.5px] font-semibold text-[#0F172A]">
+          <span className="flex-1 min-w-0 text-[12px] font-semibold text-[#0F172A] leading-tight">
             {ev.title}
           </span>
 
@@ -576,7 +570,7 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
 
           <span
             aria-hidden="true"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-600 shrink-0 transition-colors"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-600 shrink-0 transition-colors"
           >
             {isExpanded ? (
               <ChevronUp className="h-3.5 w-3.5" />
@@ -772,73 +766,36 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
 
   return (
     <div className="h-full flex-1 min-h-0 w-full bg-[#FFFFFF] text-[#0F172A] flex flex-col overflow-hidden">
-      {/* Slim, Ultra-Minimal Top Bar (Zero Filter Pills) */}
+      {/* Slim, Auto-Synced Top Bar (No Manual Refresh Button) */}
       <div className="shrink-0 bg-[#FFFFFF] border-b border-slate-200">
-        <div className="mx-auto w-full max-w-5xl px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <h2 className="text-sm sm:text-[15px] font-bold tracking-tight text-[#0F172A] whitespace-nowrap truncate">
-              AI News Terminal <span className="font-normal text-slate-400">·</span>{' '}
-              <span className="font-semibold text-slate-600">Live &amp; Upcoming IST</span>
+        <div className="mx-auto w-full max-w-5xl px-3 sm:px-6 py-2 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h2 className="text-sm font-bold tracking-tight text-[#0F172A] whitespace-nowrap truncate">
+              AI News Terminal <span className="font-normal text-slate-400">•</span>{' '}
+              <span className="font-semibold text-emerald-700">Live</span>
             </h2>
-            {upcomingEvents.length > 0 && (
-              <span className="font-mono-tabular text-[11px] font-semibold text-slate-500 whitespace-nowrap shrink-0">
-                {upcomingEvents.length} live
-              </span>
-            )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              void fetchLiveQuotes();
-              void fetchCalendarImpact(true, true);
-            }}
-            disabled={refreshing}
-            aria-label="Refresh AI News"
-            title="ताज़ा डेटा और AI विश्लेषण रीफ़्रेश करें"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-[#0F172A] cursor-pointer transition-colors shrink-0"
-          >
-            <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
-          </button>
+          <div className="flex items-center gap-2 shrink-0 text-[10px] font-mono-tabular font-semibold text-slate-500">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#DC2626]" />
+              High
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#EA580C]" />
+              Med
+            </span>
+            <span className="text-slate-700">{upcomingEvents.length}</span>
+          </div>
         </div>
       </div>
 
       {/* Scrollable Pure-White Collapsible Hindi AI News Stream */}
       <div className="vp-touch-scroll flex-1 min-h-0 overflow-y-auto bg-[#FFFFFF]">
-        <div className="mx-auto w-full max-w-5xl px-4 sm:px-6 py-3 pb-24 space-y-2">
-          {loading && upcomingEvents.length === 0 ? (
-            <div className="space-y-2">
-              {[1, 2, 3, 4, 5].map((n) => (
-                <div
-                  key={n}
-                  className="rounded-xl border border-slate-200 bg-[#FFFFFF] px-3 py-3 animate-pulse"
-                >
-                  <div className="h-4 w-3/4 rounded bg-slate-100" />
-                </div>
-              ))}
-            </div>
-          ) : upcomingEvents.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 bg-[#FFFFFF] py-12 px-4 text-center space-y-3">
-              <p className="text-sm font-semibold text-[#0F172A]">
-                अभी कोई आगामी आर्थिक ख़बर उपलब्ध नहीं है।
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  void fetchLiveQuotes();
-                  void fetchCalendarImpact(true, true);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 cursor-pointer"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                <span>रीफ़्रेश करें</span>
-              </button>
-            </div>
-          ) : (
-            <section aria-label="Live and Upcoming Events" className="space-y-2">
-              {upcomingEvents.map((ev) => renderEventCard(ev))}
-            </section>
-          )}
+        <div className="mx-auto w-full max-w-5xl px-3 sm:px-6 py-2.5 pb-24 space-y-1.5">
+          <section aria-label="Live and Upcoming Events" className="space-y-1.5">
+            {upcomingEvents.map((ev) => renderEventCard(ev))}
+          </section>
         </div>
       </div>
     </div>

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ChevronDown, RefreshCw } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
 import type { AppTab, TypographySettings } from '../types/news';
 import { formatUsd } from '../utils/demoAccount';
 import { subscribeAccountTick } from '../utils/liveTickBus';
@@ -192,18 +192,6 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
           </button>
 
           <PWAInstallButton compact />
-
-          {onRefreshCharts && (
-            <button
-              type="button"
-              onClick={onRefreshCharts}
-              title="Reload live chart data"
-              aria-label="Reload live chart data"
-              className="inline-flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full border border-[var(--vp-border)] bg-[var(--vp-elevated)] hover:bg-[var(--vp-control)] text-[var(--vp-text)] cursor-pointer transition-colors shrink-0"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingCharts ? 'animate-spin text-[var(--vp-accent)]' : ''}`} />
-            </button>
-          )}
         </div>
       </div>
     </header>
