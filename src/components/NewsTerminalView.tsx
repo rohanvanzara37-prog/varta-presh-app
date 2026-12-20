@@ -12,6 +12,8 @@ import {
 import type { ThemeMode } from '../types/news';
 import type { SmcSymbol } from './ProSmcTerminal';
 import {
+  buildDefaultCalendarImpactPayload,
+  buildDefaultUpcomingWeekEvents,
   loadCachedCalendarImpact,
   saveCachedCalendarImpact,
   type CalendarImpactResponse,
@@ -335,9 +337,11 @@ const ImpactIndicator: React.FC<{ impact: EnrichedCalendarEvent['impact']; compa
 
 export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }) => {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
-  const [payload, setPayload] = useState<CalendarImpactResponse | null>(() => loadCachedCalendarImpact());
+  const [payload, setPayload] = useState<CalendarImpactResponse>(
+    () => loadCachedCalendarImpact() ?? buildDefaultCalendarImpactPayload()
+  );
   const [liveQuoteMap, setLiveQuoteMap] = useState<Record<string, QuoteEntry>>({});
-  const [loading, setLoading] = useState<boolean>(() => !loadCachedCalendarImpact());
+  const [loading, setLoading] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -482,12 +486,14 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
     };
   }, [liveQuoteMap, livePrices, payload]);
 
-  // Show ONLY live/upcoming economic events (eventTimestamp >= currentTime - 15m), sorted soonest-first
+  // Show live/upcoming economic events; always fall back to built-in week-ahead calendar so News never shows empty/error
   const upcomingEvents = useMemo(() => {
     const events = payload?.events ?? [];
-    return events
+    const liveUpcoming = events
       .filter((ev) => ev.kind === 'economic' && ev.timestampMs >= nowMs - UPCOMING_GRACE_MS)
       .sort((a, b) => a.timestampMs - b.timestampMs);
+    if (liveUpcoming.length > 0) return liveUpcoming;
+    return buildDefaultUpcomingWeekEvents(nowMs);
   }, [payload?.events, nowMs]);
 
   const renderEventCard = (ev: EnrichedCalendarEvent) => {

@@ -405,7 +405,7 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
         </header>
 
         {/* Compact Symbol Switcher */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pr-4 pb-0.5">
           {QUANT_SYMBOLS.map((sym) => {
             const active = sym === symbol;
             return (
@@ -416,7 +416,7 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
                   setSymbol(sym);
                   onSelectSymbol(sym);
                 }}
-                className={`rounded-lg border px-2.5 py-1 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                className={`shrink-0 rounded-lg border px-2.5 py-1 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
                   active
                     ? 'border-slate-900 bg-slate-900 text-white'
                     : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -451,7 +451,7 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
                 )}
                 <span>Dual-AI Master Verdict</span>
               </div>
-              <h2 className={`mt-1 text-sm sm:text-base font-extrabold tracking-tight leading-tight ${verdictColor}`}>
+              <h2 className={`mt-1 text-sm font-extrabold tracking-tight leading-tight ${verdictColor}`}>
                 {apex.verdictTitle}
               </h2>
             </div>
@@ -460,7 +460,7 @@ export const QuantAiView: React.FC<QuantAiViewProps> = ({
               <span className="block text-[10px] font-semibold uppercase text-slate-500">
                 Confluence
               </span>
-              <span className="font-mono-tabular text-lg font-extrabold text-slate-900">
+              <span className="font-mono-tabular text-lg font-extrabold leading-none text-slate-900">
                 {apex.hasData ? `${apex.confluencePct}%` : '--'}
               </span>
             </div>

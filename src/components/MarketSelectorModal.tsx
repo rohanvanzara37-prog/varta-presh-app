@@ -878,6 +878,10 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                 onSelect(asset.value);
               };
 
+              const specDefault = DEMO_SYMBOL_SPECS[asset.value]?.defaultPrice;
+              const hasLivePrice = quote?.price !== undefined && quote.price > 0;
+              const displayPrice = hasLivePrice ? quote!.price : specDefault;
+
               return (
                 <div
                   key={asset.value}
@@ -896,8 +900,8 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                       : 'border-[#E2E8F0] dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
-                  {/* Left: Compact Star + Full Pair Name (Never Truncates XAU/USD) */}
-                  <div className="flex items-center gap-1 shrink-0">
+                  {/* Left: Star + Pair Name (flex-1 min-w-0 prevents overlap with price) */}
+                  <div className="flex-1 min-w-0 flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={(e) => toggleFavorite(asset.value, e)}
@@ -907,7 +911,7 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                     >
                       <Star className={`w-3.5 h-3.5 shrink-0 ${isFav ? 'fill-amber-400 text-amber-500' : ''}`} />
                     </button>
-                    <span className="text-[13px] sm:text-[13.5px] font-bold tracking-tight text-[#0F172A] dark:text-white whitespace-nowrap shrink-0">
+                    <span className="text-[13px] sm:text-[13.5px] font-bold tracking-tight text-[#0F172A] dark:text-white truncate">
                       {asset.shortLabel}
                     </span>
                     {isSelected && (
@@ -915,16 +919,16 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                     )}
                   </div>
 
-                  {/* Right: Live Ticking Price + Points / % Pill */}
-                  <div className="flex items-center justify-end gap-1.5 min-w-0 flex-1 font-mono-tabular">
-                    <span className="text-[12.5px] sm:text-[13px] font-bold tracking-tight text-[#0F172A] dark:text-white whitespace-nowrap">
-                      {quote?.price !== undefined && quote.price > 0
-                        ? formatMarketPrice(quote.price, asset.value)
-                        : 'Sync...'}
+                  {/* Right: Price + Compact Change Pill (shrink-0 text-right) */}
+                  <div className="shrink-0 text-right flex flex-col items-end justify-center gap-0.5 font-mono-tabular">
+                    <span className="text-[12.5px] sm:text-[13px] font-bold tracking-tight text-[#0F172A] dark:text-white whitespace-nowrap leading-tight">
+                      {displayPrice !== undefined && displayPrice > 0
+                        ? formatMarketPrice(displayPrice, asset.value)
+                        : '--'}
                     </span>
-                    {hasPct ? (
+                    {hasLivePrice && hasPct ? (
                       <span
-                        className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none whitespace-nowrap shrink-0 ${
+                        className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[9.5px] font-semibold leading-none whitespace-nowrap shrink-0 ${
                           isPositive
                             ? 'border-[#16A34A]/25 bg-[#16A34A]/10 text-[#16A34A]'
                             : 'border-[#DC2626]/25 bg-[#DC2626]/10 text-[#DC2626]'
@@ -936,8 +940,8 @@ export const MarketSelectorModal: React.FC<MarketSelectorModalProps> = ({
                         {hasPts ? ')' : ''}
                       </span>
                     ) : (
-                      <span className="inline-block rounded-md border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 text-[10px] font-medium text-slate-400 leading-none whitespace-nowrap shrink-0">
-                        {rowOpen ? 'LIVE' : 'CLOSED'}
+                      <span className="inline-block rounded-md border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 text-[9.5px] font-medium text-slate-500 leading-none whitespace-nowrap shrink-0">
+                        {hasLivePrice && rowOpen ? 'LIVE' : 'CLOSE'}
                       </span>
                     )}
                   </div>

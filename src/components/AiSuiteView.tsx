@@ -3620,18 +3620,18 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       {/* 3. High-Conviction AI Signal Arena Card (White #FFFFFF Surface) */}
       <section
         aria-label="AI Signal Arena"
-        className="shrink-0 rounded-2xl border border-slate-200 bg-white px-2.5 sm:px-3.5 py-2 shadow-[var(--vp-card-shadow)] space-y-1.5"
+        className="shrink-0 rounded-2xl border border-slate-200 bg-white px-2.5 sm:px-3.5 py-2 shadow-[var(--vp-card-shadow)] space-y-2"
       >
-        {/* Top Conviction Bar: Direction + SMC Setup Tag + Live Countdown + Confidence Meter */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
-          <div className="flex items-center gap-1.5 min-w-0">
+        {/* Single Integrated Sniper Card Header (No Separate Floating Strip) */}
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
             <span
-              className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] sm:text-xs font-bold tracking-tight whitespace-nowrap shrink-0 text-white ${
+              className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] sm:text-xs font-bold tracking-tight whitespace-nowrap shrink-0 text-white ${
                 vipSignal.actionable
                   ? vipSignal.direction === 'BUY'
                     ? 'bg-[#059669]'
                     : 'bg-[#E11D48]'
-                  : 'bg-slate-600'
+                  : 'bg-slate-700'
               }`}
             >
               {vipSignal.actionable
@@ -3640,34 +3640,27 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                   : 'STRONG SELL ▼'
                 : goldBotSignal.lockStatusLabel ?? 'WAIT · SCANNING'}
             </span>
-            <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 truncate max-w-[175px] sm:max-w-none">
+            <span className="text-[10.5px] font-medium text-slate-600 truncate">
               {vipSignal.smcTag}
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0 ml-auto">
-            <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-700 whitespace-nowrap">
-              <Clock className="h-3 w-3 text-slate-500 shrink-0" />
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="inline-flex items-center gap-1 font-mono-tabular text-[10px] font-semibold text-slate-600 whitespace-nowrap">
+              <Clock className="h-3 w-3 text-slate-400 shrink-0" />
               <span>{signalCountdownText}</span>
-            </div>
-
-            <div className="flex items-center gap-1.5 min-w-[116px] sm:min-w-[148px]">
-              <div className="flex-1 h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-all duration-200 ${
-                    vipSignal.confidencePct >= 75
-                      ? 'bg-[#059669]'
-                      : vipSignal.confidencePct >= 60
-                        ? 'bg-[#F59E0B]'
-                        : 'bg-slate-400'
-                  }`}
-                  style={{ width: `${vipSignal.confidencePct}%` }}
-                />
-              </div>
-              <span className="font-mono-tabular text-[10.5px] font-bold text-slate-900 whitespace-nowrap">
-                {vipSignal.confidencePct}% {vipSignal.confidencePct >= 75 ? 'High' : 'Conf.'}
-              </span>
-            </div>
+            </span>
+            <span
+              className={`inline-flex items-center rounded-md px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold whitespace-nowrap ${
+                vipSignal.confidencePct >= 75
+                  ? 'bg-emerald-50 text-[#059669]'
+                  : vipSignal.confidencePct >= 60
+                    ? 'bg-amber-50 text-amber-700'
+                    : 'bg-slate-100 text-slate-700'
+              }`}
+            >
+              {vipSignal.confidencePct}%
+            </span>
           </div>
         </div>
 
@@ -3677,28 +3670,28 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           isDark={false}
         />
 
-        {/* 5-Column Institutional Execution Levels: Entry Zone, SL (pts), TP1, TP2, TP3 */}
-        <div className="grid grid-cols-5 items-stretch rounded-xl border border-slate-200 bg-slate-50/80 divide-x divide-slate-200/80 font-mono-tabular overflow-hidden">
-          <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1 min-w-0">
-            <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
+        {/* Institutional Execution Levels: Full-Width Entry Zone on Mobile (No Truncation) + SL / TP1 / TP2 / TP3 */}
+        <div className="flex flex-col sm:grid sm:grid-cols-5 items-stretch rounded-xl border border-slate-200 bg-slate-50/80 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 font-mono-tabular overflow-hidden">
+          <div className="flex flex-row sm:flex-col items-center sm:items-start justify-between gap-2 px-2.5 sm:px-2 py-1.5 sm:py-1">
+            <span className="flex items-center gap-1 text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap shrink-0">
               <span className="h-1.5 w-1.5 rounded-full bg-[#2563EB] shrink-0" />
               Entry Zone
             </span>
-            <span className="block text-[9.5px] sm:text-[11px] leading-tight font-semibold text-slate-900 truncate">
+            <span className="text-[11px] font-mono leading-tight font-bold text-slate-900 whitespace-nowrap">
               {vipSignal.entryZoneLow !== null && vipSignal.entryZoneHigh !== null
                 ? `${vipSignal.entryZoneLow.toFixed(activeAssetSpec.precision)}–${vipSignal.entryZoneHigh.toFixed(activeAssetSpec.precision)}`
                 : '--.--'}
             </span>
           </div>
 
-          <div className="relative col-span-4 grid grid-cols-4 items-stretch divide-x divide-slate-200/80">
-            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1 min-w-0">
+          <div className="relative sm:col-span-4 grid grid-cols-4 items-stretch divide-x divide-slate-200/80">
+            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1.5 sm:py-1 min-w-0">
               <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#E11D48] shrink-0" />
                 SL {vipSignal.slPoints !== null ? `(-${vipSignal.slPoints})` : ''}
               </span>
               <span
-                className={`block text-[10.5px] sm:text-[11.5px] leading-tight font-semibold text-[#E11D48] truncate ${
+                className={`block text-[10.5px] sm:text-[11px] font-mono leading-tight font-semibold text-[#E11D48] whitespace-nowrap ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
@@ -3708,13 +3701,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1 min-w-0">
+            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1.5 sm:py-1 min-w-0">
               <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#059669] shrink-0" />
                 TP 1 (2.5R)
               </span>
               <span
-                className={`block text-[10.5px] sm:text-[11.5px] leading-tight font-semibold text-[#059669] truncate ${
+                className={`block text-[10.5px] sm:text-[11px] font-mono leading-tight font-semibold text-[#059669] whitespace-nowrap ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
@@ -3724,13 +3717,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1 min-w-0">
+            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1.5 sm:py-1 min-w-0">
               <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#059669] shrink-0" />
                 TP 2 (3.5R)
               </span>
               <span
-                className={`block text-[10.5px] sm:text-[11.5px] leading-tight font-semibold text-[#059669] truncate ${
+                className={`block text-[10.5px] sm:text-[11px] font-mono leading-tight font-semibold text-[#059669] whitespace-nowrap ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >
@@ -3740,13 +3733,13 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1 min-w-0">
+            <div className="flex flex-col justify-between px-1.5 sm:px-2 py-1.5 sm:py-1 min-w-0">
               <span className="flex items-center gap-1 text-[8px] sm:text-[9px] font-semibold uppercase text-slate-500 whitespace-nowrap">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
                 TP 3 (4.5R)
               </span>
               <span
-                className={`block text-[10.5px] sm:text-[11.5px] leading-tight font-semibold text-[#059669] truncate ${
+                className={`block text-[10.5px] sm:text-[11px] font-mono leading-tight font-semibold text-[#059669] whitespace-nowrap ${
                   isSignalLocked && vipSignal.actionable ? 'blur-[6px] select-none opacity-45' : ''
                 }`}
               >

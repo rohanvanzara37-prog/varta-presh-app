@@ -320,7 +320,7 @@ function getChartThemeOptions(themeMode: ThemeMode, showGrid = true, crosshairAc
       borderColor: isDark ? 'rgba(255, 255, 255, 0.2)' : '#E5E7EB',
       autoScale: false,
       minimumWidth: 78,
-      scaleMargins: { top: 0.08, bottom: 0.08 },
+      scaleMargins: { top: 0.14, bottom: 0.10 },
     },
   };
 }
@@ -1847,7 +1847,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         entireTextOnly: true,
         alignLabels: true,
         minimumWidth: 78,
-        scaleMargins: { top: 0.08, bottom: 0.08 },
+        scaleMargins: { top: 0.14, bottom: 0.10 },
       },
     });
 
@@ -1865,7 +1865,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     });
     candleSeries.priceScale().applyOptions({
       autoScale: false,
-      scaleMargins: { top: 0.08, bottom: 0.08 },
+      scaleMargins: { top: 0.14, bottom: 0.10 },
     });
 
     const lineModeSeries = chart.addSeries(LineSeries, {
@@ -3387,11 +3387,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     chart.priceScale('right').applyOptions({
       autoScale: true,
       minimumWidth: scaleMinW,
-      scaleMargins: { top: 0.08, bottom: 0.08 },
+      scaleMargins: { top: 0.14, bottom: 0.10 },
     });
     candleSeriesRef.current?.priceScale().applyOptions({
       autoScale: true,
-      scaleMargins: { top: 0.08, bottom: 0.08 },
+      scaleMargins: { top: 0.14, bottom: 0.10 },
     });
 
     const plotW = Math.max(120, containerW - scaleMinW);
@@ -10624,8 +10624,8 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
       const priceH = 18;
       const totalH = 31; // 18px price + 13px attached MM:SS countdown
       const badgeTop = Math.max(2, Math.min(pane.height - totalH - 2, y - priceH / 2));
-      const left = paneW + 2;
-      const width = Math.min(Math.max(40, Math.floor(scaleWidth) - 3), Math.max(46, Math.floor(scaleWidth) - 4));
+      const left = paneW + 1;
+      const width = Math.max(48, Math.floor(scaleWidth) - 2);
       const color = bull ? '#089981' : '#F23645';
       const cdBg = bull ? '#067663' : '#C72534';
 
@@ -10637,6 +10637,7 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
       if (badge.style.display !== 'flex') badge.style.display = 'flex';
       badge.style.width = `${width}px`;
       badge.style.backgroundColor = color;
+      badge.style.opacity = '1';
       badge.style.transform = `translate3d(${left}px, ${badgeTop.toFixed(1)}px, 0)`;
 
       const nextPriceStr = lp.toFixed(prec);
@@ -10684,16 +10685,17 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
         <div
           ref={badgeRef}
           aria-label="Live price and candle countdown"
-          className="pointer-events-none absolute top-0 left-0 z-[30] hidden flex-col overflow-hidden rounded-[3px] bg-[#089981] font-mono-tabular leading-none text-white shadow-xs will-change-transform"
+          style={{ boxShadow: '0 0 0 2px #FFFFFF' }}
+          className="pointer-events-none absolute top-0 left-0 z-[35] hidden flex-col overflow-hidden rounded-[3px] bg-[#089981] opacity-100 font-mono-tabular leading-none text-white will-change-transform"
         >
           <div className="flex h-[18px] w-full items-center justify-center px-1">
             <span ref={textRef} className="text-[10px] font-semibold tracking-tight leading-none" />
           </div>
           <div
             ref={cdWrapRef}
-            className="flex h-[13px] w-full items-center justify-center bg-[#067663] px-1"
+            className="flex h-[13px] w-full items-center justify-center bg-[#067663] px-1 opacity-100"
           >
-            <span ref={cdTextRef} className="text-[8.5px] font-semibold tracking-tight leading-none text-white/95" />
+            <span ref={cdTextRef} className="text-[8.5px] font-semibold tracking-tight leading-none text-white" />
           </div>
         </div>
       </>
