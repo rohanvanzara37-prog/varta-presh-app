@@ -1823,14 +1823,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       },
       kineticScroll: {
         touch: true,
-        mouse: false,
+        mouse: true,
       },
       timeScale: {
         ...initialChartTheme.timeScale,
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 25,
-        barSpacing: 10,
+        barSpacing: 9,
         minBarSpacing: 0.5,
         maxBarSpacing: 72,
         fixLeftEdge: false,
@@ -2806,9 +2806,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       if (chartDisposed || chartApiRef.current !== chart) return;
       syncAllOverlaysImmediate();
       if (
-        !isUserPanZoomActiveRef.current &&
         logicalRange &&
-        logicalRange.from < 80 &&
+        logicalRange.from < 20 &&
         historicalLoadedRef.current &&
         hasMoreHistoryRef.current &&
         !isLoadingHistoryRef.current &&
@@ -3186,8 +3185,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const sSeries = sc.addSeries(CandlestickSeries, {
       ...getCandleStyleOptions(themeMode),
       wickVisible: true,
-      priceLineVisible: true,
-      lastValueVisible: true,
+      priceLineVisible: false,
+      lastValueVisible: false,
     });
     splitChartApiRef.current = sc;
     splitSeriesRef.current = sSeries;
@@ -3398,9 +3397,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const plotW = Math.max(120, containerW - scaleMinW);
     const rightPad = 25;
     const initialEdgeBars = 6;
-    const visibleBars = Math.min(candles.length, 36);
-    const idealSpacing = Math.max(6, Math.min(18, plotW / (visibleBars + initialEdgeBars)));
-    const fitCount = Math.max(12, Math.min(candles.length, Math.floor(plotW / idealSpacing) - initialEdgeBars));
+    const idealSpacing = 9;
+    const targetBars = Math.min(candles.length, 45);
+    const maxFitAtSpacing = Math.max(18, Math.floor(plotW / idealSpacing) - initialEdgeBars);
+    const fitCount = Math.min(targetBars, maxFitAtSpacing);
 
     chart.timeScale().applyOptions({
       barSpacing: idealSpacing,
@@ -4406,7 +4406,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     if (!warmSeeded && prevSymbol !== symbol) {
       chartApiRef.current?.timeScale().applyOptions({
-        barSpacing: 10,
+        barSpacing: 9,
         minBarSpacing: 0.5,
         rightOffset: 25,
         fixLeftEdge: false,
@@ -4536,17 +4536,61 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       try {
         let olderClean: TerminalCandle[] = [];
         if (!apiExhaustedForHistoryRef.current) {
-          const res = await fetchCandles(symbol, timeframe, controller.signal, {
-            before: oldestTs,
-            limit: 1000,
-          });
-          if (disposed) return;
+          if (symbolMeta.isCrypto) {
+            const binanceSym = symbol.toLowerCase().replace('/', '').replace(/usd$/, 'usdt');
+            const tf = timeframe.toLowerCase();
+            const endTimeMs = Math.max(0, Math.floor(oldestTs) * 1000 - 1);
+            try {
+              const dRes = await fetch(
+                `https://data-api.binance.vision/api/v3/klines?symbol=${binanceSym.toUpperCase()}&interval=${tf}&endTime=${endTimeMs}&limit=500`,
+                { signal: controller.signal }
+              );
+              if (dRes.ok) {
+                const raw = (await dRes.json()) as Array<[number, string, string, string, string, string, ...any[]]>;
+                if (Array.isArray(raw) && raw.length > 0) {
+                  const mapped = raw.map((d) => ({
+                    time: Math.floor(d[0] / 1000) as UTCTimestamp,
+                    open: parseFloat(d[1]),
+                    high: parseFloat(d[2]),
+                    low: parseFloat(d[3]),
+                    close: parseFloat(d[4]),
+                    volume: parseFloat(d[5]),
+                  }));
+                  olderClean = sanitizeCandles(mapped, stepTfSec).filter((c) => c.time < oldestTs);
+                }
+              }
+            } catch (cryptoErr) {
+              if ((cryptoErr as Error)?.name === 'AbortError') throw cryptoErr;
+            }
+            if (olderClean.length === 0 && !disposed) {
+              const fallbackRes = await fetchCandles(symbol, timeframe, controller.signal, {
+                before: oldestTs,
+                limit: 500,
+              });
+              olderClean = sanitizeCandles(
+                fallbackRes.candles.filter((c) => c.time < oldestTs),
+                stepTfSec
+              ).filter((c) => c.time < oldestTs);
+            }
+            if (olderClean.length === 0) {
+              apiExhaustedForHistoryRef.current = true;
+              hasMoreHistoryRef.current = false;
+            } else {
+              hasMoreHistoryRef.current = true;
+            }
+          } else {
+            const res = await fetchCandles(symbol, timeframe, controller.signal, {
+              before: oldestTs,
+              limit: 500,
+            });
+            if (disposed) return;
 
-          const olderRaw = res.candles.filter((c) => c.time < oldestTs);
-          olderClean = sanitizeCandles(olderRaw, stepTfSec).filter((c) => c.time < oldestTs);
-          if (!res.hasMore || olderClean.length === 0) {
-            apiExhaustedForHistoryRef.current = true;
-            hasMoreHistoryRef.current = false;
+            const olderRaw = res.candles.filter((c) => c.time < oldestTs);
+            olderClean = sanitizeCandles(olderRaw, stepTfSec).filter((c) => c.time < oldestTs);
+            if (!res.hasMore || olderClean.length === 0) {
+              apiExhaustedForHistoryRef.current = true;
+              hasMoreHistoryRef.current = false;
+            }
           }
         }
 
@@ -5076,7 +5120,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           const binanceSym = symbol.toLowerCase().replace('/', '').replace(/usd$/, 'usdt');
           const tf = timeframe.toLowerCase();
           const res = await fetch(
-            `https://data-api.binance.vision/api/v3/klines?symbol=${binanceSym.toUpperCase()}&interval=${tf}&limit=120`,
+            `https://data-api.binance.vision/api/v3/klines?symbol=${binanceSym.toUpperCase()}&interval=${tf}&limit=500`,
             { signal: controller.signal }
           );
           if (res.ok) {
@@ -5093,7 +5137,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             }
           }
         } else {
-          const fresh = await fetchCandles(symbol, timeframe, controller.signal, { limit: 120 });
+          const fresh = await fetchCandles(symbol, timeframe, controller.signal, { limit: 500 });
           freshCandles = fresh.candles;
         }
         if (disposed || freshCandles.length === 0) return;
@@ -5771,7 +5815,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               close: parseFloat(d[4]),
               volume: parseFloat(d[5]),
             })) as TerminalCandle[];
-            applyInitialLoadedCandles(mapped, false, undefined, 'binance-rest');
+            applyInitialLoadedCandles(mapped, mapped.length >= 100, undefined, 'binance-rest');
           } else {
             setLoadError(`Unable to load live ${symbol} candlesticks.`);
           }
@@ -9473,6 +9517,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               isBullTickRef={isBullTickRef}
               timeframe={timeframe}
               latestBarTime={latestBarTime}
+              latestBarRef={latestBarRef}
             />
 
             {/* Far-Right Edge Mini Entry Badges & Directly Draggable + Manually Editable TP/SL */}
@@ -10484,6 +10529,7 @@ interface PriceAxisCountdownTagProps {
   isBullTickRef?: React.MutableRefObject<boolean>;
   timeframe: SmcTimeframe;
   latestBarTime?: number;
+  latestBarRef?: React.MutableRefObject<TerminalCandle | null>;
 }
 
 const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
@@ -10500,10 +10546,13 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
     isBullTickRef,
     timeframe,
     latestBarTime,
+    latestBarRef,
   }) => {
     const lineRef = useRef<HTMLDivElement | null>(null);
     const badgeRef = useRef<HTMLDivElement | null>(null);
     const textRef = useRef<HTMLSpanElement | null>(null);
+    const cdTextRef = useRef<HTMLSpanElement | null>(null);
+    const cdWrapRef = useRef<HTMLDivElement | null>(null);
     const rafIdRef = useRef<number | null>(null);
     const propsRef = useRef({
       chart,
@@ -10533,10 +10582,14 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
       const line = lineRef.current;
       const badge = badgeRef.current;
       const text = textRef.current;
+      const cdText = cdTextRef.current;
+      const cdWrap = cdWrapRef.current;
       if (!line || !badge || !text) return;
-      const { chart: c, candleSeries: s, precision: prec } = propsRef.current;
+      const { chart: c, candleSeries: s, precision: prec, symbol: sym, timeframe: tf, latestBarTime: propLbt } =
+        propsRef.current;
       const lp = livePriceRef?.current ?? propsRef.current.livePrice;
       const bull = isBullTickRef?.current ?? propsRef.current.isBullTick;
+      const lbt = latestBarRef?.current?.time ?? propLbt;
 
       const hideAll = () => {
         if (line.style.display !== 'none') line.style.display = 'none';
@@ -10568,11 +10621,13 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
 
       const paneW = Math.floor(pane.width);
       const y = Math.max(1, Math.min(pane.height - 2, Number(rawY)));
-      const badgeH = 18;
-      const badgeTop = Math.max(2, Math.min(pane.height - badgeH - 2, y - badgeH / 2));
+      const priceH = 18;
+      const totalH = 31; // 18px price + 13px attached MM:SS countdown
+      const badgeTop = Math.max(2, Math.min(pane.height - totalH - 2, y - priceH / 2));
       const left = paneW + 2;
       const width = Math.min(Math.max(40, Math.floor(scaleWidth) - 3), Math.max(46, Math.floor(scaleWidth) - 4));
       const color = bull ? '#089981' : '#F23645';
+      const cdBg = bull ? '#067663' : '#C72534';
 
       if (line.style.display !== 'block') line.style.display = 'block';
       line.style.width = `${paneW}px`;
@@ -10586,7 +10641,13 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
 
       const nextPriceStr = lp.toFixed(prec);
       if (text.textContent !== nextPriceStr) text.textContent = nextPriceStr;
-    }, [livePriceRef, isBullTickRef]);
+
+      if (cdText && cdWrap) {
+        const nextCd = formatCandleCountdown(tf, lbt, Date.now(), sym);
+        if (cdText.textContent !== nextCd) cdText.textContent = nextCd;
+        if (cdWrap.style.backgroundColor !== cdBg) cdWrap.style.backgroundColor = cdBg;
+      }
+    }, [livePriceRef, isBullTickRef, latestBarRef]);
 
     const syncDom = useCallback(() => {
       if (rafIdRef.current !== null) return;
@@ -10598,7 +10659,9 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
         syncRef.current = syncDom;
       }
       syncDom();
+      const timer = window.setInterval(syncDom, 1000);
       return () => {
+        window.clearInterval(timer);
         if (rafIdRef.current !== null) {
           window.cancelAnimationFrame(rafIdRef.current);
           rafIdRef.current = null;
@@ -10617,13 +10680,21 @@ const PriceAxisCountdownTag: React.FC<PriceAxisCountdownTagProps> = memo(
           aria-hidden="true"
           className="pointer-events-none absolute top-0 left-0 z-[18] hidden h-[1px] bg-[#089981] opacity-85 will-change-transform"
         />
-        {/* Single Normal Right-Axis Green/Red Price Badge */}
+        {/* Unified PrimeXBT-Style Right-Axis Live Price + Attached MM:SS Countdown */}
         <div
           ref={badgeRef}
-          aria-label="Live price"
-          className="pointer-events-none absolute top-0 left-0 z-[30] hidden h-[18px] items-center justify-center rounded-[3px] bg-[#089981] px-1 font-mono-tabular leading-none text-white will-change-transform"
+          aria-label="Live price and candle countdown"
+          className="pointer-events-none absolute top-0 left-0 z-[30] hidden flex-col overflow-hidden rounded-[3px] bg-[#089981] font-mono-tabular leading-none text-white shadow-xs will-change-transform"
         >
-          <span ref={textRef} className="text-[10px] font-semibold tracking-tight leading-none" />
+          <div className="flex h-[18px] w-full items-center justify-center px-1">
+            <span ref={textRef} className="text-[10px] font-semibold tracking-tight leading-none" />
+          </div>
+          <div
+            ref={cdWrapRef}
+            className="flex h-[13px] w-full items-center justify-center bg-[#067663] px-1"
+          >
+            <span ref={cdTextRef} className="text-[8.5px] font-semibold tracking-tight leading-none text-white/95" />
+          </div>
         </div>
       </>
     );
@@ -10805,16 +10876,6 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
         const pnl = calcPositionPnl(pos, mark, sm);
         if (entryYRaw !== null && Number.isFinite(Number(entryYRaw))) {
           const rawY = Number(entryYRaw);
-          rawAxisBadges.push({
-            key: `entry-${pos.id}`,
-            positionId: pos.id,
-            kind: 'entry',
-            price: pos.entryPrice,
-            rawY,
-            y: rawY,
-            bg: pos.side === 'BUY' ? '#10B981' : '#EF4444',
-            label: pos.entryPrice.toFixed(prec),
-          });
           const clampedEntryY = Math.max(8, Math.min(pane.height - 9, rawY));
           entryPlotHandles.push({
             key: `pill-entry-${pos.id}`,
