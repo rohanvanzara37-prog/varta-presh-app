@@ -140,6 +140,7 @@ import {
   getMarketStatusInfo,
   isMarketOpenForSymbol,
 } from '../utils/marketHours';
+import { subscribeLiveStore } from '../utils/globalLivePriceStore';
 
 const EMPTY_CHART_AUTO_DRAWINGS: AutoDrawingItem[] = [];
 
@@ -356,42 +357,15 @@ const SYMBOL_OPTIONS: Array<SymbolMeta & { tvSymbol: string }> = [
   // Forex
   { value: 'EURUSD', tvSymbol: 'FX:EURUSD', shortLabel: 'EUR/USD', label: 'EUR/USD · Euro', category: 'Forex', isCrypto: false, precision: 4, minMove: 0.0001 },
   { value: 'GBPUSD', tvSymbol: 'FX:GBPUSD', shortLabel: 'GBP/USD', label: 'GBP/USD · Pound', category: 'Forex', isCrypto: false, precision: 4, minMove: 0.0001 },
-  { value: 'USDJPY', tvSymbol: 'FX:USDJPY', shortLabel: 'USD/JPY', label: 'USD/JPY · Yen', category: 'Forex', isCrypto: false, precision: 2, minMove: 0.01 },
-  { value: 'AUDUSD', tvSymbol: 'FX:AUDUSD', shortLabel: 'AUD/USD', label: 'AUD/USD · Aussie', category: 'Forex', isCrypto: false, precision: 4, minMove: 0.0001 },
-  { value: 'USDCAD', tvSymbol: 'FX:USDCAD', shortLabel: 'USD/CAD', label: 'USD/CAD · Loonie', category: 'Forex', isCrypto: false, precision: 4, minMove: 0.0001 },
-  // Indices
-  { value: 'US500', tvSymbol: 'FOREXCOM:SPXUSD', shortLabel: 'US500', label: 'US500 · S&P 500', category: 'Indices', isCrypto: false, precision: 2, minMove: 0.01 },
-  { value: 'US30', tvSymbol: 'TVC:DJI', shortLabel: 'US30', label: 'US30 · Dow Jones', category: 'Indices', isCrypto: false, precision: 2, minMove: 0.1 },
-  { value: 'NAS100', tvSymbol: 'PEPPERSTONE:NAS100', shortLabel: 'NAS100', label: 'NAS100 · Nasdaq 100', category: 'Indices', isCrypto: false, precision: 2, minMove: 0.1 },
-  { value: 'NIFTY50', tvSymbol: 'NSE:NIFTY', shortLabel: 'NIFTY 50', label: 'NIFTY 50 · India', category: 'Indices', isCrypto: false, precision: 2, minMove: 0.05 },
-  { value: 'BANKNIFTY', tvSymbol: 'NSE:BANKNIFTY', shortLabel: 'BANKNIFTY', label: 'BANK NIFTY · India', category: 'Indices', isCrypto: false, precision: 2, minMove: 0.05 },
-  // US Stocks
-  { value: 'AAPL', tvSymbol: 'NASDAQ:AAPL', shortLabel: 'AAPL', label: 'AAPL · Apple Inc', category: 'US Stocks', isCrypto: false, precision: 2, minMove: 0.01 },
-  { value: 'TSLA', tvSymbol: 'NASDAQ:TSLA', shortLabel: 'TSLA', label: 'TSLA · Tesla Inc', category: 'US Stocks', isCrypto: false, precision: 2, minMove: 0.01 },
-  { value: 'NVDA', tvSymbol: 'NASDAQ:NVDA', shortLabel: 'NVDA', label: 'NVDA · Nvidia Corp', category: 'US Stocks', isCrypto: false, precision: 2, minMove: 0.01 },
-  { value: 'MSFT', tvSymbol: 'NASDAQ:MSFT', shortLabel: 'MSFT', label: 'MSFT · Microsoft', category: 'US Stocks', isCrypto: false, precision: 2, minMove: 0.01 },
-  { value: 'AMZN', tvSymbol: 'NASDAQ:AMZN', shortLabel: 'AMZN', label: 'AMZN · Amazon', category: 'US Stocks', isCrypto: false, precision: 2, minMove: 0.01 },
-  { value: 'META', tvSymbol: 'NASDAQ:META', shortLabel: 'META', label: 'META · Meta Platforms', category: 'US Stocks', isCrypto: false, precision: 2, minMove: 0.01 },
-  // Indian Stocks (NSE)
-  { value: 'RELIANCE', tvSymbol: 'NSE:RELIANCE', shortLabel: 'RELIANCE', label: 'RELIANCE · NSE', category: 'Indian Stocks', isCrypto: false, precision: 2, minMove: 0.05 },
-  { value: 'TCS', tvSymbol: 'NSE:TCS', shortLabel: 'TCS', label: 'TCS · NSE', category: 'Indian Stocks', isCrypto: false, precision: 2, minMove: 0.05 },
-  { value: 'HDFCBANK', tvSymbol: 'NSE:HDFCBANK', shortLabel: 'HDFCBANK', label: 'HDFCBANK · NSE', category: 'Indian Stocks', isCrypto: false, precision: 2, minMove: 0.05 },
-  { value: 'INFY', tvSymbol: 'NSE:INFY', shortLabel: 'INFY', label: 'INFY · NSE', category: 'Indian Stocks', isCrypto: false, precision: 2, minMove: 0.05 },
-  { value: 'TATAMOTORS', tvSymbol: 'NSE:TATAMOTORS', shortLabel: 'TATAMOTORS', label: 'TATAMOTORS · NSE', category: 'Indian Stocks', isCrypto: false, precision: 2, minMove: 0.05 },
   // Crypto
-  { value: 'BTCUSDT', tvSymbol: 'BINANCE:BTCUSDT', shortLabel: 'BTC/USD', label: 'BTC/USD · Bitcoin', category: 'Crypto', isCrypto: true, precision: 2, minMove: 0.01 },
-  { value: 'ETHUSDT', tvSymbol: 'BINANCE:ETHUSDT', shortLabel: 'ETH/USD', label: 'ETH/USD · Ethereum', category: 'Crypto', isCrypto: true, precision: 2, minMove: 0.01 },
-  { value: 'SOLUSDT', tvSymbol: 'BINANCE:SOLUSDT', shortLabel: 'SOL/USD', label: 'SOL/USD · Solana', category: 'Crypto', isCrypto: true, precision: 2, minMove: 0.01 },
-  { value: 'BNBUSDT', tvSymbol: 'BINANCE:BNBUSDT', shortLabel: 'BNB/USD', label: 'BNB/USD · BNB', category: 'Crypto', isCrypto: true, precision: 2, minMove: 0.01 },
-  { value: 'XRPUSDT', tvSymbol: 'BINANCE:XRPUSDT', shortLabel: 'XRP/USD', label: 'XRP/USD · Ripple', category: 'Crypto', isCrypto: true, precision: 4, minMove: 0.0001 },
+  { value: 'BTCUSDT', tvSymbol: 'BINANCE:BTCUSDT', shortLabel: 'BTC/USDT', label: 'BTC/USDT · Bitcoin', category: 'Crypto', isCrypto: true, precision: 2, minMove: 0.01 },
+  { value: 'ETHUSDT', tvSymbol: 'BINANCE:ETHUSDT', shortLabel: 'ETH/USDT', label: 'ETH/USDT · Ethereum', category: 'Crypto', isCrypto: true, precision: 2, minMove: 0.01 },
+  { value: 'SOLUSDT', tvSymbol: 'BINANCE:SOLUSDT', shortLabel: 'SOL/USDT', label: 'SOL/USDT · Solana', category: 'Crypto', isCrypto: true, precision: 2, minMove: 0.01 },
 ];
 
 const SYMBOL_CATEGORY_ORDER: SymbolMeta['category'][] = [
   'Metals & Oil',
   'Forex',
-  'Indices',
-  'US Stocks',
-  'Indian Stocks',
   'Crypto',
 ];
 
@@ -1380,6 +1354,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const lastPriceLineBullRef = useRef<boolean | null>(null);
   const primaryPositionLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>>([]);
   const aiSetupLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>>([]);
+  const [appliedAiPlan, setAppliedAiPlan] = useState<{
+    symbol: SmcSymbol;
+    side: 'BUY' | 'SELL';
+    entry: number;
+    sl: number;
+    tp1: number;
+    tp2: number;
+  } | null>(null);
   const chartWrapRef = useRef<HTMLDivElement | null>(null);
   const chartApiRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick', Time> | null>(null);
@@ -1527,8 +1509,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const handleRefreshCharts = () => {
       setReloadNonce((n) => n + 1);
     };
+    const handleApplyAiPlan = (evt: Event) => {
+      const detail = (evt as CustomEvent<{
+        symbol: SmcSymbol;
+        side: 'BUY' | 'SELL';
+        entry: number;
+        sl: number;
+        tp1: number;
+        tp2: number;
+      }>).detail;
+      if (!detail || !Number.isFinite(detail.entry) || detail.entry <= 0) return;
+      setAppliedAiPlan(detail);
+    };
     window.addEventListener('tredaura-refresh-charts', handleRefreshCharts);
-    return () => window.removeEventListener('tredaura-refresh-charts', handleRefreshCharts);
+    window.addEventListener('tredaura-apply-ai-plan', handleApplyAiPlan);
+    return () => {
+      window.removeEventListener('tredaura-refresh-charts', handleRefreshCharts);
+      window.removeEventListener('tredaura-apply-ai-plan', handleApplyAiPlan);
+    };
   }, []);
 
   useEffect(() => {
@@ -4981,8 +4979,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         }
         if (lastFull.time === alignedTime) {
           const lockedOpen = lastFull.open;
-          const keepClose = isClosed ? realTickPrice : lastFull.close;
-          // Expand High/Low cleanly from real ticks & locked open BEFORE easing close at 60 FPS
+          // Immediately track exact live tick price so forming candle never floats above/below live price line
+          const keepClose = realTickPrice;
           const nextHigh = Number(Math.max(lockedOpen, lastFull.high, rawTickHigh, keepClose).toFixed(symbolMeta.precision));
           const nextLow = Number(Math.min(lockedOpen, lastFull.low, rawTickLow, keepClose).toFixed(symbolMeta.precision));
           liveCandle = {
@@ -4997,7 +4995,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         } else {
           // Every new candle opens cleanly at the previous candle's close while retaining real intrabar high/low wicks
           const connectedOpen = lastFull.close;
-          const initClose = isClosed ? realTickPrice : connectedOpen;
+          const initClose = realTickPrice;
           const nextHigh = Number(Math.max(connectedOpen, rawTickHigh, initClose).toFixed(symbolMeta.precision));
           const nextLow = Number(Math.min(connectedOpen, rawTickLow, initClose).toFixed(symbolMeta.precision));
           isNewBar = true;
@@ -6196,29 +6194,64 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     }
     aiSetupLinesRef.current = [];
 
-    if (!showAiSignals || activePositions.length > 0 || !aiAnalysis?.actionable || aiAnalysis.entry === null) return;
+    const matchingAppliedPlan = appliedAiPlan && appliedAiPlan.symbol === symbol ? appliedAiPlan : null;
+    if (!matchingAppliedPlan && (!showAiSignals || activePositions.length > 0 || !aiAnalysis?.actionable || aiAnalysis.entry === null)) {
+      return;
+    }
 
-    const specs = [
-      { price: aiAnalysis.entry, color: '#2563EB', style: LineStyle.Solid, title: 'ENTRY' },
-      ...(aiAnalysis.sl !== null
-        ? [{ price: aiAnalysis.sl, color: '#E11D48', style: LineStyle.Dashed, title: 'SL' }]
-        : []),
-      ...(aiAnalysis.tp1 !== null
-        ? [{ price: aiAnalysis.tp1, color: '#059669', style: LineStyle.Dashed, title: 'TP 1' }]
-        : []),
-      ...(aiAnalysis.tp2 !== null
-        ? [{ price: aiAnalysis.tp2, color: '#059669', style: LineStyle.Dashed, title: 'TP 2' }]
-        : []),
-    ];
+    const specs = matchingAppliedPlan
+      ? [
+          {
+            price: matchingAppliedPlan.entry,
+            color: '#2563EB',
+            style: LineStyle.Solid,
+            title: `AI ${matchingAppliedPlan.side} ENTRY`,
+            axisLabel: true,
+          },
+          {
+            price: matchingAppliedPlan.sl,
+            color: '#E11D48',
+            style: LineStyle.Dashed,
+            title: 'AI SL',
+            axisLabel: true,
+          },
+          {
+            price: matchingAppliedPlan.tp1,
+            color: '#059669',
+            style: LineStyle.Dashed,
+            title: 'AI TP1',
+            axisLabel: true,
+          },
+          {
+            price: matchingAppliedPlan.tp2,
+            color: '#047857',
+            style: LineStyle.Dotted,
+            title: 'AI TP2',
+            axisLabel: true,
+          },
+        ]
+      : [
+          { price: aiAnalysis!.entry!, color: '#2563EB', style: LineStyle.Solid, title: 'ENTRY', axisLabel: false },
+          ...(aiAnalysis!.sl !== null
+            ? [{ price: aiAnalysis!.sl, color: '#E11D48', style: LineStyle.Dashed, title: 'SL', axisLabel: false }]
+            : []),
+          ...(aiAnalysis!.tp1 !== null
+            ? [{ price: aiAnalysis!.tp1, color: '#059669', style: LineStyle.Dashed, title: 'TP 1', axisLabel: false }]
+            : []),
+          ...(aiAnalysis!.tp2 !== null
+            ? [{ price: aiAnalysis!.tp2, color: '#059669', style: LineStyle.Dashed, title: 'TP 2', axisLabel: false }]
+            : []),
+        ];
 
     for (const sp of specs) {
+      if (!Number.isFinite(sp.price) || sp.price <= 0) continue;
       try {
         const line = series.createPriceLine({
           price: sp.price,
           color: sp.color,
-          lineWidth: 1,
+          lineWidth: matchingAppliedPlan ? 2 : 1,
           lineStyle: sp.style,
-          axisLabelVisible: false,
+          axisLabelVisible: sp.axisLabel,
           title: sp.title,
         });
         aiSetupLinesRef.current.push(line);
@@ -6226,7 +6259,91 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         // ignore disposed series
       }
     }
-  }, [showAiSignals, activePositions.length, aiAnalysis, symbol, timeframe]);
+  }, [showAiSignals, activePositions.length, aiAnalysis, appliedAiPlan, symbol, timeframe]);
+
+  // Strict Live Spot Candle-Lock: force active forming candle on ALL timeframes (1m/5m/15m/30m/1H/4H)
+  // to always track and close at the exact live spot price from the single global live store.
+  useEffect(() => {
+    const syncFormingCandleToSpot = (spotRaw: number | undefined) => {
+      if (
+        typeof spotRaw !== 'number' ||
+        !Number.isFinite(spotRaw) ||
+        spotRaw <= 0 ||
+        !historicalLoadedRef.current ||
+        replayActiveRef.current ||
+        !isMarketOpenForSymbol(symbol)
+      ) {
+        return;
+      }
+      const fullArr = fullCandlesRef.current;
+      if (fullArr.length === 0) return;
+      const lastFull = fullArr[fullArr.length - 1];
+      // Guard against cross-source bad outlier (>4%)
+      if (lastFull.close > 0 && Math.abs(spotRaw - lastFull.close) / lastFull.close > 0.04) {
+        return;
+      }
+      const prec = symbolMeta.precision;
+      const livePx = Number(spotRaw.toFixed(prec));
+      const tfSec = TIMEFRAME_SECONDS[timeframe] ?? 900;
+      const nowBucket = (Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec) as UTCTimestamp;
+      const arr = latestCandlesRef.current;
+
+      let nextBar: TerminalCandle;
+      if (nowBucket > lastFull.time) {
+        const nextOpen = lastFull.close;
+        nextBar = {
+          time: nowBucket,
+          open: nextOpen,
+          high: Number(Math.max(nextOpen, livePx).toFixed(prec)),
+          low: Number(Math.min(nextOpen, livePx).toFixed(prec)),
+          close: livePx,
+          volume: 0,
+        };
+        fullArr.push(nextBar);
+        if (arr.length === 0 || nextBar.time > arr[arr.length - 1].time) {
+          arr.push(nextBar);
+        } else {
+          arr[arr.length - 1] = nextBar;
+        }
+      } else {
+        nextBar = {
+          ...lastFull,
+          high: Number(Math.max(lastFull.open, lastFull.high, livePx).toFixed(prec)),
+          low: Number(Math.min(lastFull.open, lastFull.low, livePx).toFixed(prec)),
+          close: livePx,
+        };
+        fullArr[fullArr.length - 1] = nextBar;
+        if (arr.length > 0 && arr[arr.length - 1].time === nextBar.time) {
+          arr[arr.length - 1] = nextBar;
+        }
+      }
+
+      const prevPx = livePriceRef.current ?? lastFull.close;
+      const isBull = livePx >= prevPx;
+      livePriceRef.current = livePx;
+      isBullTickRef.current = isBull;
+      latestBarRef.current = nextBar;
+      safeUpdateMainSeriesBar(nextBar);
+      const bullBar = nextBar.close >= nextBar.open;
+      if (lastPriceLineBullRef.current !== bullBar) {
+        lastPriceLineBullRef.current = bullBar;
+        candleSeriesRef.current?.applyOptions({ priceLineColor: bullBar ? '#16A34A' : '#DC2626' });
+        lineModeSeriesRef.current?.applyOptions({ priceLineColor: bullBar ? '#16A34A' : '#DC2626' });
+      }
+      countdownSyncRef.current?.();
+      tradeOverlaySyncRef.current?.();
+    };
+
+    const initialSpot = liveSymbolPrices?.[symbol];
+    if (typeof initialSpot === 'number') {
+      syncFormingCandleToSpot(initialSpot);
+    }
+
+    const unsubscribe = subscribeLiveStore((snap) => {
+      syncFormingCandleToSpot(snap.prices[symbol]);
+    });
+    return unsubscribe;
+  }, [symbol, timeframe, symbolMeta.precision, liveSymbolPrices, safeUpdateMainSeriesBar]);
 
   const activeSpec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
   const bidAsk = getBidAskPrices(symbol, livePrice ?? activeSpec.defaultPrice, { simMode });
@@ -9520,6 +9637,31 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               latestBarRef={latestBarRef}
             />
 
+            {/* Shaded AI Order Block (Demand / Supply Zone) synced to Plot on Chart */}
+            <AiOrderBlockOverlay
+              chart={chartApiRef.current}
+              candleSeries={candleSeriesRef.current}
+              plan={
+                appliedAiPlan && appliedAiPlan.symbol === symbol
+                  ? appliedAiPlan
+                  : showAiSignals &&
+                      activePositions.length === 0 &&
+                      aiAnalysis?.actionable &&
+                      aiAnalysis.entry !== null &&
+                      aiAnalysis.sl !== null
+                    ? {
+                        symbol,
+                        side: aiAnalysis.direction === 'SELL' ? 'SELL' : 'BUY',
+                        entry: aiAnalysis.entry,
+                        sl: aiAnalysis.sl,
+                        tp1: aiAnalysis.tp1 ?? aiAnalysis.entry,
+                        tp2: aiAnalysis.tp2 ?? aiAnalysis.entry,
+                      }
+                    : null
+              }
+              precision={symbolMeta.precision}
+            />
+
             {/* Far-Right Edge Mini Entry Badges & Directly Draggable + Manually Editable TP/SL */}
             <TradeLinesOverlay
               syncRef={tradeOverlaySyncRef}
@@ -9585,22 +9727,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 </button>
               </div>
             )}
-
-            {/* Compact Floating Bottom-Right Refresh / Jump-to-Latest Button (Above Time Axis, Left of Price Axis) */}
-            <button
-              type="button"
-              aria-label="Refresh and jump to latest candle"
-              title="Refresh & Jump to Latest"
-              onPointerDown={(e) => e.stopPropagation()}
-              onTouchStart={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleRefreshAndJumpToLatest();
-              }}
-              className="absolute bottom-7 right-[84px] z-[25] inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-[#0F172A]/92 text-[#0F172A] dark:text-white shadow-sm backdrop-blur-md hover:bg-slate-50 dark:hover:bg-[#1E293B] active:scale-95 cursor-pointer transition-all"
-            >
-              <RotateCw className={`h-3.5 w-3.5 stroke-[2.25] ${isRefreshingLatest ? 'animate-spin' : ''}`} />
-            </button>
 
             {bottomDrawMenuOpen && (
               <div
@@ -10213,7 +10339,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           )}
         </div>
         <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center text-[9px] min-[400px]:text-[9.5px] font-normal leading-none text-[var(--vp-muted)] px-1">
-          <span>Simulated Demo Only — Educational Purpose, Not Financial Advice.</span>
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent('tredaura-open-privacy'))}
@@ -11741,6 +11866,113 @@ const TradeLinesOverlay: React.FC<TradeLinesOverlayProps> = memo(
               </div>
             );
           })}
+      </div>
+    );
+  }
+);
+
+interface AiOrderBlockOverlayProps {
+  chart: IChartApi | null;
+  candleSeries: ISeriesApi<'Candlestick', Time> | null;
+  plan: {
+    symbol: SmcSymbol;
+    side: 'BUY' | 'SELL';
+    entry: number;
+    sl: number;
+    tp1: number;
+    tp2: number;
+  } | null;
+  precision: number;
+}
+
+const AiOrderBlockOverlay: React.FC<AiOrderBlockOverlayProps> = memo(
+  ({ chart, candleSeries, plan, precision }) => {
+    const boxRef = useRef<HTMLDivElement | null>(null);
+    const labelRef = useRef<HTMLSpanElement | null>(null);
+
+    useEffect(() => {
+      let rafId: number | null = null;
+
+      const updateBox = () => {
+        rafId = null;
+        const box = boxRef.current;
+        const label = labelRef.current;
+        if (!box || !label) return;
+        if (!chart || !candleSeries || !plan || !Number.isFinite(plan.entry) || plan.entry <= 0) {
+          box.style.display = 'none';
+          return;
+        }
+        const pane = chart.paneSize(0);
+        if (!pane || pane.width <= 0 || pane.height <= 0) {
+          box.style.display = 'none';
+          return;
+        }
+        const slDist = Math.abs(plan.entry - plan.sl);
+        const zoneHalf = Math.max(
+          plan.entry * 0.00025,
+          Math.min(plan.entry * 0.0035, slDist > 0 ? slDist * 0.24 : plan.entry * 0.0008)
+        );
+        const topPrice = plan.entry + zoneHalf;
+        const botPrice = plan.entry - zoneHalf;
+        const yTopRaw = candleSeries.priceToCoordinate(topPrice);
+        const yBotRaw = candleSeries.priceToCoordinate(botPrice);
+        if (
+          yTopRaw === null ||
+          yBotRaw === null ||
+          !Number.isFinite(Number(yTopRaw)) ||
+          !Number.isFinite(Number(yBotRaw))
+        ) {
+          box.style.display = 'none';
+          return;
+        }
+        const rawTop = Math.min(Number(yTopRaw), Number(yBotRaw));
+        const rawBot = Math.max(Number(yTopRaw), Number(yBotRaw));
+        const clampedTop = Math.max(0, rawTop);
+        const clampedBot = Math.min(pane.height, rawBot);
+        if (clampedBot <= 2 || clampedTop >= pane.height - 2) {
+          box.style.display = 'none';
+          return;
+        }
+        const h = Math.max(12, clampedBot - clampedTop);
+        const isBuy = plan.side === 'BUY';
+        box.style.display = 'flex';
+        box.style.top = `${clampedTop.toFixed(1)}px`;
+        box.style.height = `${h.toFixed(1)}px`;
+        box.style.width = `${Math.max(40, Math.floor(pane.width))}px`;
+        box.style.backgroundColor = isBuy ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)';
+        box.style.borderTop = isBuy ? '1px dashed rgba(5, 150, 105, 0.65)' : '1px dashed rgba(225, 29, 72, 0.65)';
+        box.style.borderBottom = isBuy ? '1px dashed rgba(5, 150, 105, 0.65)' : '1px dashed rgba(225, 29, 72, 0.65)';
+        label.style.color = isBuy ? '#047857' : '#B91C1C';
+        label.style.backgroundColor = isBuy ? 'rgba(236, 253, 245, 0.92)' : 'rgba(255, 241, 242, 0.92)';
+        label.style.borderColor = isBuy ? 'rgba(16, 185, 129, 0.4)' : 'rgba(244, 63, 94, 0.4)';
+        label.textContent = isBuy
+          ? `AI DEMAND BLOCK · ${plan.entry.toFixed(precision)}`
+          : `AI SUPPLY BLOCK · ${plan.entry.toFixed(precision)}`;
+      };
+
+      const schedule = () => {
+        if (rafId !== null) return;
+        rafId = window.requestAnimationFrame(updateBox);
+      };
+
+      updateBox();
+      const timer = window.setInterval(schedule, 220);
+      return () => {
+        window.clearInterval(timer);
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+      };
+    }, [chart, candleSeries, plan, precision]);
+
+    return (
+      <div
+        ref={boxRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute left-0 z-[10] hidden items-center justify-start px-2"
+      >
+        <span
+          ref={labelRef}
+          className="rounded border px-1.5 py-0.5 font-mono-tabular text-[8.5px] font-extrabold tracking-wide whitespace-nowrap"
+        />
       </div>
     );
   }

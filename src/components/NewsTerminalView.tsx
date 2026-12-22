@@ -314,7 +314,7 @@ const ImpactIndicator: React.FC<{ impact: EnrichedCalendarEvent['impact']; compa
   const isHigh = impact === 'High';
   const isMed = impact === 'Medium';
   const color = isHigh ? '#DC2626' : isMed ? '#EA580C' : '#CA8A04';
-  const label = isHigh ? 'Red Impact' : isMed ? 'Med Impact' : 'Low Impact';
+  const label = isHigh ? 'ज़्यादा असर' : isMed ? 'मध्यम असर' : 'कम असर';
   const activeBars = isHigh ? 3 : isMed ? 2 : 1;
 
   return (
@@ -624,18 +624,17 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
               </div>
             </div>
 
-        {/* Section 1 & 2: Event Summary + Market vs Fed/Govt View (Clean Hairline Grid, Zero Nested Boxes) */}
+        {/* Section 1 & 2: न्यूज़ का असली मतलब + भीड़ बनाम फेड */}
         <div className="border-t border-slate-100 pt-2.5 grid grid-cols-1 md:grid-cols-2 gap-3">
           <div className="space-y-1">
             <div className="text-xs font-bold text-[#0F172A]">
-              न्यूज़ का असली मतलब <span className="font-medium text-slate-400">(Event Summary)</span>
+              न्यूज़ का असली मतलब
             </div>
             <p className="text-[13px] text-slate-700 leading-relaxed">{predictor.newsMeaning}</p>
           </div>
           <div className="space-y-1 md:border-l md:border-slate-100 md:pl-3">
             <div className="text-xs font-bold text-[#0F172A]">
-              पब्लिक और गवर्नमेंट का रुख़{' '}
-              <span className="font-medium text-slate-400">(Market vs. Fed/Govt View)</span>
+              भीड़ बनाम फेड
             </div>
             <p className="text-[13px] text-slate-700 leading-relaxed">
               {predictor.crowdVsCentralBank}
@@ -705,24 +704,27 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
             </div>
           </div>
 
-          {/* Two Clean Trigger Lines */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-0.5 text-[12.5px] leading-relaxed">
-            <p className="text-slate-800">
-              <span className="font-bold text-[#15803D]">▲ </span>
-              {predictor.ifActualAbove}
-            </p>
-            <p className="text-slate-800">
-              <span className="font-bold text-[#B91C1C]">▼ </span>
-              {predictor.ifActualBelow}
-            </p>
+          {/* दो साफ़ अगर / तो ट्रिगर लाइनें */}
+          <div className="space-y-1 pt-0.5">
+            <div className="text-xs font-bold text-[#0F172A]">अगर / तो ट्रिगर</div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[12.5px] leading-relaxed">
+              <p className="text-slate-800">
+                <span className="font-bold text-[#15803D]">▲ </span>
+                {predictor.ifActualAbove}
+              </p>
+              <p className="text-slate-800">
+                <span className="font-bold text-[#B91C1C]">▼ </span>
+                {predictor.ifActualBelow}
+              </p>
+            </div>
           </div>
         </div>
 
-        {/* Section 4: अनुमानित प्वाइंट्स मूव (Expected Impact) + Smart Money Alert */}
+        {/* Section 4: अनुमानित प्वाइंट्स मूव */}
         <div className="border-t border-slate-100 pt-2.5 space-y-2">
           <div className="space-y-1.5">
             <span className="block text-xs font-bold text-[#0F172A]">
-              अनुमानित प्वाइंट्स मूव <span className="font-medium text-slate-400">(Expected Impact)</span>
+              अनुमानित प्वाइंट्स मूव
             </span>
 
             <div className="grid grid-cols-4 gap-1.5 font-mono-tabular text-center">
@@ -771,19 +773,18 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
         <div className="mx-auto w-full max-w-5xl px-3 sm:px-6 py-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
             <h2 className="text-sm font-bold tracking-tight text-[#0F172A] whitespace-nowrap truncate">
-              AI News Terminal <span className="font-normal text-slate-400">•</span>{' '}
-              <span className="font-semibold text-emerald-700">Live</span>
+              लाइव AI न्यूज़ टर्मिनल
             </h2>
           </div>
 
           <div className="flex items-center gap-2 shrink-0 text-[10px] font-mono-tabular font-semibold text-slate-500">
             <span className="inline-flex items-center gap-1">
               <span className="h-1.5 w-1.5 rounded-full bg-[#DC2626]" />
-              High
+              ज़्यादा
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="h-1.5 w-1.5 rounded-full bg-[#EA580C]" />
-              Med
+              मध्यम
             </span>
             <span className="text-slate-700">{upcomingEvents.length}</span>
           </div>

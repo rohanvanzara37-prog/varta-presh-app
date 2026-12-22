@@ -21,10 +21,10 @@ export interface MarketSelectorAsset {
   category: MarketCategoryRaw;
 }
 
-type FilterTab = 'Fav' | 'All' | 'Gold' | 'Forex' | 'Crypto' | 'Indices';
+type FilterTab = 'Fav' | 'All' | 'Gold' | 'Forex' | 'Crypto';
 
-const FILTER_TABS: FilterTab[] = ['Fav', 'All', 'Gold', 'Forex', 'Crypto', 'Indices'];
-const FAVORITES_STORAGE_KEY = 'tredaura_favorite_markets_v2';
+const FILTER_TABS: FilterTab[] = ['Fav', 'All', 'Gold', 'Forex', 'Crypto'];
+const FAVORITES_STORAGE_KEY = 'tredaura_favorite_markets_v3';
 const MODAL_QUOTES_CACHE_KEY = 'tredaura_modal_quotes_v1';
 const DEFAULT_FAVORITES: SmcSymbol[] = [
   'XAUUSD',
@@ -32,7 +32,9 @@ const DEFAULT_FAVORITES: SmcSymbol[] = [
   'XAGUSD',
   'USOIL',
   'EURUSD',
-  'NIFTY50',
+  'GBPUSD',
+  'ETHUSDT',
+  'SOLUSDT',
 ];
 
 interface LiveQuoteEntry {
@@ -160,7 +162,6 @@ function matchesTab(
   if (tab === 'Gold') return asset.value === 'XAUUSD' || asset.value === 'XAGUSD';
   if (tab === 'Forex') return asset.category === 'Forex';
   if (tab === 'Crypto') return asset.category === 'Crypto';
-  if (tab === 'Indices') return asset.category === 'Indices';
   return true;
 }
 

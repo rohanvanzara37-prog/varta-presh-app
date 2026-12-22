@@ -37,6 +37,7 @@ export type TrapAlertState = 'LONGS TRAPPED' | 'SHORTS TRAPPED' | 'NO TRAP';
 export type SniperLockStatus =
   | 'READY_GOD_MODE'
   | 'READY_SNIPER'
+  | 'NEWS_ALERT'
   | 'MOVE_MISSED'
   | 'SKIP_LOW_RR'
   | 'TRAP_BLOCKED'
@@ -44,6 +45,14 @@ export type SniperLockStatus =
   | 'STREAK_GUARD_WAIT'
   | 'WAITING_CONFLUENCE'
   | 'SYNCING';
+
+export interface TripleBrainMacroInput {
+  status: 'SAFE' | 'ALERT';
+  dxyBias: 'UP' | 'DOWN' | 'FLAT';
+  eventTitle: string;
+  summaryHi: string;
+  groundedByGemini?: boolean;
+}
 
 export interface ApexQuantInput {
   symbol: SmcSymbol;
@@ -58,6 +67,7 @@ export interface ApexQuantInput {
   realAsks: QuantDepthLevel[];
   depthSource: 'BINANCE_L2' | 'FLOW_EST';
   unifiedSig: GoldBotSignalOutput | null;
+  newsMacro?: TripleBrainMacroInput | null;
 }
 
 export interface ApexQuantOutput {
@@ -150,6 +160,7 @@ export function runApexQuantEngine(input: ApexQuantInput): ApexQuantOutput {
     realAsks,
     depthSource,
     unifiedSig,
+    newsMacro,
   } = input;
 
   const valid = candles.filter(
@@ -221,7 +232,8 @@ export function runApexQuantEngine(input: ApexQuantInput): ApexQuantOutput {
       tp2: roundTo(spot, precision),
       rrRatio: 0,
       rrLabel: '1:2.5+',
-      hindiReason: 'लाइव 4H/1H/15m डेटा और 500 कैंडल बैकटेस्ट सिंक हो रहा है।',
+      hindiReason:
+        '4 घंटे व 1 घंटे की बाज़ार संरचना तथा 500 कैंडल ऐतिहासिक परीक्षण जुड़ रहा है। समाचार और डॉलर सूचकांक की जाँच पूरी होते ही निर्णय दिखेगा।',
       bslDeep: roundTo(spot, precision),
       nearStopHunt: roundTo(spot, precision),
       liveSpot: roundTo(spot, precision),
@@ -562,6 +574,9 @@ export function runApexQuantEngine(input: ApexQuantInput): ApexQuantOutput {
   // Self-Learning Trap Blacklist Check
   const trapBlocked = isPriceInTrapBlacklist(guard, entry, tradeSide, atr, symbol);
 
+  // News alert veto check (Brain 3)
+  const newsAlertActive = newsMacro?.status === 'ALERT';
+
   // Strict Sniper Lock Priority Order
   const meetsConfluence = confluencePct >= guard.requiredConfluencePct;
   const godModeConfirmed =
@@ -571,7 +586,23 @@ export function runApexQuantEngine(input: ApexQuantInput): ApexQuantOutput {
     meetsConfluence &&
     !goldenPocket.moveMissed &&
     !lowRrSkipped &&
-    !trapBlocked;
+    !trapBlocked &&
+    !newsAlertActive;
+
+  const sideHi = tradeSide === 'BUY' ? 'खरीद' : 'बिक्री';
+  const htfHi =
+    tripleTf.tf1h === 'BEARISH'
+      ? 'मंदी'
+      : tripleTf.tf1h === 'BULLISH'
+        ? 'तेज़ी'
+        : 'तटस्थ';
+  const newsLineHi = newsAlertActive
+    ? `समाचार चेतावनी (${newsMacro?.eventTitle ?? 'उच्च प्रभाव'}) सक्रिय है।`
+    : newsMacro?.dxyBias === 'UP'
+      ? 'डॉलर सूचकांक मज़बूत है व तत्काल समाचार खतरा नहीं है।'
+      : newsMacro?.dxyBias === 'DOWN'
+        ? 'डॉलर सूचकांक नरम है व तत्काल समाचार खतरा नहीं है।'
+        : 'तत्काल कोई उच्च-प्रभाव समाचार खतरा नहीं है।';
 
   let statusLock: SniperLockStatus;
   let verdictTitle: string;
@@ -579,54 +610,69 @@ export function runApexQuantEngine(input: ApexQuantInput): ApexQuantOutput {
   let executeButtonLabel = '';
   let hindiReason = '';
 
-  if (trapBlocked) {
+  if (newsAlertActive) {
+    statusLock = 'NEWS_ALERT';
+    verdictTitle = 'WAIT — NEWS ALERT';
+    canExecute = false;
+    executeButtonLabel = 'Blocked — High-Impact News Alert';
+    hindiReason =
+      `उच्च-प्रभाव आर्थिक समाचार (${newsMacro?.eventTitle ?? 'मुख्य घोषणा'}) नज़दीक होने से तेज़ उतार-चढ़ाव संभव है। ऐतिहासिक सफलता ${backtest.overallWinRate}% होने पर भी अभी सौदा रोकना सुरक्षित है।`;
+  } else if (trapBlocked) {
     statusLock = 'TRAP_BLOCKED';
     verdictTitle = 'TRAP LEVEL BLACKLISTED';
     canExecute = false;
     executeButtonLabel = 'Blocked — Previous SL Trap Zone';
-    hindiReason = 'इस भाव के पास पहले SL हिट हुआ था — एक जीत के बाद यह ज़ोन अनलॉक होगा।';
+    hindiReason =
+      `इस भाव के पास पहले स्टॉप-लॉस लगा था, इसलिए प्रणाली ने इसे अवरुद्ध किया है। ${newsLineHi}`;
   } else if (goldenPocket.moveMissed) {
     statusLock = 'MOVE_MISSED';
     verdictTitle = 'MOVE MISSED — WAIT FOR PULLBACK';
     canExecute = false;
     executeButtonLabel = 'Waiting for Pullback...';
-    hindiReason = `भाव एंट्री ज़ोन से ${Math.round(goldenPocket.distFromZoneAtr * 100)}% ATR भाग चुका है — चेज़ न करें, पुलबैक का इंतज़ार करें।`;
+    hindiReason =
+      `भाव मुख्य क्षेत्र से ${Math.round(goldenPocket.distFromZoneAtr * 100)}% आगे निकल चुका है — पीछा न करें, वापसी पर ${sideHi} की प्रतीक्षा करें। ${newsLineHi}`;
   } else if (lowRrSkipped) {
     statusLock = 'SKIP_LOW_RR';
     verdictTitle = 'SKIP — LOW RR';
     canExecute = false;
     executeButtonLabel = 'Skipped — RR Below 1:2.5';
-    hindiReason = `सामने की लिक्विडिटी तक रिवॉर्ड सिर्फ़ 1:${maxAchievableRr.toFixed(1)} है — न्यूनतम 1:2.5 चाहिए।`;
+    hindiReason =
+      `सामने की तरलता तक लाभ-जोखिम अनुपात केवल 1:${maxAchievableRr.toFixed(1)} है, जबकि न्यूनतम 1:2.5 आवश्यक है। ऐतिहासिक सफलता ${backtest.overallWinRate}% है; ${newsLineHi}`;
   } else if (godModeConfirmed) {
     statusLock = 'READY_GOD_MODE';
     verdictTitle = `GOD-MODE A+ CONFIRMED · ${tradeSide}`;
     canExecute = true;
     executeButtonLabel = `1-Tap Execute ${tradeSide}`;
-    hindiReason = `4H/1H/15m तीनों ${tradeSide === 'BUY' ? 'तेज़' : 'कमज़ोर'} हैं + ${goldenPocket.tag} तैयार है (${confluencePct}%)।`;
+    hindiReason =
+      `तीनों समय-सीमाएँ ${htfHi} दिशा में हैं और ऐतिहासिक सफलता ${backtest.overallWinRate}% के साथ अनुकूल स्तर (${confluencePct}%) बना है। ${newsLineHi}`;
   } else if (isDivergent || !htfAligned) {
     statusLock = 'HTF_CONFLICT';
     verdictTitle = `WAIT — 1H ${tripleTf.tf1h} LOCK (${tradeSide} ONLY)`;
     canExecute = false;
     executeButtonLabel = `Waiting ${tradeSide} Alignment...`;
-    hindiReason = `1H ट्रेंड ${tripleTf.tf1h === 'BEARISH' ? 'मंदी (BEAR)' : 'तेज़ी (BULL)'} है — सिर्फ़ ${tradeSide} सेटअप का इंतज़ार करें।`;
+    hindiReason =
+      `1 घंटे की संरचना ${htfHi} है, इसलिए केवल ${sideHi} अवसर की पुष्टि की प्रतीक्षा करें। ऐतिहासिक सफलता ${backtest.overallWinRate}% है; ${newsLineHi}`;
   } else if (guard.consecutiveLosses >= 2 && !meetsConfluence) {
     statusLock = 'STREAK_GUARD_WAIT';
     verdictTitle = `STREAK GUARD · NEED ${guard.requiredConfluencePct}%`;
     canExecute = false;
     executeButtonLabel = `Need ${guard.requiredConfluencePct}% Confluence (${confluencePct}%)`;
-    hindiReason = `लगातार ${guard.consecutiveLosses} SL के कारण सेफ़्टी लॉक चालू है — अब ${guard.requiredConfluencePct}% सहमति चाहिए।`;
+    hindiReason =
+      `लगातार ${guard.consecutiveLosses} हानि के बाद सुरक्षा नियम चालू है — प्रवेश हेतु ${guard.requiredConfluencePct}% सहमति चाहिए। ${newsLineHi}`;
   } else if (meetsConfluence && quantSide === tradeSide) {
     statusLock = 'READY_SNIPER';
     verdictTitle = `SNIPER ${tradeSide} READY · ${confluencePct}%`;
     canExecute = true;
     executeButtonLabel = `1-Tap Execute ${tradeSide}`;
-    hindiReason = `${alignedAlgoCount}/26 क्वांट एल्गो + ${tripleTf.label} एक साथ ${tradeSide} दिखा रहे हैं।`;
+    hindiReason =
+      `${alignedAlgoCount}/26 संकेत और ${backtest.overallWinRate}% ऐतिहासिक सफलता एक साथ ${sideHi} का समर्थन कर रहे हैं। ${newsLineHi}`;
   } else {
     statusLock = 'WAITING_CONFLUENCE';
     verdictTitle = `SCANNING ${tradeSide} · ${confluencePct}%`;
     canExecute = false;
     executeButtonLabel = `Waiting for ${tradeSide} Confirmation...`;
-    hindiReason = `${alignedAlgoCount} पक्ष / ${opposingAlgoCount} विपक्ष एल्गो — ${guard.requiredConfluencePct}% सहमति मिलते ही एंट्री खुलेगी।`;
+    hindiReason =
+      `संरचना पक्ष में ${alignedAlgoCount}/26 संकेत और ${backtest.overallWinRate}% ऐतिहासिक सफलता है, परंतु ${guard.requiredConfluencePct}% सहमति की प्रतीक्षा है। ${newsLineHi}`;
   }
 
   return {

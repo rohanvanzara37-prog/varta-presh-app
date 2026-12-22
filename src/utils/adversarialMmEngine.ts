@@ -8,6 +8,9 @@ export interface AdversarialMmInput {
   htf1hBias: TfBias;
   smartMoneyBuyPct: number;
   tradeSide: 'BUY' | 'SELL';
+  masterCanExecute?: boolean;
+  newsAlert?: boolean;
+  masterSkipReason?: string;
 }
 
 export interface AdversarialMmOutput {
@@ -94,11 +97,12 @@ export function runAdversarialMmEngine(input: AdversarialMmInput): AdversarialMm
 
   if (valid.length < 24) {
     const spot = input.liveSpot && input.liveSpot > 0 ? input.liveSpot : valid.at(-1)?.close ?? 0;
+    const initRetailLong = htfSide === 'SELL' ? 51 : 49;
     return {
       hasData: false,
-      retailLongPct: 50,
-      retailShortPct: 50,
-      retailSide: 'LONG',
+      retailLongPct: initRetailLong,
+      retailShortPct: 100 - initRetailLong,
+      retailSide: htfSide === 'SELL' ? 'LONG' : 'SHORT',
       retailTrapped: false,
       smartMoneySide: htfSide === 'BUY' ? 'LONG' : 'SHORT',
       counterCrowdSide: htfSide,
@@ -111,8 +115,8 @@ export function runAdversarialMmEngine(input: AdversarialMmInput): AdversarialMm
       passedGates: 0,
       totalGates: 5,
       approved: false,
-      vetoLabel: 'VETO: WAIT FOR SWEEP',
-      hindiVerdict: 'लाइव कैंडल डेटा सिंक हो रहा है — स्वीप पुष्टि का इंतज़ार करें।',
+      vetoLabel: 'VETO — WAIT FOR SETUP',
+      hindiVerdict: 'सीधा बाज़ार आँकड़ा जुड़ रहा है — तरलता स्वीप की पुष्टि तक प्रतीक्षा करें।',
     };
   }
 
@@ -155,9 +159,12 @@ export function runAdversarialMmEngine(input: AdversarialMmInput): AdversarialMm
   if (rsi14 >= 68) fomoLongScore += 8;
   else if (rsi14 <= 32) fomoLongScore -= 8;
 
-  const retailLongPct = Math.round(clamp(fomoLongScore, 14, 86));
+  const rawRetailLongPct = Math.round(clamp(fomoLongScore, 14, 86));
+  // Break exact 50/50 tie strictly opposite to Master Triple-Brain direction so zero contradiction can occur
+  const retailLongPct =
+    rawRetailLongPct === 50 ? (htfSide === 'SELL' ? 51 : 49) : rawRetailLongPct;
   const retailShortPct = 100 - retailLongPct;
-  const retailSide: 'LONG' | 'SHORT' = retailLongPct >= 50 ? 'LONG' : 'SHORT';
+  const retailSide: 'LONG' | 'SHORT' = retailLongPct > 50 ? 'LONG' : 'SHORT';
 
   // Candle wick rejection defense (last 2 bars)
   const barWickCheck = (b: QuantCandle) => {
@@ -171,29 +178,18 @@ export function runAdversarialMmEngine(input: AdversarialMmInput): AdversarialMm
   const upperReject = Math.max(wLast.uw, wPrev.uw) >= 0.35;
   const lowerReject = Math.max(wLast.lw, wPrev.lw) >= 0.35;
 
-  // Determine Smart Money side using HTF lock + live flow + rejection wicks
-  const smartMoneyBiasScore =
-    (input.htf1hBias === 'BEARISH' ? -2 : input.htf1hBias === 'BULLISH' ? 2 : 0) +
-    (input.smartMoneyBuyPct >= 53 ? 1 : input.smartMoneyBuyPct <= 47 ? -1 : 0) +
-    (upperReject && !lowerReject ? -1 : lowerReject && !upperReject ? 1 : 0);
-
-  const smartMoneySide: 'LONG' | 'SHORT' =
-    input.htf1hBias === 'BEARISH'
-      ? 'SHORT'
-      : input.htf1hBias === 'BULLISH'
-        ? 'LONG'
-        : smartMoneyBiasScore >= 0
-          ? 'LONG'
-          : 'SHORT';
-
+  // STRICT SYNC RULE: Smart Money is ALWAYS strictly counter-crowd!
+  // Retail > 50% LONG  => Smart Money MUST be SHORT (SELL, red)
+  // Retail > 50% SHORT => Smart Money MUST be LONG (BUY, green)
+  const smartMoneySide: 'LONG' | 'SHORT' = retailSide === 'LONG' ? 'SHORT' : 'LONG';
   const counterCrowdSide: 'BUY' | 'SELL' = smartMoneySide === 'LONG' ? 'BUY' : 'SELL';
 
-  // Retail is trapped when crowd heavily crowds opposite to Smart Money OR hits RSI/BB extreme with rejection wick
+  // Retail is trapped when crowd heavily crowds one side or hits RSI/BB extreme with rejection wick
   const crowdedLong = retailLongPct >= 58 || rsi14 >= 66 || bbPos >= 0.92;
   const crowdedShort = retailShortPct >= 58 || rsi14 <= 34 || bbPos <= 0.08;
   const retailTrapped =
-    (retailSide === 'LONG' && smartMoneySide === 'SHORT' && crowdedLong) ||
-    (retailSide === 'SHORT' && smartMoneySide === 'LONG' && crowdedShort) ||
+    (retailSide === 'LONG' && crowdedLong) ||
+    (retailSide === 'SHORT' && crowdedShort) ||
     (rsi14 >= 68 && upperReject) ||
     (rsi14 <= 32 && lowerReject);
 
@@ -295,20 +291,34 @@ export function runAdversarialMmEngine(input: AdversarialMmInput): AdversarialMm
     (gate4BayesEdge ? 1 : 0) +
     (gate5MagnetClear ? 1 : 0);
 
-  const approved = passedGates >= 4 && gate1Htf;
-  const vetoLabel = approved ? 'EXECUTE COUNTER-CROWD' : 'VETO: WAIT FOR SWEEP';
+  // Force VETO whenever Master Verdict is SKIP/WAIT, News Alert is active, or counter-crowd conflicts with HTF tradeSide
+  const masterBlocked =
+    input.masterCanExecute === false || Boolean(input.newsAlert);
+  const sideSynced = counterCrowdSide === input.tradeSide;
 
-  // Crisp 1-line Hindi AI Verdict explaining the exact trap & counter-move
+  const approved = !masterBlocked && sideSynced && passedGates >= 4 && gate1Htf;
+  const vetoLabel = approved
+    ? counterCrowdSide === 'SELL'
+      ? 'EXECUTE SELL COUNTER-CROWD'
+      : 'EXECUTE BUY COUNTER-CROWD'
+    : 'VETO — WAIT FOR SETUP';
+
+  // Crisp 1-line pure Devanagari Hindi AI Verdict (ZERO Hinglish)
   const pctDom = retailSide === 'LONG' ? retailLongPct : retailShortPct;
+  const retailSideHi = retailSide === 'LONG' ? 'खरीद (लॉन्ग)' : 'बिक्री (शॉर्ट)';
   let hindiVerdict: string;
-  if (approved && retailSide === 'LONG') {
-    hindiVerdict = `रिटेल ${pctDom}% LONG फँसे हैं — स्मार्ट मनी ${stopHuntTarget.toFixed(prec)} (SSL) तक नीचे स्टॉप-हंट SELL चला सकती है।`;
+  if (input.newsAlert) {
+    hindiVerdict = `उच्च-प्रभाव समाचार चेतावनी सक्रिय है — ${stopHuntTarget.toFixed(prec)} के आसपास झटके से बचने हेतु सौदा रोकें।`;
+  } else if (masterBlocked) {
+    hindiVerdict = `खुदरा भीड़ ${pctDom}% ${retailSideHi} में है, परंतु मुख्य निर्णय प्रतीक्षा में है — सुरक्षित स्तर तक रुकें।`;
+  } else if (approved && retailSide === 'LONG') {
+    hindiVerdict = `खुदरा व्यापारी ${pctDom}% खरीद में फँसे हैं — संस्थागत धन ${stopHuntTarget.toFixed(prec)} तक नीचे बिक्री चला सकता है।`;
   } else if (approved && retailSide === 'SHORT') {
-    hindiVerdict = `रिटेल ${pctDom}% SHORT फँसे हैं — स्मार्ट मनी ${stopHuntTarget.toFixed(prec)} (BSL) तक ऊपर स्क्वीज़ BUY कर सकती है।`;
+    hindiVerdict = `खुदरा व्यापारी ${pctDom}% बिक्री में फँसे हैं — संस्थागत धन ${stopHuntTarget.toFixed(prec)} तक ऊपर खरीद चला सकता है।`;
   } else if (retailTrapped) {
-    hindiVerdict = `रिटेल ${pctDom}% ${retailSide} ट्रैप बन रहा है, लेकिन ${passedGates}/5 गेट्स — ${stopHuntTarget.toFixed(prec)} स्वीप का इंतज़ार करें।`;
+    hindiVerdict = `खुदरा भीड़ ${pctDom}% ${retailSideHi} जाल में है, परंतु ${passedGates}/5 शर्तें पूरी हैं — ${stopHuntTarget.toFixed(prec)} स्वीप तक रुकें।`;
   } else {
-    hindiVerdict = `भीड़ संतुलित (${pctDom}% ${retailSide}) — 1H ट्रेंड के साथ ${stopHuntTarget.toFixed(prec)} लिक्विडिटी स्वीप की प्रतीक्षा करें।`;
+    hindiVerdict = `भीड़ अभी संतुलित (${pctDom}% ${retailSideHi}) है — मुख्य दिशा में ${stopHuntTarget.toFixed(prec)} तरलता स्वीप की प्रतीक्षा करें।`;
   }
 
   return {

@@ -12,8 +12,8 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { QuantAiView } from './components/QuantAiView';
-import { AiSuiteView } from './components/AiSuiteView';
+import { AiProView } from './components/AiProView';
+import { CandleXrayView } from './components/CandleXrayView';
 import { BottomNavBar } from './components/BottomNavBar';
 import { DemoAccountDrawer } from './components/DemoAccountDrawer';
 import { ForexMarketView } from './components/ForexMarketView';
@@ -78,6 +78,11 @@ import {
   type TrailingMode,
 } from './utils/demoAccount';
 import { getLatestBusPrices, publishAccountTickDirect } from './utils/liveTickBus';
+import {
+  startGlobalLivePriceEngine,
+  subscribeLiveStore,
+  type LiveStoreSnapshot,
+} from './utils/globalLivePriceStore';
 import { fetchAllLiveMarkets } from './utils/marketFeeds';
 import {
   FRIDAY_REAL_CLOSE_GOLD,
@@ -125,7 +130,7 @@ const DEFAULT_MARKET_ASSETS: MarketAsset[] = [
   {
     id: 'btcusd',
     tvSymbol: 'BINANCE:BTCUSDT',
-    displayPair: 'BTC/USD',
+    displayPair: 'BTC/USDT',
     name: 'Bitcoin',
     category: 'Crypto',
     livePrice: 0,
@@ -133,14 +138,26 @@ const DEFAULT_MARKET_ASSETS: MarketAsset[] = [
     provider: 'Syncing Live Feed',
   },
   {
-    id: 'ethusd',
-    tvSymbol: 'BINANCE:ETHUSDT',
-    displayPair: 'ETH/USD',
-    name: 'Ethereum',
-    category: 'Crypto',
+    id: 'xagusd',
+    tvSymbol: 'OANDA:XAGUSD',
+    displayPair: 'XAG/USD',
+    name: 'Silver Spot (Troy Oz)',
+    category: 'Metals',
     livePrice: 0,
     changePct24h: 0,
     provider: 'Syncing Live Feed',
+    unitLabel: 'oz',
+  },
+  {
+    id: 'usoil',
+    tvSymbol: 'TVC:USOIL',
+    displayPair: 'USOIL',
+    name: 'WTI Crude Oil (bbl)',
+    category: 'Commodities',
+    livePrice: 0,
+    changePct24h: 0,
+    provider: 'Syncing Live Feed',
+    unitLabel: 'bbl',
   },
   {
     id: 'eurusd',
@@ -153,51 +170,30 @@ const DEFAULT_MARKET_ASSETS: MarketAsset[] = [
     provider: 'Syncing Live Feed',
   },
   {
-    id: 'us500',
-    tvSymbol: 'FOREXCOM:SPXUSD',
-    displayPair: 'S&P 500',
-    name: 'S&P 500 Index (US500)',
-    category: 'Indices',
+    id: 'gbpusd',
+    tvSymbol: 'FX:GBPUSD',
+    displayPair: 'GBP/USD',
+    name: 'British Pound / US Dollar',
+    category: 'Forex',
     livePrice: 0,
     changePct24h: 0,
     provider: 'Syncing Live Feed',
   },
   {
-    id: 'us30',
-    tvSymbol: 'TVC:DJI',
-    displayPair: 'US30',
-    name: 'Dow Jones 30 (US30)',
-    category: 'Indices',
-    livePrice: 0,
-    changePct24h: 0,
-    provider: 'Syncing Live Feed',
-  },
-  {
-    id: 'usoil',
-    tvSymbol: 'TVC:USOIL',
-    displayPair: 'US OIL',
-    name: 'WTI Crude Oil (bbl)',
-    category: 'Commodities',
-    livePrice: 0,
-    changePct24h: 0,
-    provider: 'Syncing Live Feed',
-    unitLabel: 'bbl',
-  },
-  {
-    id: 'solusd',
-    tvSymbol: 'BINANCE:SOLUSDT',
-    displayPair: 'SOL/USD',
-    name: 'Solana',
+    id: 'ethusd',
+    tvSymbol: 'BINANCE:ETHUSDT',
+    displayPair: 'ETH/USDT',
+    name: 'Ethereum',
     category: 'Crypto',
     livePrice: 0,
     changePct24h: 0,
     provider: 'Syncing Live Feed',
   },
   {
-    id: 'bnbusd',
-    tvSymbol: 'BINANCE:BNBUSDT',
-    displayPair: 'BNB/USD',
-    name: 'BNB',
+    id: 'solusd',
+    tvSymbol: 'BINANCE:SOLUSDT',
+    displayPair: 'SOL/USDT',
+    name: 'Solana',
     category: 'Crypto',
     livePrice: 0,
     changePct24h: 0,
@@ -308,6 +304,32 @@ export default function App() {
   const liveSymbolPricesRef = useRef<Partial<Record<SmcSymbol, number>>>({});
   const lastLiveTickAtRef = useRef<Partial<Record<SmcSymbol, number>>>({});
   const lastWatermarkWrittenRef = useRef<number>(demoAccount.propShield.maxEquity);
+  const [liveStoreSnap, setLiveStoreSnap] = useState<LiveStoreSnapshot>({
+    prices: {},
+    whaleFlow: {},
+    dxyPrice: null,
+    dxyChangePct: 0,
+    updatedAt: 0,
+    binanceConnected: false,
+  });
+
+  // Single authoritative real-time price store feeding Chart, AI Analysis, Quant AI, and News
+  useEffect(() => {
+    const stopEngine = startGlobalLivePriceEngine();
+    const unsub = subscribeLiveStore((snap) => {
+      for (const [sym, px] of Object.entries(snap.prices) as Array<[SmcSymbol, number]>) {
+        if (typeof px === 'number' && Number.isFinite(px) && px > 0) {
+          liveSymbolPricesRef.current[sym] = px;
+          lastLiveTickAtRef.current[sym] = Date.now();
+        }
+      }
+      setLiveStoreSnap(snap);
+    });
+    return () => {
+      unsub();
+      stopEngine();
+    };
+  }, []);
 
   useEffect(() => {
     const onOpenPrivacy = () => setPrivacyModalOpen(true);
@@ -741,8 +763,8 @@ export default function App() {
         liveSymbolPricesRef.current[sym] = merged[sym];
       }
     });
-    return { ...merged, ...liveSymbolPricesRef.current };
-  }, [marketAssets]);
+    return { ...merged, ...liveSymbolPricesRef.current, ...liveStoreSnap.prices };
+  }, [marketAssets, liveStoreSnap]);
 
   const demoMetrics = useMemo(
     () => computeDemoAccountMetrics(demoAccount, { ...liveSymbolPrices, ...liveSymbolPricesRef.current }),
@@ -1701,8 +1723,8 @@ export default function App() {
 
   const isFixedViewportTab =
     (activeTab === 'terminal' && !activeMarketAsset) ||
-    activeTab === 'ai' ||
-    activeTab === 'quant' ||
+    activeTab === 'aiPro' ||
+    activeTab === 'xray' ||
     activeTab === 'news';
 
   return (
@@ -1776,7 +1798,9 @@ export default function App() {
 
       <main
         className={
-          (activeTab === 'terminal' && !activeMarketAsset) || activeTab === 'ai' || activeTab === 'quant'
+          (activeTab === 'terminal' && !activeMarketAsset) ||
+          activeTab === 'aiPro' ||
+          activeTab === 'xray'
             ? 'flex-1 min-h-0 w-full mx-auto max-w-7xl px-1.5 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-clip flex flex-col'
             : activeTab === 'news'
               ? 'flex-1 min-h-0 w-full mx-auto max-w-7xl px-2 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-clip flex flex-col'
@@ -1784,62 +1808,30 @@ export default function App() {
         }
       >
         {/* All 4 bottom tabs stay permanently mounted in DOM for 0ms instant switching */}
-        <div className={activeTab === 'ai' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>
-          <AiSuiteView
-            onNavigateTab={handleSelectTab}
-            onSelectSymbolAndJump={handleOpenPairInTerminal}
-            externalTvSymbol={selectedMarketSymbol}
-            onSelectTvSymbol={handleSelectMarketSymbol}
-            themeMode={themeMode}
-            demoPositions={demoAccount.positions}
-            demoHistory={demoAccount.history}
-            demoMetrics={demoMetrics}
-            demoBalance={demoAccount.balance}
-            demoDefaultLot={demoAccount.defaultLot}
-            simMode={demoAccount.simMode}
+        <div className={activeTab === 'aiPro' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>
+          <AiProView
+            activeSymbol={activeDemoSymbol}
             liveSymbolPrices={liveSymbolPrices}
-            onLivePriceTick={handleLivePriceTick}
-            onExecuteDemoOrder={handleExecuteDemoOrder}
-            onPlaceLimitOrder={handlePlaceLimitOrder}
-            onPartialCloseDemoPosition={handlePartialCloseDemoPosition}
-            onUpdateDemoPositionTpSl={handleUpdateDemoPositionTpSl}
-            onCloseDemoPosition={handleCloseDemoPosition}
-            onChangeDemoDefaultLot={handleChangeDemoDefaultLot}
-            onApplyAiSetupToTerminal={(_setup, sym) => {
-              const tvMap: Record<string, string> = {
+            dxyPrice={liveStoreSnap.dxyPrice}
+            whaleFlow={liveStoreSnap.whaleFlow}
+            walletBalance={demoMetrics.equity > 0 ? demoMetrics.equity : demoAccount.balance}
+            onSelectSymbol={(sym) => {
+              const tvMap: Partial<Record<SmcSymbol, string>> = {
                 XAUUSD: 'OANDA:XAUUSD',
+                BTCUSDT: 'BINANCE:BTCUSDT',
+                XAGUSD: 'OANDA:XAGUSD',
+                USOIL: 'TVC:USOIL',
                 EURUSD: 'FX:EURUSD',
                 GBPUSD: 'FX:GBPUSD',
-                USDJPY: 'FX:USDJPY',
-                AUDUSD: 'FX:AUDUSD',
-                USDCAD: 'FX:USDCAD',
-                XAGUSD: 'OANDA:XAGUSD',
-                BTCUSDT: 'BINANCE:BTCUSDT',
                 ETHUSDT: 'BINANCE:ETHUSDT',
                 SOLUSDT: 'BINANCE:SOLUSDT',
-                BNBUSDT: 'BINANCE:BNBUSDT',
-                XRPUSDT: 'BINANCE:XRPUSDT',
-                US500: 'FOREXCOM:SPXUSD',
-                US30: 'TVC:DJI',
-                NAS100: 'PEPPERSTONE:NAS100',
-                NIFTY50: 'NSE:NIFTY',
-                BANKNIFTY: 'NSE:BANKNIFTY',
-                AAPL: 'NASDAQ:AAPL',
-                TSLA: 'NASDAQ:TSLA',
-                NVDA: 'NASDAQ:NVDA',
-                MSFT: 'NASDAQ:MSFT',
-                AMZN: 'NASDAQ:AMZN',
-                META: 'NASDAQ:META',
-                RELIANCE: 'NSE:RELIANCE',
-                TCS: 'NSE:TCS',
-                HDFCBANK: 'NSE:HDFCBANK',
-                INFY: 'NSE:INFY',
-                TATAMOTORS: 'NSE:TATAMOTORS',
-                USOIL: 'TVC:USOIL',
               };
-              handleSelectMarketSymbol(tvMap[sym] ?? loadSavedTvSymbol());
-              setAiSignalsUnlocked(true);
-              setActiveTab('terminal');
+              const tv = tvMap[sym];
+              if (tv) handleSelectMarketSymbol(tv);
+            }}
+            onNavigateTab={(tab) => {
+              if (tab === 'terminal') setAiSignalsUnlocked(true);
+              handleSelectTab(tab);
             }}
           />
         </div>
@@ -1912,13 +1904,8 @@ export default function App() {
           )}
         </div>
 
-        <div className={activeTab === 'quant' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>
-          <QuantAiView
-            activeSymbol={activeDemoSymbol}
-            liveSymbolPrices={liveSymbolPrices}
-            demoDefaultLot={demoAccount.defaultLot}
-            demoHistory={demoAccount.history}
-            onExecuteDemoOrder={handleExecuteDemoOrder}
+        <div className={activeTab === 'xray' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>
+          <CandleXrayView
             onSelectSymbol={(sym) => {
               const tvMap: Partial<Record<SmcSymbol, string>> = {
                 XAUUSD: 'OANDA:XAUUSD',
@@ -1926,12 +1913,17 @@ export default function App() {
                 XAGUSD: 'OANDA:XAGUSD',
                 USOIL: 'TVC:USOIL',
                 EURUSD: 'FX:EURUSD',
-                NIFTY50: 'NSE:NIFTY',
+                GBPUSD: 'FX:GBPUSD',
+                ETHUSDT: 'BINANCE:ETHUSDT',
+                SOLUSDT: 'BINANCE:SOLUSDT',
               };
               const tv = tvMap[sym];
               if (tv) handleSelectMarketSymbol(tv);
             }}
-            onNavigateTab={handleSelectTab}
+            onNavigateTab={(tab) => {
+              if (tab === 'terminal') setAiSignalsUnlocked(true);
+              handleSelectTab(tab);
+            }}
           />
         </div>
 

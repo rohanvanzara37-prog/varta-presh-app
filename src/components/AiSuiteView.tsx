@@ -59,6 +59,9 @@ import {
   isMarketOpenForSymbol,
 } from '../utils/marketHours';
 import { buildFallbackCalendarEvents, type FallbackCalendarEvent } from '../utils/newsCalendarFallback';
+import { runCandleXrayEngine } from '../utils/candleXrayEngine';
+import { buildHindiIndicatorForecast } from '../utils/hindiIndicatorForecast';
+import { HindiIndicatorForecastPanel } from './HindiIndicatorForecastPanel';
 
 const EMPTY_NUM_ARRAY: Array<{ time: UTCTimestamp; value: number }> = [];
 const EMPTY_AUTO_DRAWINGS: AutoDrawingItem[] = [];
@@ -146,42 +149,15 @@ const AI_SUITE_ASSETS: Array<{
   // Forex
   { symbol: 'EURUSD', tvSymbol: 'FX:EURUSD', label: 'EUR/USD', category: 'Forex', precision: 4, pipSize: 0.0001 },
   { symbol: 'GBPUSD', tvSymbol: 'FX:GBPUSD', label: 'GBP/USD', category: 'Forex', precision: 4, pipSize: 0.0001 },
-  { symbol: 'USDJPY', tvSymbol: 'FX:USDJPY', label: 'USD/JPY', category: 'Forex', precision: 2, pipSize: 0.01 },
-  { symbol: 'AUDUSD', tvSymbol: 'FX:AUDUSD', label: 'AUD/USD', category: 'Forex', precision: 4, pipSize: 0.0001 },
-  { symbol: 'USDCAD', tvSymbol: 'FX:USDCAD', label: 'USD/CAD', category: 'Forex', precision: 4, pipSize: 0.0001 },
-  // Indices
-  { symbol: 'US500', tvSymbol: 'FOREXCOM:SPXUSD', label: 'US500 · S&P 500', category: 'Indices', precision: 2, pipSize: 0.1 },
-  { symbol: 'US30', tvSymbol: 'TVC:DJI', label: 'US30 · Dow', category: 'Indices', precision: 2, pipSize: 1 },
-  { symbol: 'NAS100', tvSymbol: 'PEPPERSTONE:NAS100', label: 'NAS100 · Nasdaq', category: 'Indices', precision: 2, pipSize: 0.5 },
-  { symbol: 'NIFTY50', tvSymbol: 'NSE:NIFTY', label: 'NIFTY 50 · India', category: 'Indices', precision: 2, pipSize: 1 },
-  { symbol: 'BANKNIFTY', tvSymbol: 'NSE:BANKNIFTY', label: 'BANK NIFTY · India', category: 'Indices', precision: 2, pipSize: 1 },
-  // US Stocks
-  { symbol: 'AAPL', tvSymbol: 'NASDAQ:AAPL', label: 'AAPL · Apple', category: 'US Stocks', precision: 2, pipSize: 0.01 },
-  { symbol: 'TSLA', tvSymbol: 'NASDAQ:TSLA', label: 'TSLA · Tesla', category: 'US Stocks', precision: 2, pipSize: 0.01 },
-  { symbol: 'NVDA', tvSymbol: 'NASDAQ:NVDA', label: 'NVDA · Nvidia', category: 'US Stocks', precision: 2, pipSize: 0.01 },
-  { symbol: 'MSFT', tvSymbol: 'NASDAQ:MSFT', label: 'MSFT · Microsoft', category: 'US Stocks', precision: 2, pipSize: 0.01 },
-  { symbol: 'AMZN', tvSymbol: 'NASDAQ:AMZN', label: 'AMZN · Amazon', category: 'US Stocks', precision: 2, pipSize: 0.01 },
-  { symbol: 'META', tvSymbol: 'NASDAQ:META', label: 'META · Meta', category: 'US Stocks', precision: 2, pipSize: 0.01 },
-  // Indian Stocks
-  { symbol: 'RELIANCE', tvSymbol: 'NSE:RELIANCE', label: 'RELIANCE · NSE', category: 'Indian Stocks', precision: 2, pipSize: 0.1 },
-  { symbol: 'TCS', tvSymbol: 'NSE:TCS', label: 'TCS · NSE', category: 'Indian Stocks', precision: 2, pipSize: 0.1 },
-  { symbol: 'HDFCBANK', tvSymbol: 'NSE:HDFCBANK', label: 'HDFCBANK · NSE', category: 'Indian Stocks', precision: 2, pipSize: 0.1 },
-  { symbol: 'INFY', tvSymbol: 'NSE:INFY', label: 'INFY · NSE', category: 'Indian Stocks', precision: 2, pipSize: 0.1 },
-  { symbol: 'TATAMOTORS', tvSymbol: 'NSE:TATAMOTORS', label: 'TATAMOTORS · NSE', category: 'Indian Stocks', precision: 2, pipSize: 0.1 },
   // Crypto
-  { symbol: 'BTCUSDT', tvSymbol: 'BINANCE:BTCUSDT', label: 'BTC/USD · Bitcoin', category: 'Crypto', precision: 2, pipSize: 1 },
-  { symbol: 'ETHUSDT', tvSymbol: 'BINANCE:ETHUSDT', label: 'ETH/USD · Ethereum', category: 'Crypto', precision: 2, pipSize: 0.1 },
-  { symbol: 'SOLUSDT', tvSymbol: 'BINANCE:SOLUSDT', label: 'SOL/USD · Solana', category: 'Crypto', precision: 2, pipSize: 0.01 },
-  { symbol: 'BNBUSDT', tvSymbol: 'BINANCE:BNBUSDT', label: 'BNB/USD · BNB', category: 'Crypto', precision: 2, pipSize: 0.1 },
-  { symbol: 'XRPUSDT', tvSymbol: 'BINANCE:XRPUSDT', label: 'XRP/USD · Ripple', category: 'Crypto', precision: 4, pipSize: 0.0001 },
+  { symbol: 'BTCUSDT', tvSymbol: 'BINANCE:BTCUSDT', label: 'BTC/USDT · Bitcoin', category: 'Crypto', precision: 2, pipSize: 1 },
+  { symbol: 'ETHUSDT', tvSymbol: 'BINANCE:ETHUSDT', label: 'ETH/USDT · Ethereum', category: 'Crypto', precision: 2, pipSize: 0.1 },
+  { symbol: 'SOLUSDT', tvSymbol: 'BINANCE:SOLUSDT', label: 'SOL/USDT · Solana', category: 'Crypto', precision: 2, pipSize: 0.01 },
 ];
 
 const AI_ASSET_CATEGORY_ORDER: AiAssetCategory[] = [
   'Metals & Oil',
   'Forex',
-  'Indices',
-  'US Stocks',
-  'Indian Stocks',
   'Crypto',
 ];
 
@@ -2983,8 +2959,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       contractSize: spec.contractSize,
       fallbackSlPct: 0.0025,
     });
+    const targetRiskUsd = Number((Math.max(0, equityForRisk) * (riskPct / 100)).toFixed(2));
     const freeMargin = Math.max(0, demoMetrics.freeMargin);
-    let safeLots = calc.lots;
+    let safeLots = Math.max(0.01, Number(calc.lots.toFixed(2)));
     if (refPrice > 0 && freeMargin > 0) {
       const marginAtLots = calcRequiredMargin(symbol, safeLots, refPrice, LOCKED_DEMO_LEVERAGE);
       if (marginAtLots > freeMargin * 0.92) {
@@ -2993,10 +2970,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         safeLots = Math.max(0.01, Number((Math.floor(maxAffordable * 100) / 100).toFixed(2)));
       }
     }
-    const actualRiskUsd = Number((safeLots * spec.contractSize * calc.slDistance).toFixed(2));
     return {
       lots: safeLots,
-      riskUsd: Number.isFinite(actualRiskUsd) && actualRiskUsd > 0 ? actualRiskUsd : calc.riskUsd,
+      riskUsd: targetRiskUsd,
       slDistance: calc.slDistance,
     };
   }, [symbol, vipSignal.entry, vipSignal.sl, candles, equityForRisk, riskPct, demoMetrics.freeMargin]);
@@ -3434,9 +3410,93 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     return spSpec.spread.toFixed(activeAssetSpec.precision);
   })();
   const anyServerAiReady = Boolean(aiServerStatus?.geminiConfigured || aiServerStatus?.groqConfigured);
+  const hindiForecastSpot =
+    liveGaugePrice ??
+    liveSymbolPrices?.[symbol] ??
+    candles[candles.length - 1]?.close ??
+    null;
+
+  const hindiIndicatorForecast = useMemo(() => {
+    const spotFallback = hindiForecastSpot ?? 0;
+    const derivedSide: 'BUY' | 'SELL' =
+      goldBotSignal.trendSide === 'SELL' ? 'SELL' : 'BUY';
+    const entryVal =
+      goldBotSignal.entry !== null && Number.isFinite(goldBotSignal.entry) && goldBotSignal.entry > 0
+        ? goldBotSignal.entry
+        : spotFallback;
+    const atrVal =
+      aiAnalysis?.atr14 && aiAnalysis.atr14 > 0
+        ? aiAnalysis.atr14
+        : Math.max(Math.pow(10, -activeAssetSpec.precision) * 4, spotFallback * 0.0018);
+    const slVal =
+      goldBotSignal.sl !== null && Number.isFinite(goldBotSignal.sl) && goldBotSignal.sl > 0
+        ? goldBotSignal.sl
+        : derivedSide === 'BUY'
+          ? Math.max(0.0001, entryVal - atrVal * 1.4)
+          : entryVal + atrVal * 1.4;
+    const tp1Val =
+      goldBotSignal.tp1 !== null && Number.isFinite(goldBotSignal.tp1) && goldBotSignal.tp1 > 0
+        ? goldBotSignal.tp1
+        : derivedSide === 'BUY'
+          ? entryVal + atrVal * 2.0
+          : Math.max(0.0001, entryVal - atrVal * 2.0);
+    const tf1h = htfSummary?.tf1hBias ?? 'NEUTRAL';
+    const tf4h = htfSummary?.tf4hBias ?? htfSummary?.tf1hBias ?? 'NEUTRAL';
+    const isClosed = !marketStatus.isOpen;
+
+    const xRay = runCandleXrayEngine({
+      symbol,
+      precision: activeAssetSpec.precision,
+      candles15m: candles,
+      liveSpot: hindiForecastSpot,
+      tradeSide: derivedSide,
+      sniperEntry: entryVal,
+      sl: slVal,
+      tp1: tp1Val,
+      atr: atrVal,
+      newsAlert: false,
+      isChoppy: !goldBotSignal.actionable && goldBotSignal.dominantCount < 5,
+      masterCanExecute: goldBotSignal.actionable,
+    });
+
+    return buildHindiIndicatorForecast({
+      xRay,
+      precision: activeAssetSpec.precision,
+      liveSpot: hindiForecastSpot,
+      tradeSide: derivedSide,
+      masterAction: goldBotSignal.actionable ? derivedSide : 'WAIT',
+      sniperEntry: entryVal,
+      sl: slVal,
+      tp1: tp1Val,
+      tf1h,
+      tf4h,
+      support: goldBotSignal.keySupport ?? keySrZones?.support ?? null,
+      resistance: goldBotSignal.keyResistance ?? keySrZones?.resistance ?? null,
+      isWeekendClosed: isClosed,
+    });
+  }, [
+    symbol,
+    activeAssetSpec.precision,
+    candles,
+    hindiForecastSpot,
+    goldBotSignal.trendSide,
+    goldBotSignal.entry,
+    goldBotSignal.sl,
+    goldBotSignal.tp1,
+    goldBotSignal.actionable,
+    goldBotSignal.dominantCount,
+    goldBotSignal.keySupport,
+    goldBotSignal.keyResistance,
+    aiAnalysis?.atr14,
+    htfSummary?.tf1hBias,
+    htfSummary?.tf4hBias,
+    keySrZones?.support,
+    keySrZones?.resistance,
+    marketStatus.isOpen,
+  ]);
 
   return (
-    <div className="h-full w-full max-w-full flex-1 min-h-0 flex flex-col justify-between gap-0.5 sm:gap-1 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-y-auto overflow-x-clip md:overflow-clip no-scrollbar">
+    <div className="h-full w-full max-w-full flex-1 min-h-0 flex flex-col justify-between gap-0.5 sm:gap-1 bg-[var(--vp-canvas)] text-[var(--vp-text)] overflow-y-auto overflow-x-clip no-scrollbar">
       {/* 1. Compact Responsive Toolbar: Pair + Price + Status + Settings + Voice + Scan */}
       <div className="w-full max-w-full rounded-2xl border border-slate-200 dark:border-[#334155] bg-white dark:bg-[#1E293B] px-2 sm:px-3 py-1 sm:py-1.5 shrink-0 shadow-[var(--vp-card-shadow)] space-y-0.5 sm:space-y-1">
         <div className="flex items-center justify-between gap-1.5 sm:gap-3 min-w-0 w-full">
@@ -3789,7 +3849,7 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
             </div>
 
             <span className="font-mono-tabular text-[9.5px] sm:text-[10px] font-semibold text-slate-700 whitespace-nowrap shrink-0">
-              {formattedLotLabel} Lot · ${activeRiskCalc.riskUsd.toFixed(0)} Risk
+              {formattedLotLabel} Lot · ${activeRiskCalc.riskUsd.toFixed(2)} Risk
             </span>
 
             <div
@@ -3881,6 +3941,12 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
           </div>
         </div>
       </section>
+
+      {/* 4. Complete Indicator Forecast in Everyday Spoken Hindi */}
+      <HindiIndicatorForecastPanel
+        forecast={hindiIndicatorForecast}
+        symbolLabel={activeAssetSpec.label.split('·')[0].trim()}
+      />
 
       {/* AI Engine Settings Modal (Server-Safe Configuration, Light & Dark Mode) */}
       {engineSettingsOpen && (

@@ -277,7 +277,7 @@ const TerminalTopicBoxesInner: React.FC<TerminalTopicBoxesProps> = ({
           {onNavigateTab && (
             <button
               type="button"
-              onClick={() => onNavigateTab('quant')}
+              onClick={() => onNavigateTab('aiPro')}
               className="vp-pill-btn inline-flex min-h-[36px] items-center gap-1.5 bg-[var(--vp-elevated)] border border-[var(--vp-border)] px-3.5 text-xs font-bold text-[var(--vp-accent-text)] hover:border-[#F59E0B] cursor-pointer"
             >
               <BookOpen className="h-3.5 w-3.5" />
@@ -337,7 +337,7 @@ const TerminalTopicBoxesInner: React.FC<TerminalTopicBoxesProps> = ({
           {onNavigateTab && (
             <button
               type="button"
-              onClick={() => onNavigateTab('quant')}
+              onClick={() => onNavigateTab('aiPro')}
               className="vp-pill-btn inline-flex min-h-[36px] items-center gap-1.5 bg-[#F59E0B] hover:bg-[#FBBF24] px-3.5 text-xs font-bold text-[#0B0E14] shadow-[0_0_16px_rgba(245,158,11,0.24)] cursor-pointer"
             >
               <BookOpen className="h-3.5 w-3.5" />

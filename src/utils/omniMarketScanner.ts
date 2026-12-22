@@ -3,13 +3,17 @@ import type { QuantCandle } from './apexQuantEngine';
 import { calcAtr14, evalTfStructureBias, type TfBias } from './sniperGuardEngine';
 import type { SmcSymbol } from '../components/ProSmcTerminal';
 
+import { isWeekendForSymbol } from './marketHours';
+
 export const OMNI_SCAN_SYMBOLS: SmcSymbol[] = [
   'XAUUSD',
   'BTCUSDT',
   'XAGUSD',
   'USOIL',
   'EURUSD',
-  'NIFTY50',
+  'GBPUSD',
+  'ETHUSDT',
+  'SOLUSDT',
 ];
 
 export interface OmniMarketDataset {
@@ -45,6 +49,7 @@ export interface OmniScannerResult {
   dxyDirection: 'UP' | 'DOWN' | 'FLAT';
   dxyChangePct: number;
   scannedCount: number;
+  isWeekendCryptoMode: boolean;
   topPick: OmniScoredSetup | null;
   bestCandidate: OmniScoredSetup | null;
 }
@@ -243,9 +248,9 @@ function evaluateSymbolSetup(
   const exitStr = exitSl.toFixed(prec);
   const hindiInstruction = allAligned
     ? side === 'BUY'
-      ? `Entry: ${entryStr} pullback par | Exit: ${exitStr} ke niche 15M close par turant bahar niklein`
-      : `Entry: ${entryStr} pullback par | Exit: ${exitStr} ke upar 15M close par turant bahar niklein`
-    : `1H HTF + DXY + Orderflow + Trap sync ho raha hai — ${label} sabse kareeb hai`;
+      ? `प्रवेश: ${entryStr} वापसी पर | निकास: ${exitStr} के नीचे 15 मिनट बंद होने पर तुरंत बाहर निकलें।`
+      : `प्रवेश: ${entryStr} वापसी पर | निकास: ${exitStr} के ऊपर 15 मिनट बंद होने पर तुरंत बाहर निकलें।`
+    : `1 घंटे की संरचना, डॉलर सूचकांक और प्रवाह के मिलान की प्रतीक्षा है — ${label} सबसे नज़दीक है।`;
 
   return {
     symbol: ds.symbol,
@@ -297,6 +302,8 @@ export function runOmniMarketScanner(params: {
     if (res) scored.push(res);
   }
 
+  const isWeekendCryptoMode = isWeekendForSymbol('XAUUSD');
+
   if (scored.length === 0) {
     return {
       hasData: false,
@@ -304,23 +311,31 @@ export function runOmniMarketScanner(params: {
       dxyDirection,
       dxyChangePct,
       scannedCount: 0,
+      isWeekendCryptoMode,
       topPick: null,
       bestCandidate: null,
     };
   }
 
-  const aligned = scored
+  // Weekend Smart Switch: focus live scanning on 24/7 Crypto pairs when Forex/Metals are closed
+  const activePool = isWeekendCryptoMode
+    ? scored.filter((s) => !isWeekendForSymbol(s.symbol))
+    : scored;
+  const effectivePool = activePool.length > 0 ? activePool : scored;
+
+  const aligned = effectivePool
     .filter((s) => s.isTopPick)
     .sort((a, b) => b.displayConfluencePct - a.displayConfluencePct || b.rawScore - a.rawScore);
 
-  const byRaw = [...scored].sort((a, b) => b.rawScore - a.rawScore);
+  const byRaw = [...effectivePool].sort((a, b) => b.rawScore - a.rawScore);
 
   return {
     hasData: true,
     dxySpot: params.dxySpot,
     dxyDirection,
     dxyChangePct,
-    scannedCount: scored.length,
+    scannedCount: effectivePool.length,
+    isWeekendCryptoMode,
     topPick: aligned[0] ?? null,
     bestCandidate: aligned[0] ?? byRaw[0] ?? null,
   };

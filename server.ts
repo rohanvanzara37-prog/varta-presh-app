@@ -3021,7 +3021,7 @@ async function startServer() {
       const updatedAt = new Date().toISOString();
       const snapshotObj = Object.fromEntries(liveQuotesMap.entries());
       allQuotesCache = {
-        expiresAt: Date.now() + 10_000,
+        expiresAt: Date.now() + 2_500,
         quotes: Object.keys(snapshotObj).length > 0 ? snapshotObj : quotes,
         updatedAt,
       };
@@ -3039,6 +3039,7 @@ async function startServer() {
   void computeAllQuotesSnapshot(true).catch(() => {});
 
   app.get('/api/markets/quotes', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     try {
       const data = await computeAllQuotesSnapshot(false);
       res.json(data);
@@ -4401,6 +4402,470 @@ async function startServer() {
 
   app.post('/api/ai-deep-analysis', handleDeepAiAnalysis);
   app.post('/api/ai-analysis', handleDeepAiAnalysis);
+
+  interface TripleBrainMacroPayload {
+    symbol: string;
+    status: 'SAFE' | 'ALERT';
+    dxyBias: 'UP' | 'DOWN' | 'FLAT';
+    eventTitle: string;
+    summaryHi: string;
+    sources: Array<{ url: string; title?: string }>;
+    updatedAt: string;
+    groundedByGemini: boolean;
+  }
+
+  const tripleBrainMacroCache = new Map<
+    string,
+    { expiresAt: number; payload: TripleBrainMacroPayload }
+  >();
+  const tripleBrainMacroInFlight = new Map<string, Promise<TripleBrainMacroPayload>>();
+
+  const buildLocalMacroSnapshot = (sym: string): TripleBrainMacroPayload => {
+    const now = Date.now();
+    const calEvents = calendarImpactCache?.payload.events ?? [];
+    const activeHighImpact = calEvents.find((ev) => {
+      if (ev.impact !== 'High') return false;
+      const diffMin = (ev.timestampMs - now) / 60_000;
+      const relevant =
+        ev.currency === 'USD' ||
+        /fomc|fed|cpi|pce|nfp|payroll|rate/i.test(ev.title) ||
+        (sym === 'EURUSD' && ev.currency === 'EUR') ||
+        ((sym === 'XAUUSD' || sym === 'XAGUSD') && /gold|silver|bullion/i.test(ev.title)) ||
+        (sym === 'BTCUSDT' && /crypto|bitcoin|btc|etf/i.test(ev.title)) ||
+        (sym === 'USOIL' && /oil|crude|opec|eia/i.test(ev.title));
+      return relevant && diffMin >= -25 && diffMin <= 45;
+    });
+
+    const headlineItems = tickerCache?.payload.items ?? [];
+    const urgentHeadline = headlineItems.find(
+      (h) =>
+        h.category === 'FOMC' ||
+        h.category === 'CPI' ||
+        /fomc|cpi|nfp|rate decision|emergency|crash|war|tariff|ban/i.test(h.headline)
+    );
+
+    const isAlert = Boolean(activeHighImpact);
+    const eventTitle = activeHighImpact
+      ? activeHighImpact.title
+      : urgentHeadline
+        ? urgentHeadline.category
+        : 'कोई तत्काल खतरा नहीं';
+
+    const dxyBias: 'UP' | 'DOWN' | 'FLAT' =
+      tickerCache?.payload.globalSentiment.label === 'Risk-Off'
+        ? 'UP'
+        : tickerCache?.payload.globalSentiment.label === 'Risk-On'
+          ? 'DOWN'
+          : 'FLAT';
+
+    const summaryHi = isAlert
+      ? `उच्च-प्रभाव आर्थिक समाचार (${eventTitle}) नज़दीक है — अचानक उतार-चढ़ाव से बचने के लिए अभी नया सौदा रोकें।`
+      : dxyBias === 'UP'
+        ? 'तत्काल कोई बड़ा समाचार नहीं है, पर डॉलर सूचकांक में मज़बूती दिख रही है — सावधानी से संरचना के साथ चलें।'
+        : dxyBias === 'DOWN'
+          ? 'तत्काल कोई बड़ा समाचार नहीं है और डॉलर सूचकांक नरम है — संस्थागत दिशा के साथ अवसर सुरक्षित है।'
+          : 'अभी कोई तत्काल उच्च-प्रभाव समाचार खतरा नहीं है — केवल पुष्टि के बाद अनुशासित प्रवेश करें।';
+
+    return {
+      symbol: sym,
+      status: isAlert ? 'ALERT' : 'SAFE',
+      dxyBias,
+      eventTitle,
+      summaryHi,
+      sources: [],
+      updatedAt: new Date(now).toISOString(),
+      groundedByGemini: false,
+    };
+  };
+
+  app.get('/api/triple-brain-macro', async (req, res) => {
+    const rawSym = String(req.query.symbol ?? 'XAUUSD').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const sym = rawSym || 'XAUUSD';
+
+    const cached = tripleBrainMacroCache.get(sym);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.payload);
+      return;
+    }
+
+    const existing = tripleBrainMacroInFlight.get(sym);
+    if (existing) {
+      res.json(await existing);
+      return;
+    }
+
+    const task = (async (): Promise<TripleBrainMacroPayload> => {
+      const localFallback = buildLocalMacroSnapshot(sym);
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey) {
+        tripleBrainMacroCache.set(sym, {
+          expiresAt: Date.now() + 30_000,
+          payload: localFallback,
+        });
+        return localFallback;
+      }
+
+      try {
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        });
+
+        const interaction = await Promise.race([
+          ai.interactions.create({
+            model: 'gemini-helium',
+            input: `Check today's latest live high-impact macro news (FOMC, CPI, NFP, Fed speeches, geopolitical shocks) and current US Dollar Index (DXY) direction affecting ${sym}. Return ONLY a compact JSON object with keys:
+- "status": "ALERT" if a major market-moving event is imminent within ~45 minutes or breaking right now, else "SAFE"
+- "dxyBias": "UP" | "DOWN" | "FLAT"
+- "eventTitle": short 2-5 word event name
+- "summaryHi": ONE crisp sentence in 100% pure Devanagari Hindi (NO English words or Hinglish) summarizing the live news and dollar impact on ${sym}.`,
+            system_instruction:
+              'You are a quantitative macro risk analyst. Always respond with ONLY valid raw JSON matching the requested keys. Write summaryHi exclusively in pure Devanagari Hindi script with zero English words.',
+            generation_config: { thinking_level: 'low' },
+            tools: [{ type: 'google_search' }],
+            store: false,
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('macro_timeout')), 8000)
+          ),
+        ]);
+
+        const rawText = (interaction.output_text ?? '').trim();
+        const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+        const sources: Array<{ url: string; title?: string }> = [];
+        for (const step of interaction.steps ?? []) {
+          if (step.type === 'model_output') {
+            for (const block of step.content ?? []) {
+              if (block.type === 'text') {
+                for (const ann of block.annotations ?? []) {
+                  if (ann.type === 'url_citation' && ann.url && sources.length < 3) {
+                    sources.push({ url: ann.url, title: ann.title });
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        if (jsonMatch) {
+          const parsed = JSON.parse(jsonMatch[0]) as {
+            status?: string;
+            dxyBias?: string;
+            eventTitle?: string;
+            summaryHi?: string;
+          };
+          const status: 'SAFE' | 'ALERT' =
+            parsed.status === 'ALERT' || localFallback.status === 'ALERT' ? 'ALERT' : 'SAFE';
+          const dxyBias: 'UP' | 'DOWN' | 'FLAT' =
+            parsed.dxyBias === 'UP' || parsed.dxyBias === 'DOWN' || parsed.dxyBias === 'FLAT'
+              ? parsed.dxyBias
+              : localFallback.dxyBias;
+          const eventTitle =
+            typeof parsed.eventTitle === 'string' && parsed.eventTitle.trim()
+              ? parsed.eventTitle.trim().slice(0, 48)
+              : localFallback.eventTitle;
+          const rawHi =
+            typeof parsed.summaryHi === 'string' && parsed.summaryHi.trim()
+              ? parsed.summaryHi.trim()
+              : localFallback.summaryHi;
+          // Ensure summary is genuinely Devanagari Hindi; else keep clean Hindi fallback
+          const hasDevanagari = /[\u0900-\u097F]/.test(rawHi);
+          const payload: TripleBrainMacroPayload = {
+            symbol: sym,
+            status,
+            dxyBias,
+            eventTitle,
+            summaryHi: hasDevanagari ? rawHi : localFallback.summaryHi,
+            sources,
+            updatedAt: new Date().toISOString(),
+            groundedByGemini: true,
+          };
+          tripleBrainMacroCache.set(sym, {
+            expiresAt: Date.now() + 180_000,
+            payload,
+          });
+          return payload;
+        }
+      } catch {
+        // Silent graceful fallback to real live economic calendar snapshot
+      }
+
+      tripleBrainMacroCache.set(sym, {
+        expiresAt: Date.now() + 45_000,
+        payload: localFallback,
+      });
+      return localFallback;
+    })();
+
+    tripleBrainMacroInFlight.set(sym, task);
+    try {
+      const payload = await task;
+      res.json(payload);
+    } finally {
+      tripleBrainMacroInFlight.delete(sym);
+    }
+  });
+
+  app.post('/api/ask-ai-live', async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const symbol = String(body.symbol ?? 'XAUUSD').toUpperCase().replace(/[^A-Z0-9/]/g, '').slice(0, 16) || 'XAUUSD';
+    const spot = Number.isFinite(Number(body.spot)) ? Number(body.spot) : 0;
+    const verdict = body.verdict === 'BUY' || body.verdict === 'SELL' ? body.verdict : 'WAIT';
+    const htf1h = body.htf1h === 'BULLISH' || body.htf1h === 'BEARISH' ? body.htf1h : 'NEUTRAL';
+    const entry = Number.isFinite(Number(body.entry)) ? Number(body.entry) : spot;
+    const sl = Number.isFinite(Number(body.sl)) ? Number(body.sl) : spot;
+    const tp1 = Number.isFinite(Number(body.tp1)) ? Number(body.tp1) : spot;
+    const tp2 = Number.isFinite(Number(body.tp2)) ? Number(body.tp2) : spot;
+    const rr = typeof body.rr === 'string' && body.rr.trim() ? body.rr.trim() : '1:2.5';
+    const riskUsd = Number.isFinite(Number(body.riskUsd)) ? Number(Number(body.riskUsd).toFixed(2)) : 0;
+    const lotSize = Number.isFinite(Number(body.lotSize)) ? Number(Number(body.lotSize).toFixed(2)) : 0.01;
+    const walletBalance = Number.isFinite(Number(body.walletBalance)) ? Number(Number(body.walletBalance).toFixed(2)) : 0;
+    const readinessPct = Number.isFinite(Number(body.readinessPct)) ? Math.round(Number(body.readinessPct)) : 0;
+    const locksPassed = Number.isFinite(Number(body.locksPassed)) ? Math.round(Number(body.locksPassed)) : 0;
+    const newsStatus = body.newsStatus === 'ALERT' ? 'ALERT' : 'SAFE';
+    const dxyPrice = Number.isFinite(Number(body.dxyPrice)) ? Number(body.dxyPrice) : null;
+    const isChoppy = Boolean(body.isChoppy);
+    const isFomoChase = Boolean(body.isFomoChase);
+    const prec = symbol.includes('EUR') ? 5 : symbol.includes('XAU') || symbol.includes('BTC') || symbol.includes('NIFTY') ? 2 : 2;
+    const fmt = (n: number) => (n > 0 ? n.toFixed(prec) : '--');
+    const tradeSide = htf1h === 'BEARISH' ? 'SELL' : 'BUY';
+
+    const buildFallback = () => {
+      let doNow: string;
+      let why: string;
+      if (verdict === 'BUY' || verdict === 'SELL') {
+        doNow = `अभी ${symbol} में ${entry > 0 ? fmt(entry) : 'मौजूदा भाव'} के पास ${verdict} कर सकते हैं (${lotSize.toFixed(2)} Lot, रिस्क $${riskUsd.toFixed(2)})।`;
+        why = `पाँचों शर्तें पूरी हैं और 1H ट्रेंड भी ${htf1h === 'BULLISH' ? 'ऊपर' : 'नीचे'} की तरफ है—तैयारी ${readinessPct}% है${dxyPrice ? ` (DXY ${dxyPrice.toFixed(2)})` : ''}।`;
+      } else if (newsStatus === 'ALERT') {
+        doNow = 'अभी नया ट्रेड बिल्कुल न लें—बड़ी खबर का असर शांत होने दें।';
+        why = 'बड़ी आर्थिक खबर पास है, इसलिए कीमत अचानक दोनों तरफ तेज़ी से झटका दे सकती है।';
+      } else if (isFomoChase) {
+        doNow = `अभी कीमत बहुत ${tradeSide === 'BUY' ? 'ऊपर भाग' : 'नीचे गिर'} चुकी है—पीछा न करें। जब वापस ${fmt(entry)} पर आए तभी ${tradeSide} करें।`;
+        why = 'चलती ट्रेन पकड़ने से स्टॉप-लॉस बड़ा हो जाता है और नुकसान का डर बढ़ता है।';
+      } else if (isChoppy) {
+        doNow = 'अभी इंतज़ार करें, कोई ट्रेड न खोलें।';
+        why = 'बाज़ार एक ही दायरे में फँसा हुआ है और अभी बड़ी खरीदारी या बिकवाली नहीं दिख रही।';
+      } else {
+        doNow = `अभी इंतज़ार करें—${fmt(entry)} के पास साफ़ मौका मिलने पर ही ${tradeSide} करें (${lotSize.toFixed(2)} Lot, रिस्क $${riskUsd.toFixed(2)})।`;
+        why = `अभी 5 में से सिर्फ़ ${locksPassed} शर्तें पूरी हुई हैं और तैयारी ${readinessPct}% है—${htf1h === 'BEARISH' ? 'नीचे' : htf1h === 'BULLISH' ? 'ऊपर' : 'सही'} की पूरी पुष्टि अभी बाकी है।`;
+      }
+      const exitPlan = `Stop Loss ${fmt(sl)} पर रखें। पहला टारगेट ${fmt(tp1)} पर आते ही आधा मुनाफ़ा निकाल लें और SL को एंट्री (${fmt(entry)}) पर ले आएं; बाकी ${fmt(tp2)} तक जाने दें (${rr})।`;
+      return { doNow, why, exitPlan, poweredByGemini: false };
+    };
+
+    const fallback = buildFallback();
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      res.json(fallback);
+      return;
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      const prompt = `Live chart snapshot for ${symbol}:
+- Current price: ${fmt(spot)}
+- Verdict: ${verdict} (1H trend: ${htf1h}, Suggested side: ${tradeSide})
+- Readiness: ${readinessPct}%, Locks passed: ${locksPassed}/5
+- Sniper Entry: ${fmt(entry)}, Stop Loss: ${fmt(sl)}, Target 1: ${fmt(tp1)}, Target 2: ${fmt(tp2)}, R:R: ${rr}
+- Wallet Balance: $${walletBalance.toFixed(2)}, Safe Lot: ${lotSize.toFixed(2)} Lot, Exact 1.5% Risk: $${riskUsd.toFixed(2)}
+- News Shield: ${newsStatus}, DXY: ${dxyPrice ? dxyPrice.toFixed(2) : 'N/A'}, Choppy: ${isChoppy}, FOMO overextended: ${isFomoChase}
+
+Reply ONLY as raw JSON with 3 short natural everyday spoken Hindi (आम बोलचाल की सीधी हिंदी) strings:
+- "doNow": 1 short sentence telling the trader exactly what to do right now (mention $${riskUsd.toFixed(2)} / ${lotSize.toFixed(2)} Lot if relevant).
+- "why": 1 short simple sentence explaining the real reason (no textbook words like संस्थागत, अस्थिरता, तरलता, अनुशासित).
+- "exitPlan": 1 short sentence giving Stop Loss ${fmt(sl)}, Target 1 ${fmt(tp1)} (50% profit + SL to entry), and Target 2 ${fmt(tp2)}.`;
+
+      const interaction = await Promise.race([
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: prompt,
+          system_instruction:
+            'You are a friendly, honest trading mentor speaking simple everyday conversational Hindi (आम बोलचाल की सीधी हिंदी) in Devanagari script with natural terms like BUY, SELL, Stop Loss, Target, Lot. NEVER use stiff textbook Hindi words (avoid संस्थागत, अस्थिरता, तरलता, प्रतीक्षा, अनुशासित, पूँजी, आंशिक). Return ONLY valid raw JSON with keys: doNow, why, exitPlan.',
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('ask_ai_timeout')), 8000)
+        ),
+      ]);
+
+      const rawText = (interaction.output_text ?? '').trim();
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]) as {
+          doNow?: string;
+          why?: string;
+          exitPlan?: string;
+        };
+        const clean = (val: unknown, fb: string) =>
+          typeof val === 'string' && val.trim().length > 6 && /[\u0900-\u097F]/.test(val)
+            ? val.trim().slice(0, 220)
+            : fb;
+        res.json({
+          doNow: clean(parsed.doNow, fallback.doNow),
+          why: clean(parsed.why, fallback.why),
+          exitPlan: clean(parsed.exitPlan, fallback.exitPlan),
+          poweredByGemini: true,
+        });
+        return;
+      }
+    } catch {
+      // Fall through silently to crisp deterministic spoken-Hindi fallback
+    }
+
+    res.json(fallback);
+  });
+
+  app.post('/api/ai-pro-reasoning', async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const symbol = String(body.symbol ?? 'XAUUSD').toUpperCase().replace(/[^A-Z0-9/]/g, '').slice(0, 16) || 'XAUUSD';
+    const prec = symbol.includes('EUR') || symbol.includes('GBP') ? 4 : 2;
+    const spot = Number.isFinite(Number(body.spot)) ? Number(body.spot) : 0;
+    const dxyPrice = Number.isFinite(Number(body.dxyPrice)) && Number(body.dxyPrice) > 0 ? Number(body.dxyPrice) : null;
+    const verdict = body.verdict === 'BUY' || body.verdict === 'SELL' ? body.verdict : 'WAIT';
+    const tradeSide = body.tradeSide === 'SELL' ? 'SELL' : 'BUY';
+    const confidencePct = Number.isFinite(Number(body.confidencePct)) ? Math.round(Number(body.confidencePct)) : 0;
+    const htf5m = body.htf5m === 'BULLISH' || body.htf5m === 'BEARISH' ? body.htf5m : 'NEUTRAL';
+    const htf15m = body.htf15m === 'BULLISH' || body.htf15m === 'BEARISH' ? body.htf15m : 'NEUTRAL';
+    const htf1h = body.htf1h === 'BULLISH' || body.htf1h === 'BEARISH' ? body.htf1h : 'NEUTRAL';
+    const htf4h = body.htf4h === 'BULLISH' || body.htf4h === 'BEARISH' ? body.htf4h : 'NEUTRAL';
+    const ema20 = Number.isFinite(Number(body.ema20)) ? Number(body.ema20) : spot;
+    const ema50 = Number.isFinite(Number(body.ema50)) ? Number(body.ema50) : spot;
+    const avwap = Number.isFinite(Number(body.avwap)) ? Number(body.avwap) : spot;
+    const volRatio = Number.isFinite(Number(body.volRatio)) ? Number(body.volRatio) : 1;
+    const rsi14 = Number.isFinite(Number(body.rsi14)) ? Math.round(Number(body.rsi14)) : 50;
+    const stochRsiK = Number.isFinite(Number(body.stochRsiK)) ? Math.round(Number(body.stochRsiK)) : 50;
+    const poc = Number.isFinite(Number(body.poc)) ? Number(body.poc) : spot;
+    const vah = Number.isFinite(Number(body.vah)) ? Number(body.vah) : spot;
+    const val = Number.isFinite(Number(body.val)) ? Number(body.val) : spot;
+    const largeBuyerCount = Number.isFinite(Number(body.largeBuyerCount)) ? Math.max(0, Math.round(Number(body.largeBuyerCount))) : 0;
+    const largeSellerCount = Number.isFinite(Number(body.largeSellerCount)) ? Math.max(0, Math.round(Number(body.largeSellerCount))) : 0;
+    const buyersPct = Number.isFinite(Number(body.buyersPct)) ? Math.round(Number(body.buyersPct)) : 50;
+    const sellersPct = Number.isFinite(Number(body.sellersPct)) ? Math.round(Number(body.sellersPct)) : 50;
+    const flowLabelHi = typeof body.flowLabelHi === 'string' ? body.flowLabelHi.slice(0, 80) : '';
+    const zlemaHmaSig = body.zlemaHmaSig === 'BULL' || body.zlemaHmaSig === 'BEAR' ? body.zlemaHmaSig : 'FLAT';
+    const fvgObMid = typeof body.fvgObMid === 'string' ? body.fvgObMid.slice(0, 24) : '';
+    const entry = Number.isFinite(Number(body.entry)) ? Number(body.entry) : spot;
+    const sl = Number.isFinite(Number(body.sl)) ? Number(body.sl) : spot;
+    const tp1 = Number.isFinite(Number(body.tp1)) ? Number(body.tp1) : spot;
+    const tp2 = Number.isFinite(Number(body.tp2)) ? Number(body.tp2) : spot;
+    const walletBalance = Number.isFinite(Number(body.walletBalance)) ? Number(Number(body.walletBalance).toFixed(2)) : 15;
+    const riskUsd = Number.isFinite(Number(body.riskUsd)) ? Number(Number(body.riskUsd).toFixed(2)) : 0.22;
+    const lotSize = Number.isFinite(Number(body.lotSize)) ? Number(Number(body.lotSize).toFixed(2)) : 0.01;
+    const isWeekendClosed = Boolean(body.isWeekendClosed);
+    const fmt = (n: number) => (n > 0 ? n.toFixed(prec) : '--');
+    const dxyTxt = dxyPrice ? ` · DXY ${dxyPrice.toFixed(2)}` : '';
+
+    const fallback = (() => {
+      if (isWeekendClosed) {
+        return {
+          marketMoveHi: `शनिवार/रविवार होने से यह बाज़ार अभी बंद है। आखिरी भाव ${fmt(spot)} पर रुका है।`,
+          entryTimingHi: 'आज नया सौदा न लगाएं — अभी लाइव Crypto (BTC/USDT, ETH/USDT, SOL/USDT) देखें।',
+          exitRuleHi: 'सोमवार खुलने पर ही नया Stop Loss और Target प्लान बनाएं।',
+          poweredByGemini: false,
+        };
+      }
+      const posTxt = spot >= avwap ? 'Anchored VWAP के ऊपर' : 'Anchored VWAP के नीचे';
+      const trendTxt =
+        htf5m === 'BULLISH' && htf15m === 'BULLISH' && htf1h === 'BULLISH'
+          ? '5M, 15M और 1H तीनों ऊपर की दिशा में'
+          : htf5m === 'BEARISH' && htf15m === 'BEARISH' && htf1h === 'BEARISH'
+            ? '5M, 15M और 1H तीनों नीचे की दिशा में'
+            : '5M, 15M और 1H की दिशा अभी अलग-अलग है';
+      const marketMoveHi = `अभी भाव ${fmt(spot)} ${posTxt} चल रहा है, ${trendTxt} — बड़े खरीदार ${largeBuyerCount} (${buyersPct}%) vs बड़े बिकवाल ${largeSellerCount} (${sellersPct}%), POC ${fmt(poc)}${dxyTxt}।`;
+      const entryTimingHi =
+        verdict === 'BUY'
+          ? `तीनों बड़े ट्रेंड ऊपर हैं! 15M कैंडल ${fmt(entry)} के ऊपर बंद हो और वॉल्यूम साथ दे तो BUY लें (${lotSize.toFixed(2)} Lot, रिस्क $${riskUsd.toFixed(2)})।`
+          : verdict === 'SELL'
+            ? `तीनों बड़े ट्रेंड नीचे हैं! 15M कैंडल ${fmt(entry)} के नीचे बंद हो और वॉल्यूम साथ दे तो SELL लें (${lotSize.toFixed(2)} Lot, रिस्क $${riskUsd.toFixed(2)})।`
+            : `अभी जल्दबाज़ी न करें। जब कीमत ${fmt(entry)} के पास आकर 5M+15M+1H एक साथ ${tradeSide === 'BUY' ? 'ऊपर' : 'नीचे'} हों और वॉल्यूम 1.05x+ बढ़े, तभी ${tradeSide} लें।`;
+      const exitRuleHi = `Stop Loss ${fmt(sl)} पर रखें। ${fmt(tp1)} (Target 1) पर 50% प्रॉफिट बुक करके SL को एंट्री (${fmt(entry)}) पर ले आएं और बाकी ${fmt(tp2)} तक ट्रेल करें।`;
+      return { marketMoveHi, entryTimingHi, exitRuleHi, poweredByGemini: false };
+    })();
+
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey || isWeekendClosed) {
+      res.json(fallback);
+      return;
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      const prompt = `Full live market & indicator snapshot for ${symbol}:
+- Spot: ${fmt(spot)} | DXY: ${dxyPrice ? dxyPrice.toFixed(2) : 'N/A'}
+- Strict 5M+15M+1H Trend-Following Verdict: ${verdict} (Confidence: ${confidencePct}%, Planned Side: ${tradeSide})
+- Multi-Timeframe Trends: 5M=${htf5m}, 15M=${htf15m}, 1H=${htf1h}, 4H=${htf4h}
+- Indicators: EMA20=${fmt(ema20)}, EMA50=${fmt(ema50)}, Anchored VWAP=${fmt(avwap)}, ZLEMA+HMA=${zlemaHmaSig}, FVG/OB=${fvgObMid || 'N/A'}
+- Momentum & Volume: Vol=${volRatio.toFixed(2)}x, RSI(14)=${rsi14}, StochRSI K=${stochRsiK}
+- Volume Profile: POC=${fmt(poc)}, VAH=${fmt(vah)}, VAL=${fmt(val)}
+- Whale Orderflow: Large Buyers=${largeBuyerCount} (${buyersPct}%), Large Sellers=${largeSellerCount} (${sellersPct}%), Flow=${flowLabelHi || 'Balanced'}
+- Trade Plan: Entry ${fmt(entry)}, Stop Loss ${fmt(sl)}, Target 1 ${fmt(tp1)}, Target 2 ${fmt(tp2)}
+- Wallet: $${walletBalance.toFixed(2)}, Safe Lot: ${lotSize.toFixed(2)} Lot, Exact 1.5% Risk: $${riskUsd.toFixed(2)}
+
+Return ONLY valid raw JSON with these 3 short everyday spoken Devanagari Hindi (आम बोलचाल की सीधी हिंदी) strings:
+- "marketMoveHi": Full synthesis of 5M/15M/1H trend, VWAP/POC, whale buyer vs seller pressure, and DXY in 1 crisp sentence.
+- "entryTimingHi": Exact entry condition (strictly respecting 5M+15M+1H lock; mention ${fmt(entry)}, ${lotSize.toFixed(2)} Lot, $${riskUsd.toFixed(2)} risk).
+- "exitRuleHi": Exact SL ${fmt(sl)}, Target 1 ${fmt(tp1)} (50% profit + move SL to Entry ${fmt(entry)}), and Target 2 ${fmt(tp2)}.`;
+
+      const interaction = await Promise.race([
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: prompt,
+          system_instruction:
+            'You are a sharp, calm trading advisor writing everyday conversational Hindi in Devanagari script. Use simple spoken words (keep natural terms like BUY, SELL, Stop Loss, Target, VWAP, POC, EMA, DXY, Lot, 5M, 15M, 1H). STRICT RULE: NEVER recommend BUY in a falling market or SELL in a rising market; obey the 5M+15M+1H verdict. NEVER use stiff textbook Sanskrit words (avoid संस्थागत, अस्थिरता, तरलता, प्रतीक्षा, अनुशासित, पूँजी, आंशिक).',
+          generation_config: { thinking_level: 'minimal' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                marketMoveHi: { type: 'string' },
+                entryTimingHi: { type: 'string' },
+                exitRuleHi: { type: 'string' },
+              },
+              required: ['marketMoveHi', 'entryTimingHi', 'exitRuleHi'],
+            },
+          },
+          store: false,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('ai_pro_timeout')), 24000)
+        ),
+      ]);
+
+      const rawText = (interaction.output_text ?? '').trim();
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]) as {
+          marketMoveHi?: string;
+          entryTimingHi?: string;
+          exitRuleHi?: string;
+        };
+        const clean = (val: unknown, fb: string) =>
+          typeof val === 'string' && val.trim().length > 8 && /[\u0900-\u097F]/.test(val)
+            ? val.trim().slice(0, 260)
+            : fb;
+        res.json({
+          marketMoveHi: clean(parsed.marketMoveHi, fallback.marketMoveHi),
+          entryTimingHi: clean(parsed.entryTimingHi, fallback.entryTimingHi),
+          exitRuleHi: clean(parsed.exitRuleHi, fallback.exitRuleHi),
+          poweredByGemini: true,
+        });
+        return;
+      }
+    } catch {
+      // silent deterministic spoken-Hindi fallback
+    }
+
+    res.json(fallback);
+  });
 
   const privacyPolicyHtml = `<!DOCTYPE html>
 <html lang="en">

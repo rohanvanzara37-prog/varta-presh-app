@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrainCircuit, CandlestickChart, Newspaper, Sparkles } from 'lucide-react';
+import { CandlestickChart, Newspaper, ScanLine, Sparkles } from 'lucide-react';
 import type { AppTab } from '../types/news';
 
 interface BottomNavBarProps {
@@ -14,8 +14,8 @@ const TABS: {
   Icon: React.ComponentType<{ className?: string }>;
 }[] = [
   { id: 'terminal', label: 'Chart', Icon: CandlestickChart },
-  { id: 'ai', label: 'AI Analysis', Icon: Sparkles },
-  { id: 'quant', label: 'Quant AI', Icon: BrainCircuit },
+  { id: 'aiPro', label: 'AI Pro', Icon: Sparkles },
+  { id: 'xray', label: 'Candle X-Ray', Icon: ScanLine },
   { id: 'news', label: 'News', Icon: Newspaper },
 ];
 
@@ -27,13 +27,9 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
   return (
     <nav
       aria-label="Primary bottom navigation"
-      className={`${alwaysVisible ? '' : 'md:hidden '}fixed bottom-0 left-0 right-0 z-50 border-t pb-[env(safe-area-inset-bottom)] shadow-[0_-2px_10px_rgba(15,23,42,0.04)] transition-colors duration-200`}
-      style={{
-        backgroundColor: 'var(--vp-surface)',
-        borderColor: 'var(--vp-border)',
-      }}
+      className={`${alwaysVisible ? '' : 'md:hidden '}fixed bottom-0 left-0 right-0 z-50 border-t border-[#E5E7EB] bg-[#FFFFFF]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,23,42,0.05)]`}
     >
-      <div className="grid grid-cols-4 h-16 items-center">
+      <div className="mx-auto max-w-md grid grid-cols-4 h-16 items-center px-1">
         {TABS.map(({ id, label, Icon }) => {
           const isActive = activeTab === id;
           return (
@@ -42,18 +38,25 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
               type="button"
               onClick={() => onSelectTab(id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`relative min-h-[48px] h-full flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors duration-100 active:scale-95 ${
-                isActive ? 'text-[var(--vp-accent)]' : 'text-[var(--vp-muted)]'
-              }`}
+              data-active={isActive ? 'true' : 'false'}
+              className="relative min-h-[48px] h-full flex flex-col items-center justify-center gap-1 px-1 cursor-pointer select-none focus:outline-none transition-colors"
             >
               {isActive && (
                 <span
                   aria-hidden="true"
-                  className="absolute top-0 h-[2.5px] w-8 rounded-b-full bg-[var(--vp-accent)]"
+                  className="absolute top-0 left-1/2 -translate-x-1/2 h-[2.5px] w-8 rounded-b-full bg-[#2563EB]"
                 />
               )}
-              <Icon className={`h-[20px] w-[20px] ${isActive ? 'stroke-[2.2]' : 'stroke-[1.8]'}`} />
-              <span className={`text-[11px] tracking-tight whitespace-nowrap leading-none ${isActive ? 'font-medium' : 'font-normal'}`}>
+              <Icon
+                className={`h-[19px] w-[19px] shrink-0 transition-colors ${
+                  isActive ? 'stroke-[2.3] text-[#2563EB]' : 'stroke-[1.75] text-[#64748B]'
+                }`}
+              />
+              <span
+                className={`text-[10.5px] tracking-tight whitespace-nowrap leading-none transition-colors ${
+                  isActive ? 'font-bold text-[#2563EB]' : 'font-medium text-[#64748B]'
+                }`}
+              >
                 {label}
               </span>
             </button>
