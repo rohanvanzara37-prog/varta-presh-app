@@ -1447,13 +1447,32 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     }
     const safeHigh = Math.max(bar.high, bar.open, bar.close);
     const safeLow = Math.min(bar.low, bar.open, bar.close);
+    let drawOpen = bar.open;
+    let drawHigh = safeHigh;
+    let drawLow = safeLow;
+    let drawClose = bar.close;
+
+    if (chartVisualModeRef.current === 'heikin') {
+      const fullArr = fullCandlesRef.current;
+      const prevIdx =
+        fullArr.length >= 2 && Number(fullArr[fullArr.length - 1].time) === barTime
+          ? fullArr.length - 2
+          : fullArr.length - 1;
+      const prevBar = prevIdx >= 0 ? fullArr[prevIdx] : bar;
+      const prevHaOpen = (prevBar.open + prevBar.close) / 2;
+      drawClose = (bar.open + safeHigh + safeLow + bar.close) / 4;
+      drawOpen = prevHaOpen;
+      drawHigh = Math.max(safeHigh, drawOpen, drawClose);
+      drawLow = Math.min(safeLow, drawOpen, drawClose);
+    }
+
     try {
       cs.update({
         time: normalizedTime,
-        open: bar.open,
-        high: safeHigh,
-        low: safeLow,
-        close: bar.close,
+        open: drawOpen,
+        high: drawHigh,
+        low: drawLow,
+        close: drawClose,
       });
       lastCandleSeriesTimeRef.current = barTime;
       return true;
@@ -4376,8 +4395,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       const warmCandles = sanitizeCandles(warmStart.candles, tfSecInit);
       if (warmCandles.length >= 2) {
         warmSeeded = true;
-        fullCandlesRef.current = [...warmCandles];
-        latestCandlesRef.current = [...warmCandles];
+        const singleCandles = [...warmCandles];
+        fullCandlesRef.current = singleCandles;
+        latestCandlesRef.current = singleCandles;
         const wLastTime = Number(warmCandles[warmCandles.length - 1].time);
         const safeWarmLastTime = Number.isFinite(wLastTime) ? wLastTime : null;
         if (chartVisualModeRef.current === 'heikin') {
@@ -4534,61 +4554,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       try {
         let olderClean: TerminalCandle[] = [];
         if (!apiExhaustedForHistoryRef.current) {
-          if (symbolMeta.isCrypto) {
-            const binanceSym = symbol.toLowerCase().replace('/', '').replace(/usd$/, 'usdt');
-            const tf = timeframe.toLowerCase();
-            const endTimeMs = Math.max(0, Math.floor(oldestTs) * 1000 - 1);
-            try {
-              const dRes = await fetch(
-                `https://data-api.binance.vision/api/v3/klines?symbol=${binanceSym.toUpperCase()}&interval=${tf}&endTime=${endTimeMs}&limit=500`,
-                { signal: controller.signal }
-              );
-              if (dRes.ok) {
-                const raw = (await dRes.json()) as Array<[number, string, string, string, string, string, ...any[]]>;
-                if (Array.isArray(raw) && raw.length > 0) {
-                  const mapped = raw.map((d) => ({
-                    time: Math.floor(d[0] / 1000) as UTCTimestamp,
-                    open: parseFloat(d[1]),
-                    high: parseFloat(d[2]),
-                    low: parseFloat(d[3]),
-                    close: parseFloat(d[4]),
-                    volume: parseFloat(d[5]),
-                  }));
-                  olderClean = sanitizeCandles(mapped, stepTfSec).filter((c) => c.time < oldestTs);
-                }
-              }
-            } catch (cryptoErr) {
-              if ((cryptoErr as Error)?.name === 'AbortError') throw cryptoErr;
-            }
-            if (olderClean.length === 0 && !disposed) {
-              const fallbackRes = await fetchCandles(symbol, timeframe, controller.signal, {
-                before: oldestTs,
-                limit: 500,
-              });
-              olderClean = sanitizeCandles(
-                fallbackRes.candles.filter((c) => c.time < oldestTs),
-                stepTfSec
-              ).filter((c) => c.time < oldestTs);
-            }
-            if (olderClean.length === 0) {
-              apiExhaustedForHistoryRef.current = true;
-              hasMoreHistoryRef.current = false;
-            } else {
-              hasMoreHistoryRef.current = true;
-            }
-          } else {
-            const res = await fetchCandles(symbol, timeframe, controller.signal, {
-              before: oldestTs,
-              limit: 500,
-            });
-            if (disposed) return;
+          const res = await fetchCandles(symbol, timeframe, controller.signal, {
+            before: oldestTs,
+            limit: 500,
+          });
+          if (disposed) return;
 
-            const olderRaw = res.candles.filter((c) => c.time < oldestTs);
-            olderClean = sanitizeCandles(olderRaw, stepTfSec).filter((c) => c.time < oldestTs);
-            if (!res.hasMore || olderClean.length === 0) {
-              apiExhaustedForHistoryRef.current = true;
-              hasMoreHistoryRef.current = false;
-            }
+          const olderRaw = res.candles.filter((c) => c.time < oldestTs);
+          olderClean = sanitizeCandles(olderRaw, stepTfSec).filter((c) => c.time < oldestTs);
+          if (!res.hasMore || olderClean.length === 0) {
+            apiExhaustedForHistoryRef.current = true;
+            hasMoreHistoryRef.current = false;
           }
         }
 
@@ -4823,7 +4799,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         if (nowBucket > lastFull.time) {
           rolledOver = true;
           const nextOpen = lastFull.close;
-          const activeBar: TerminalCandle = {
+          const newCandle: TerminalCandle = {
             time: nowBucket,
             open: nextOpen,
             high: nextOpen,
@@ -4831,18 +4807,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             close: nextOpen,
             volume: 0,
           };
-          fullArr.push(activeBar);
-          if (arr.length === 0 || activeBar.time > arr[arr.length - 1].time) {
-            arr.push(activeBar);
-          } else {
-            arr[arr.length - 1] = activeBar;
+          fullArr.push(newCandle);
+          if (arr !== fullArr) {
+            if (arr.length === 0 || newCandle.time > arr[arr.length - 1].time) {
+              arr.push(newCandle);
+            } else {
+              arr[arr.length - 1] = newCandle;
+            }
           }
-          pushSmoothBarFrame(activeBar, true, nextOpen);
-          if (Math.abs(target - nextOpen) >= 1e-6) {
-            triggerPriceGlide(target, nextOpen);
-          }
-        } else if (glideRafId === null && Math.abs(target - lastFull.close) >= 1e-6) {
-          triggerPriceGlide(target);
+          pushSmoothBarFrame(newCandle, true, nextOpen);
         } else {
           countdownSyncRef.current?.();
           domSyncRef.current?.();
@@ -4855,13 +4828,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }, 500);
     };
 
-    // Independent fast Spot REST backup whenever WS pauses >1s (keeps target price fresh when Finnhub/WS stalls)
+    // Quiet safety-net REST backup ONLY when the live WebSocket has been silent >6s (never fights active ticks)
     const ensureSpotWatchBackup = () => {
       if (disposed || spotWatchPollTimerId !== null || !isMarketOpenForSymbol(activeSym)) return;
       spotWatchPollTimerId = window.setInterval(() => {
         if (disposed || !historicalLoadedRef.current || replayActiveRef.current || !isMarketOpenForSymbol(activeSym)) return;
         if (spotWatchInFlight) return;
-        if (Date.now() - lastMessageAt < 1000) return;
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && Date.now() - lastMessageAt < 6000) return;
 
         spotWatchInFlight = true;
         if (activeSym === 'XAUUSD') {
@@ -4869,6 +4842,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             .then((r) => (r.ok ? r.json() : null))
             .then((spotJson: { bid?: number; ask?: number; mid?: number } | null) => {
               if (disposed || !spotJson) return;
+              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && Date.now() - lastMessageAt < 4000) return;
               const spotMid =
                 typeof spotJson.bid === 'number' && typeof spotJson.ask === 'number' && spotJson.ask >= spotJson.bid
                   ? Number(((spotJson.bid + spotJson.ask) * 0.5).toFixed(symbolMeta.precision))
@@ -4880,14 +4854,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               if (lastFull && Math.abs(spotMid - lastFull.close) > Math.max(8.0, lastFull.close * 0.004)) return;
               lastMessageAt = Date.now();
               setStreamStatus('LIVE WS');
-              const alignedBucket = (Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec) as UTCTimestamp;
-              const lockedOpen = lastFull && lastFull.time === alignedBucket ? lastFull.open : lastFull ? lastFull.close : spotMid;
+              const nowBucket = (Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec) as UTCTimestamp;
               applyIncomingCandle(
                 {
-                  time: alignedBucket,
-                  open: lockedOpen,
-                  high: Math.max(lockedOpen, spotMid),
-                  low: Math.min(lockedOpen, spotMid),
+                  time: nowBucket,
+                  open: spotMid,
+                  high: spotMid,
+                  low: spotMid,
                   close: spotMid,
                 },
                 false
@@ -4900,13 +4873,24 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               spotWatchInFlight = false;
             });
         } else {
-          fetchCandles(activeSym, timeframe, controller.signal, { limit: 15 })
+          fetchCandles(activeSym, timeframe, controller.signal, { limit: 2 })
             .then((fresh) => {
               if (disposed || fresh.candles.length === 0) return;
+              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && Date.now() - lastMessageAt < 4000) return;
               lastMessageAt = Date.now();
               setStreamStatus('LIVE WS');
               const latest = fresh.candles[fresh.candles.length - 1];
-              applyIncomingCandle(latest, false);
+              const nowBucket = (Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec) as UTCTimestamp;
+              applyIncomingCandle(
+                {
+                  time: nowBucket,
+                  open: latest.close,
+                  high: latest.close,
+                  low: latest.close,
+                  close: latest.close,
+                },
+                false
+              );
             })
             .catch(() => {
               // ignore transient poll error
@@ -4915,7 +4899,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
               spotWatchInFlight = false;
             });
         }
-      }, 850);
+      }, 2500);
     };
 
     const flushSeriesFrameRaf = () => {
@@ -4949,104 +4933,98 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         return;
       }
 
-      // Strictly align bar timestamp to exact timeframe bucket (60s for 1m, 300s for 5m, etc.)
-      const alignedTime = (Math.floor(Number(incomingRaw.time) / tfSec) * tfSec) as UTCTimestamp;
+      // Single source of truth: strictly follow the live MM:SS candle bucket clock.
+      // Only append a new candle object when the countdown crosses 00:00; otherwise mutate lastCandle in-place.
       const fullArr = fullCandlesRef.current;
-      const realTickPrice = Number(incomingRaw.close.toFixed(symbolMeta.precision));
-      const rawTickHigh = Number(Math.max(incomingRaw.high, realTickPrice).toFixed(symbolMeta.precision));
-      const rawTickLow = Number(Math.min(incomingRaw.low, realTickPrice).toFixed(symbolMeta.precision));
-
-      lerpTargetPrice = realTickPrice;
-      const prevVisualClose =
-        livePriceRef.current ??
-        (fullArr.length > 0 ? fullArr[fullArr.length - 1].close : realTickPrice);
-
       const arr = latestCandlesRef.current;
-      let isNewBar = false;
+      const livePrice = Number(incomingRaw.close.toFixed(symbolMeta.precision));
+      if (!Number.isFinite(livePrice) || livePrice <= 0) return;
 
-      let liveCandle: TerminalCandle = {
-        ...incomingRaw,
-        time: alignedTime,
-        high: Number(Math.max(incomingRaw.open, rawTickHigh, realTickPrice).toFixed(symbolMeta.precision)),
-        low: Number(Math.min(incomingRaw.open, rawTickLow, realTickPrice).toFixed(symbolMeta.precision)),
-        close: realTickPrice,
-      };
+      const clockBucket = (Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec) as UTCTimestamp;
+      lerpTargetPrice = livePrice;
+      let isNewBar = false;
+      let lastCandle: TerminalCandle;
 
       if (fullArr.length > 0) {
-        const lastFull = fullArr[fullArr.length - 1];
-        if (alignedTime < lastFull.time) {
+        const currentLast = fullArr[fullArr.length - 1];
+        // Ignore stale ticks from older candle buckets
+        if (clockBucket < currentLast.time) {
           return;
         }
-        if (lastFull.time === alignedTime) {
-          const lockedOpen = lastFull.open;
-          // Immediately track exact live tick price so forming candle never floats above/below live price line
-          const keepClose = realTickPrice;
-          const nextHigh = Number(Math.max(lockedOpen, lastFull.high, rawTickHigh, keepClose).toFixed(symbolMeta.precision));
-          const nextLow = Number(Math.min(lockedOpen, lastFull.low, rawTickLow, keepClose).toFixed(symbolMeta.precision));
-          liveCandle = {
-            ...liveCandle,
-            open: lockedOpen,
-            high: nextHigh,
-            low: nextLow,
-            close: keepClose,
-            volume: liveCandle.volume ?? lastFull.volume,
-          };
-          fullArr[fullArr.length - 1] = liveCandle;
-        } else {
-          // Every new candle opens cleanly at the previous candle's close while retaining real intrabar high/low wicks
-          const connectedOpen = lastFull.close;
-          const initClose = realTickPrice;
-          const nextHigh = Number(Math.max(connectedOpen, rawTickHigh, initClose).toFixed(symbolMeta.precision));
-          const nextLow = Number(Math.min(connectedOpen, rawTickLow, initClose).toFixed(symbolMeta.precision));
-          isNewBar = true;
-          liveCandle = {
-            ...liveCandle,
+        // Guard against bad outlier spikes (>2.5% in a single live tick)
+        if (currentLast.close > 0 && Math.abs(livePrice - currentLast.close) / currentLast.close > 0.025) {
+          return;
+        }
+        if (clockBucket > currentLast.time) {
+          // MM:SS countdown crossed 00:00 — append exactly one new candle opening at previous close
+          const connectedOpen = currentLast.close;
+          const newBar: TerminalCandle = {
+            time: clockBucket,
             open: connectedOpen,
-            high: nextHigh,
-            low: nextLow,
-            close: initClose,
+            high: Number(Math.max(connectedOpen, livePrice).toFixed(symbolMeta.precision)),
+            low: Number(Math.min(connectedOpen, livePrice).toFixed(symbolMeta.precision)),
+            close: livePrice,
+            volume: incomingRaw.volume ?? 0,
           };
-          fullArr.push(liveCandle);
+          fullArr.push(newBar);
+          if (arr !== fullArr) {
+            if (arr.length === 0 || newBar.time > arr[arr.length - 1].time) {
+              arr.push(newBar);
+            } else {
+              arr[arr.length - 1] = newBar;
+            }
+          }
+          lastCandle = newBar;
+          isNewBar = true;
+        } else {
+          // Mutate the single active lastCandle object directly in memory (zero array replacement / zero setData)
+          currentLast.close = livePrice;
+          if (livePrice > currentLast.high) currentLast.high = livePrice;
+          if (livePrice < currentLast.low) currentLast.low = livePrice;
+          if (typeof incomingRaw.volume === 'number' && Number.isFinite(incomingRaw.volume)) {
+            currentLast.volume = Math.max(currentLast.volume ?? 0, incomingRaw.volume);
+          }
+          if (arr !== fullArr && arr.length > 0 && arr[arr.length - 1].time === currentLast.time) {
+            arr[arr.length - 1] = currentLast;
+          }
+          lastCandle = currentLast;
         }
       } else {
-        fullArr.push(liveCandle);
+        const initBar: TerminalCandle = {
+          time: clockBucket,
+          open: livePrice,
+          high: livePrice,
+          low: livePrice,
+          close: livePrice,
+          volume: incomingRaw.volume ?? 0,
+        };
+        fullArr.push(initBar);
+        if (arr !== fullArr) arr.push(initBar);
+        lastCandle = initBar;
+        isNewBar = true;
       }
 
-      lastRealClosePrice = liveCandle.close;
+      lastRealClosePrice = lastCandle.close;
 
       if (replayActiveRef.current) {
         setReplayTotal(fullArr.length);
         return;
       }
 
-      if (arr.length > 0) {
-        const last = arr[arr.length - 1];
-        if (last.time === liveCandle.time) {
-          arr[arr.length - 1] = liveCandle;
-        } else if (liveCandle.time > last.time) {
-          arr.push(liveCandle);
-          isNewBar = true;
-        }
-      } else {
-        arr.push(liveCandle);
-      }
-
       ensureCountdownSyncTimer();
       ensureLiveHeartbeatLoop();
       ensureSpotWatchBackup();
 
-      if (isClosed) {
-        cancelPriceGlide();
-        pendingSeriesBar = liveCandle;
-        pendingCommitSnapshot = true;
-        if (liveSeriesRafId === null) {
-          liveSeriesRafId = window.requestAnimationFrame(flushSeriesFrameRaf);
-        }
-      } else {
-        triggerPriceGlide(realTickPrice, isNewBar ? liveCandle.open : prevVisualClose);
+      // Update chart series directly via candleSeries.update(lastCandle) with zero glide lag or setData()
+      cancelPriceGlide();
+      const shouldCommitSnapshot =
+        isClosed || isNewBar || (!isUserPanZoomActiveRef.current && Date.now() - lastGlideReactCommitMs >= 1000);
+      if (shouldCommitSnapshot) {
+        lastGlideReactCommitMs = Date.now();
       }
+      pushSmoothBarFrame(lastCandle, shouldCommitSnapshot, livePrice);
 
-      if (isClosed || isNewBar) {
+      if (isNewBar) {
         if (activeSym === 'XAUUSD') {
           saveOfflineXauCache(arr);
         }
@@ -5114,30 +5092,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       if (disposed || replayActiveRef.current) return;
       try {
         let freshCandles: TerminalCandle[] = [];
-        if (symbolMeta.isCrypto) {
-          const binanceSym = symbol.toLowerCase().replace('/', '').replace(/usd$/, 'usdt');
-          const tf = timeframe.toLowerCase();
-          const res = await fetch(
-            `https://data-api.binance.vision/api/v3/klines?symbol=${binanceSym.toUpperCase()}&interval=${tf}&limit=500`,
-            { signal: controller.signal }
-          );
-          if (res.ok) {
-            const data = (await res.json()) as Array<[number, string, string, string, string, string, ...any[]]>;
-            if (Array.isArray(data)) {
-              freshCandles = data.map((d) => ({
-                time: (d[0] / 1000) as UTCTimestamp,
-                open: parseFloat(d[1]),
-                high: parseFloat(d[2]),
-                low: parseFloat(d[3]),
-                close: parseFloat(d[4]),
-                volume: parseFloat(d[5]),
-              }));
-            }
-          }
-        } else {
-          const fresh = await fetchCandles(symbol, timeframe, controller.signal, { limit: 500 });
-          freshCandles = fresh.candles;
-        }
+        const fresh = await fetchCandles(symbol, timeframe, controller.signal, { limit: 500 });
+        freshCandles = fresh.candles;
         if (disposed || freshCandles.length === 0) return;
         const merged = sanitizeCandles([...fullCandlesRef.current, ...freshCandles], tfSec);
         if (merged.length > 0) {
@@ -5169,22 +5125,26 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       if (goldPollTimer !== null || disposed || !isMarketOpenForSymbol(symbol)) return;
       goldPollTimer = window.setInterval(() => {
         if (disposed || !isMarketOpenForSymbol(symbol)) return;
-        fetchCandles(symbol, timeframe, controller.signal, { limit: 50 })
+        // Never fight an active live WebSocket
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && Date.now() - lastMessageAt < 4000) return;
+        fetchCandles(symbol, timeframe, controller.signal, { limit: 2 })
           .then((fresh) => {
             if (disposed || fresh.candles.length === 0) return;
+            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && Date.now() - lastMessageAt < 4000) return;
             lastMessageAt = Date.now();
             setStreamStatus('LIVE WS');
-            const fullArr = fullCandlesRef.current;
-            const lastKnownTime = fullArr.length > 0 ? Number(fullArr[fullArr.length - 1].time) : 0;
-            const tailBars = fresh.candles.filter((c) => Number(c.time) >= lastKnownTime);
-            if (tailBars.length > 0) {
-              tailBars.forEach((bar, idx) => {
-                applyIncomingCandle(bar, idx < tailBars.length - 1);
-              });
-            } else {
-              const latest = fresh.candles[fresh.candles.length - 1];
-              applyIncomingCandle(latest, false);
-            }
+            const latest = fresh.candles[fresh.candles.length - 1];
+            const nowBucket = (Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec) as UTCTimestamp;
+            applyIncomingCandle(
+              {
+                time: nowBucket,
+                open: latest.close,
+                high: latest.close,
+                low: latest.close,
+                close: latest.close,
+              },
+              false
+            );
           })
           .catch(() => {
             // ignore poll errors
@@ -5306,9 +5266,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         ws.onclose = () => {
           if (disposed) return;
           if (!historicalLoadedRef.current) setStreamStatus('CONNECTING');
-          if (!backendOpened && symbolMeta.isCrypto) {
-            if (connectDirectBinanceWs() || connectDirectBybitWs()) return;
-          }
           startGoldFallbackPoll();
           scheduleReconnect(connectWebSocket);
         };
@@ -5317,7 +5274,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           ws.close();
         };
       } catch {
-        if (symbolMeta.isCrypto && (connectDirectBinanceWs() || connectDirectBybitWs())) return;
         startGoldFallbackPoll();
         scheduleReconnect(connectBackendMarketWs);
       }
@@ -5620,9 +5576,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     const connectWebSocket = () => {
       if (disposed || !isMarketOpenForSymbol(symbol)) return;
-      if (symbolMeta.isCrypto) {
-        if (connectDirectBinanceWs()) return;
-      }
       connectBackendMarketWs();
     };
 
@@ -5683,8 +5636,9 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         : null;
 
       clearPendingSeriesRaf();
-      fullCandlesRef.current = [...candles];
-      latestCandlesRef.current = [...candles];
+      const singleCandles = [...candles];
+      fullCandlesRef.current = singleCandles;
+      latestCandlesRef.current = singleCandles;
       crosshairLockedRef.current = null;
       crosshairYRef.current = null;
       crosshairPriceRef.current = null;
@@ -5763,92 +5717,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         connectWebSocket();
       }
 
-      // Silently prefill real historical candles from API pagination when available
-      if (apiHasMore) {
-        const prefillRealHistory = async () => {
-          for (let pass = 0; pass < 4; pass += 1) {
-            if (
-              disposed ||
-              apiExhaustedForHistoryRef.current ||
-              !hasMoreHistoryRef.current ||
-              fullCandlesRef.current.length >= 4500
-            ) {
-              break;
-            }
-            if (!isUserPanZoomActiveRef.current) {
-              await loadOlderHistoryChunk();
-            }
-            await new Promise<void>((resolve) => {
-              const tid = window.setTimeout(resolve, 45);
-              controller.signal.addEventListener(
-                'abort',
-                () => {
-                  window.clearTimeout(tid);
-                  resolve();
-                },
-                { once: true }
-              );
-            });
-          }
-        };
-        void prefillRealHistory();
-      }
+      // Historical candles are loaded ONCE per symbol/timeframe switch.
+      // Do not run background prefill setData() loops that overwrite live candles.
     };
 
-    if (symbolMeta.isCrypto) {
-      const binanceSym = symbol.toLowerCase().replace('/', '').replace(/usd$/, 'usdt');
-      const tf = timeframe.toLowerCase();
-      fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${binanceSym.toUpperCase()}&interval=${tf}&limit=500`, {
-        signal: controller.signal,
-      })
-        .then((res) => res.json())
-        .then((data: Array<[number, string, string, string, string, string, ...any[]]>) => {
-          if (disposed) return;
-          if (Array.isArray(data) && data.length > 0) {
-            const mapped = data.map((d) => ({
-              time: d[0] / 1000,
-              open: parseFloat(d[1]),
-              high: parseFloat(d[2]),
-              low: parseFloat(d[3]),
-              close: parseFloat(d[4]),
-              volume: parseFloat(d[5]),
-            })) as TerminalCandle[];
-            applyInitialLoadedCandles(mapped, mapped.length >= 100, undefined, 'binance-rest');
-          } else {
-            setLoadError(`Unable to load live ${symbol} candlesticks.`);
-          }
-        })
-        .catch((err) => {
-          if (disposed || (err as Error)?.name === 'AbortError') return;
-          setLoadError(`Failed to load live ${symbol} chart data.`);
-        });
-    } else {
-      const initialLimit = timeframe === '1d' || timeframe === '1w' ? 5500 : 1000;
-      fetchCandles(symbol, timeframe, controller.signal, { limit: initialLimit })
-        .then((res) => {
-          if (disposed) return;
-          if (res.candles.length === 0) {
-            if (activeSym === 'XAUUSD') {
-              try {
-                const raw = localStorage.getItem(offlineXauCacheKey);
-                if (raw) {
-                  const cached = JSON.parse(raw) as TerminalCandle[];
-                  if (Array.isArray(cached) && cached.length > 0) {
-                    applyInitialLoadedCandles(cached, false);
-                    return;
-                  }
-                }
-              } catch {
-                // ignore cache read error
-              }
-            }
-            setLoadError(`Unable to load live ${symbol} candlesticks.`);
-            return;
-          }
-          applyInitialLoadedCandles(res.candles, res.hasMore, res.paxgBasis, res.source);
-        })
-        .catch((err) => {
-          if (disposed || (err as Error)?.name === 'AbortError') return;
+    const initialLimit = timeframe === '1d' || timeframe === '1w' ? 5500 : 1000;
+    fetchCandles(symbol, timeframe, controller.signal, { limit: initialLimit })
+      .then((res) => {
+        if (disposed) return;
+        if (res.candles.length === 0) {
           if (activeSym === 'XAUUSD') {
             try {
               const raw = localStorage.getItem(offlineXauCacheKey);
@@ -5860,12 +5737,32 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 }
               }
             } catch {
-              // ignore
+              // ignore cache read error
             }
           }
-          setLoadError(`Failed to load live ${symbol} chart data.`);
-        });
-    }
+          setLoadError(`Unable to load live ${symbol} candlesticks.`);
+          return;
+        }
+        applyInitialLoadedCandles(res.candles, res.hasMore, res.paxgBasis, res.source);
+      })
+      .catch((err) => {
+        if (disposed || (err as Error)?.name === 'AbortError') return;
+        if (activeSym === 'XAUUSD') {
+          try {
+            const raw = localStorage.getItem(offlineXauCacheKey);
+            if (raw) {
+              const cached = JSON.parse(raw) as TerminalCandle[];
+              if (Array.isArray(cached) && cached.length > 0) {
+                applyInitialLoadedCandles(cached, false);
+                return;
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+        setLoadError(`Failed to load live ${symbol} chart data.`);
+      });
 
     return () => {
       disposed = true;
@@ -5991,47 +5888,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     const connect1mStream = () => {
       if (disposed) return;
-      if (symbolMeta.isCrypto) {
-        const pair = symbol.toLowerCase().replace('/', '').replace(/usd$/, 'usdt');
-        try {
-          const ws = new WebSocket(`wss://data-stream.binance.vision/ws/${pair}@kline_1m`);
-          omyeWsRef.current = ws;
-          ws.onmessage = (ev) => {
-            if (disposed) return;
-            try {
-              const k = (JSON.parse(ev.data as string) as {
-                k?: { t: number; o: string; h: string; l: string; c: string };
-              })?.k;
-              if (!k) return;
-              const rawC = parseFloat(k.c);
-              if (symbol === 'XAUUSD' && !omyePaxgCalibrated) {
-                const lastBar = omyeCandlesRef.current[omyeCandlesRef.current.length - 1];
-                if (lastBar && Number.isFinite(rawC)) {
-                  omyePaxgBasis = Number((lastBar.close - rawC).toFixed(2));
-                }
-                omyePaxgCalibrated = true;
-              }
-              const offset = symbol === 'XAUUSD' ? omyePaxgBasis : 0;
-              apply1mCandle({
-                time: Math.floor(k.t / 1000) as UTCTimestamp,
-                open: parseFloat(k.o) + offset,
-                high: parseFloat(k.h) + offset,
-                low: parseFloat(k.l) + offset,
-                close: rawC + offset,
-              });
-            } catch {
-              // ignore
-            }
-          };
-          ws.onclose = () => {
-            if (!disposed) connectBackend1mWs();
-          };
-          ws.onerror = () => ws.close();
-          return;
-        } catch {
-          // fallback
-        }
-      }
       connectBackend1mWs();
     };
 
@@ -6261,89 +6117,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     }
   }, [showAiSignals, activePositions.length, aiAnalysis, appliedAiPlan, symbol, timeframe]);
 
-  // Strict Live Spot Candle-Lock: force active forming candle on ALL timeframes (1m/5m/15m/30m/1H/4H)
-  // to always track and close at the exact live spot price from the single global live store.
-  useEffect(() => {
-    const syncFormingCandleToSpot = (spotRaw: number | undefined) => {
-      if (
-        typeof spotRaw !== 'number' ||
-        !Number.isFinite(spotRaw) ||
-        spotRaw <= 0 ||
-        !historicalLoadedRef.current ||
-        replayActiveRef.current ||
-        !isMarketOpenForSymbol(symbol)
-      ) {
-        return;
-      }
-      const fullArr = fullCandlesRef.current;
-      if (fullArr.length === 0) return;
-      const lastFull = fullArr[fullArr.length - 1];
-      // Guard against cross-source bad outlier (>4%)
-      if (lastFull.close > 0 && Math.abs(spotRaw - lastFull.close) / lastFull.close > 0.04) {
-        return;
-      }
-      const prec = symbolMeta.precision;
-      const livePx = Number(spotRaw.toFixed(prec));
-      const tfSec = TIMEFRAME_SECONDS[timeframe] ?? 900;
-      const nowBucket = (Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec) as UTCTimestamp;
-      const arr = latestCandlesRef.current;
-
-      let nextBar: TerminalCandle;
-      if (nowBucket > lastFull.time) {
-        const nextOpen = lastFull.close;
-        nextBar = {
-          time: nowBucket,
-          open: nextOpen,
-          high: Number(Math.max(nextOpen, livePx).toFixed(prec)),
-          low: Number(Math.min(nextOpen, livePx).toFixed(prec)),
-          close: livePx,
-          volume: 0,
-        };
-        fullArr.push(nextBar);
-        if (arr.length === 0 || nextBar.time > arr[arr.length - 1].time) {
-          arr.push(nextBar);
-        } else {
-          arr[arr.length - 1] = nextBar;
-        }
-      } else {
-        nextBar = {
-          ...lastFull,
-          high: Number(Math.max(lastFull.open, lastFull.high, livePx).toFixed(prec)),
-          low: Number(Math.min(lastFull.open, lastFull.low, livePx).toFixed(prec)),
-          close: livePx,
-        };
-        fullArr[fullArr.length - 1] = nextBar;
-        if (arr.length > 0 && arr[arr.length - 1].time === nextBar.time) {
-          arr[arr.length - 1] = nextBar;
-        }
-      }
-
-      const prevPx = livePriceRef.current ?? lastFull.close;
-      const isBull = livePx >= prevPx;
-      livePriceRef.current = livePx;
-      isBullTickRef.current = isBull;
-      latestBarRef.current = nextBar;
-      safeUpdateMainSeriesBar(nextBar);
-      const bullBar = nextBar.close >= nextBar.open;
-      if (lastPriceLineBullRef.current !== bullBar) {
-        lastPriceLineBullRef.current = bullBar;
-        candleSeriesRef.current?.applyOptions({ priceLineColor: bullBar ? '#16A34A' : '#DC2626' });
-        lineModeSeriesRef.current?.applyOptions({ priceLineColor: bullBar ? '#16A34A' : '#DC2626' });
-      }
-      countdownSyncRef.current?.();
-      tradeOverlaySyncRef.current?.();
-    };
-
-    const initialSpot = liveSymbolPrices?.[symbol];
-    if (typeof initialSpot === 'number') {
-      syncFormingCandleToSpot(initialSpot);
-    }
-
-    const unsubscribe = subscribeLiveStore((snap) => {
-      syncFormingCandleToSpot(snap.prices[symbol]);
-    });
-    return unsubscribe;
-  }, [symbol, timeframe, symbolMeta.precision, liveSymbolPrices, safeUpdateMainSeriesBar]);
+  // Single-source-of-truth: the active forming candle is mutated exclusively by the chart's
+  // live WebSocket stream (applyIncomingCandle), never overwritten by a competing useEffect or REST poll.
 
   const activeSpec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
   const bidAsk = getBidAskPrices(symbol, livePrice ?? activeSpec.defaultPrice, { simMode });

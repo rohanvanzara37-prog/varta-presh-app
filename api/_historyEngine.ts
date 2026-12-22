@@ -942,6 +942,38 @@ let liveGoldSpotCache: {
 } | null = null;
 let liveGoldSpotInFlight: Promise<{ price: number; provider: string; bid?: number; ask?: number; spread?: number } | null> | null = null;
 
+const PRIMEXBT_CORE_SYMBOLS = new Set([
+  'XAUUSD',
+  'BTCUSDT',
+  'XAGUSD',
+  'USOIL',
+  'EURUSD',
+  'GBPUSD',
+  'ETHUSDT',
+  'SOLUSDT',
+]);
+const primeSpotCache = new Map<string, { expiresAt: number; lastOkAt: number; price: number }>();
+
+async function fetchPrimeXbtSpotCached(sym: string, precision: number): Promise<number | null> {
+  const now = Date.now();
+  const cached = primeSpotCache.get(sym);
+  if (cached && cached.expiresAt > now) return cached.price;
+  const bars = await fetchPrimeXbtBars(sym, '1m', { limit: 2 });
+  const latest = bars[bars.length - 1];
+  if (latest && Number.isFinite(latest.close) && latest.close > 0) {
+    const px = Number(latest.close.toFixed(precision));
+    primeSpotCache.set(sym, { expiresAt: now + 350, lastOkAt: now, price: px });
+    if (sym === 'XAUUSD') recordKnownGoldSpotPrice(px);
+    return px;
+  }
+  // Hold last known PrimeXBT price for up to 15s to prevent cross-broker candle jumping on transient timeouts
+  if (cached && now - cached.lastOkAt < 15_000) {
+    primeSpotCache.set(sym, { expiresAt: now + 600, lastOkAt: cached.lastOkAt, price: cached.price });
+    return cached.price;
+  }
+  return null;
+}
+
 export async function fetchLiveGoldCfdPriceWithProvider(): Promise<{
   price: number;
   provider: string;
@@ -957,6 +989,23 @@ export async function fetchLiveGoldCfdPriceWithProvider(): Promise<{
 
   liveGoldSpotInFlight = (async () => {
     try {
+      // 1. Primary authoritative PrimeXBT spot feed (exact 0.28 spread calibration)
+      const primePx = await fetchPrimeXbtSpotCached('XAUUSD', 2);
+      if (primePx !== null && primePx > 500) {
+        const resolved = {
+          price: primePx,
+          provider: 'primexbt',
+          bid: Number((primePx - 0.14).toFixed(2)),
+          ask: Number((primePx + 0.14).toFixed(2)),
+          spread: 0.28,
+        };
+        recordKnownGoldSpotPrice(primePx);
+        const ts = Date.now();
+        liveGoldSpotCache = { expiresAt: ts + 300, staleUntil: ts + 15_000, value: resolved };
+        return resolved;
+      }
+
+      // 2. Fallback: Swissquote -> OANDA -> gold-api
       const sq = await fetchSwissquoteXauBidAsk();
       if (sq && Number.isFinite(sq.mid) && sq.mid > 500) {
         const resolved = {
@@ -987,28 +1036,20 @@ export async function fetchLiveGoldCfdPriceWithProvider(): Promise<{
         return resolved;
       }
 
-      const [bars, goldApi] = await Promise.all([
-        fetchPrimeXbtBars('XAUUSD', '1m', { limit: 2 }),
-        fetchJsonTimeout<{ price?: number }>('https://api.gold-api.com/price/XAU', 2200),
-      ]);
+      const goldApi = await fetchJsonTimeout<{ price?: number }>('https://api.gold-api.com/price/XAU', 2200);
       const goldApiPx =
         typeof goldApi?.price === 'number' && Number.isFinite(goldApi.price) && goldApi.price > 500
           ? Number(goldApi.price.toFixed(2))
           : null;
-      const primePx =
-        bars.length > 0 && Number.isFinite(bars[bars.length - 1].close) && bars[bars.length - 1].close > 500
-          ? Number(bars[bars.length - 1].close.toFixed(2))
-          : null;
-      const chosen = goldApiPx ?? primePx;
-      if (chosen !== null) {
+      if (goldApiPx !== null) {
         const resolved = {
-          price: chosen,
-          provider: goldApiPx !== null ? 'gold-api' : 'primexbt',
-          bid: Number((chosen - 0.14).toFixed(2)),
-          ask: Number((chosen + 0.14).toFixed(2)),
+          price: goldApiPx,
+          provider: 'gold-api',
+          bid: Number((goldApiPx - 0.14).toFixed(2)),
+          ask: Number((goldApiPx + 0.14).toFixed(2)),
           spread: 0.28,
         };
-        recordKnownGoldSpotPrice(chosen);
+        recordKnownGoldSpotPrice(goldApiPx);
         const ts = Date.now();
         liveGoldSpotCache = { expiresAt: ts + 300, staleUntil: ts + 15_000, value: resolved };
         return resolved;
@@ -1031,12 +1072,16 @@ export async function fetchSpotForKlineSymbol(rawSym: string): Promise<number | 
   const spec = KLINE_SYMBOL_MAP[sym];
   if (!spec) return null;
 
+  // 1. Primary PrimeXBT calibration for all 8 core pairs (Metals, Oil, Forex, Crypto)
+  if (PRIMEXBT_CORE_SYMBOLS.has(sym) || spec.source === 'primexbt') {
+    const primePx = await fetchPrimeXbtSpotCached(sym, spec.precision);
+    if (primePx !== null) return primePx;
+  }
+
+  // 2. Fallbacks when PrimeXBT is temporarily unreachable
   if (spec.source === 'binance') {
     const binPx = await fetchBinanceSpotPrice(spec.ticker, spec.precision);
     if (binPx !== null) return binPx;
-    const primeBars = await fetchPrimeXbtBars(sym, '1m', { limit: 2 });
-    const latestPrime = primeBars[primeBars.length - 1];
-    return latestPrime && Number.isFinite(latestPrime.close) ? Number(latestPrime.close.toFixed(spec.precision)) : null;
   }
 
   if (sym === 'XAUUSD') {
@@ -1068,19 +1113,9 @@ export async function fetchSpotForKlineSymbol(rawSym: string): Promise<number | 
     if (sq !== null) return sq;
   }
 
-  if (spec.source === 'primexbt') {
-    const bars = await fetchPrimeXbtBars(sym, '1m', { limit: 2 });
-    const latest = bars[bars.length - 1];
-    if (latest && Number.isFinite(latest.close) && latest.close > 0) {
-      if (sym === 'XAUUSD') recordKnownGoldSpotPrice(latest.close);
-      return Number(latest.close.toFixed(spec.precision));
-    }
-    if (spec.yahooTicker) {
-      return fetchYahooQuotePrice(spec.yahooTicker, spec.precision);
-    }
-    return null;
+  if (spec.yahooTicker) {
+    return fetchYahooQuotePrice(spec.yahooTicker, spec.precision);
   }
-
   if (spec.source === 'yahoo') {
     return fetchYahooQuotePrice(spec.dailyTicker ?? spec.ticker, spec.precision);
   }
@@ -1159,7 +1194,28 @@ export async function fetchAllTimePaginatedKlines(
   };
 
   // =========================================================================
-  // 1. Direct Binance Spot + Bybit Spot Fallback for 24/7 Crypto Pairs
+  // 1. Primary Authoritative PrimeXBT Candles for ALL 8 Core Global Pairs
+  // =========================================================================
+  if (PRIMEXBT_CORE_SYMBOLS.has(sym)) {
+    const primeBars = await fetchPrimeXbtBars(sym, iv, {
+      beforeSec: before,
+      limit,
+    });
+    if (primeBars.length > 0) {
+      if (sym === 'XAUUSD' && !before) {
+        recordKnownGoldSpotPrice(primeBars[primeBars.length - 1].close);
+      }
+      return storeAndReturn({
+        source: 'primexbt',
+        candles: primeBars,
+        hasMore: primeBars.length >= Math.min(20, limit),
+        inceptionDate: spec.inceptionLabel,
+      });
+    }
+  }
+
+  // =========================================================================
+  // 2. Direct Binance Spot + Bybit Spot Fallback for 24/7 Crypto Pairs
   // =========================================================================
   if (spec.source === 'binance') {
     const binanceBars = await fetchBinanceKlines(spec.ticker, iv, spec.precision, {
@@ -1186,22 +1242,29 @@ export async function fetchAllTimePaginatedKlines(
         inceptionDate: spec.inceptionLabel,
       });
     }
-    const primeFallback = await fetchPrimeXbtBars(sym, iv, { beforeSec: before, limit });
-    if (primeFallback.length > 0) {
-      return storeAndReturn({
-        source: 'primexbt',
-        candles: primeFallback,
-        hasMore: primeFallback.length >= Math.min(20, limit),
-        inceptionDate: spec.inceptionLabel,
-      });
-    }
   }
 
   // =========================================================================
-  // 2. Spot Metals, Forex, Commodities & Major Indices
-  //    Finnhub/TwelveData (when keys set) -> TradingView OANDA -> PrimeXBT -> Yahoo
+  // 3. Spot Metals, Forex, Commodities & Major Indices Fallbacks
+  //    PrimeXBT -> Finnhub/TwelveData (when keys set) -> TradingView OANDA -> Yahoo
   // =========================================================================
   if (spec.source === 'primexbt') {
+    const primeBars = await fetchPrimeXbtBars(sym, iv, {
+      beforeSec: before,
+      limit,
+    });
+    if (primeBars.length > 0) {
+      if (sym === 'XAUUSD' && !before) {
+        recordKnownGoldSpotPrice(primeBars[primeBars.length - 1].close);
+      }
+      return storeAndReturn({
+        source: 'primexbt',
+        candles: primeBars,
+        hasMore: primeBars.length >= Math.min(20, limit),
+        inceptionDate: spec.inceptionLabel,
+      });
+    }
+
     if (TD_SYMBOL_MAP[sym] || FH_SYMBOL_MAP[sym]) {
       const tdForex = await fetchTwelveDataBars(sym, iv, spec.precision, limit, before);
       if (tdForex && tdForex.length >= 10) {
@@ -1229,15 +1292,6 @@ export async function fetchAllTimePaginatedKlines(
       const tvXau = await fetchTradingViewGoldSpotBars(iv, limit, before, 'OANDA:XAUUSD');
       if (tvXau && tvXau.length >= 20) {
         if (!before) {
-          const sq = await fetchSwissquoteXauBidAsk();
-          if (sq && Number.isFinite(sq.mid) && sq.mid > 500) {
-            const last = tvXau[tvXau.length - 1];
-            if (Math.abs(sq.mid - last.close) < sq.mid * 0.02) {
-              last.close = sq.mid;
-              last.high = Number(Math.max(last.high, sq.mid).toFixed(2));
-              last.low = Number(Math.min(last.low, sq.mid).toFixed(2));
-            }
-          }
           recordKnownGoldSpotPrice(tvXau[tvXau.length - 1].close);
         }
         return storeAndReturn({
@@ -1247,22 +1301,6 @@ export async function fetchAllTimePaginatedKlines(
           inceptionDate: spec.inceptionLabel,
         });
       }
-    }
-
-    const primeBars = await fetchPrimeXbtBars(sym, iv, {
-      beforeSec: before,
-      limit,
-    });
-    if (primeBars.length > 0) {
-      if (sym === 'XAUUSD' && !before) {
-        recordKnownGoldSpotPrice(primeBars[primeBars.length - 1].close);
-      }
-      return storeAndReturn({
-        source: 'primexbt',
-        candles: primeBars,
-        hasMore: primeBars.length >= Math.min(20, limit),
-        inceptionDate: spec.inceptionLabel,
-      });
     }
   }
 

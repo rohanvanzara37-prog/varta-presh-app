@@ -34,41 +34,6 @@ interface CandleBundle {
   fetchedAt: number;
 }
 
-const BINANCE_REST_BASES = [
-  'https://api.binance.com',
-  'https://data-api.binance.vision',
-] as const;
-
-async function fetchBinanceKlines(symbol: string, interval: '5m' | '15m' | '1h' | '4h', limit = 120): Promise<QuantCandle[]> {
-  for (const base of BINANCE_REST_BASES) {
-    try {
-      const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 3500);
-      const res = await fetch(
-        `${base}/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`,
-        { cache: 'no-store', signal: controller.signal }
-      );
-      window.clearTimeout(timer);
-      if (!res.ok) continue;
-      const rows = (await res.json()) as Array<Array<string | number>>;
-      if (!Array.isArray(rows) || rows.length === 0) continue;
-      return rows
-        .map((r) => ({
-          time: Math.floor(Number(r[0]) / 1000),
-          open: Number(r[1]),
-          high: Number(r[2]),
-          low: Number(r[3]),
-          close: Number(r[4]),
-          volume: Number(r[5]),
-        }))
-        .filter((b) => Number.isFinite(b.close) && b.close > 0);
-    } catch {
-      // try next Binance mirror
-    }
-  }
-  return [];
-}
-
 async function fetchServerKlines(symbol: string, interval: '5m' | '15m' | '1h' | '4h', limit = 120): Promise<QuantCandle[]> {
   try {
     const controller = new AbortController();
@@ -159,20 +124,12 @@ export const AiProView: React.FC<AiProViewProps> = ({
   const loadCandlesForSymbol = useCallback(async (sym: SmcSymbol) => {
     const meta = AI_PRO_SYMBOLS.find((s) => s.symbol === sym);
     if (!meta) return;
-    const isCrypto = meta.isCrypto;
-    const [c5m, c15m, c1h, c4h] = isCrypto
-      ? await Promise.all([
-          fetchBinanceKlines(sym, '5m', 100),
-          fetchBinanceKlines(sym, '15m', 120),
-          fetchBinanceKlines(sym, '1h', 100),
-          fetchBinanceKlines(sym, '4h', 80),
-        ])
-      : await Promise.all([
-          fetchServerKlines(sym, '5m', 100),
-          fetchServerKlines(sym, '15m', 120),
-          fetchServerKlines(sym, '1h', 100),
-          fetchServerKlines(sym, '4h', 80),
-        ]);
+    const [c5m, c15m, c1h, c4h] = await Promise.all([
+      fetchServerKlines(sym, '5m', 100),
+      fetchServerKlines(sym, '15m', 120),
+      fetchServerKlines(sym, '1h', 100),
+      fetchServerKlines(sym, '4h', 80),
+    ]);
 
     const prev = bundleCacheRef.current[sym];
     const next5m = c5m.length >= 10 ? c5m : prev?.c5m ?? [];

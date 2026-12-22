@@ -318,18 +318,17 @@ function connectBinanceWs(): void {
           data?: {
             e?: string;
             s?: string;
-            c?: string;
             p?: string;
             q?: string;
             m?: boolean;
             T?: number;
-            k?: { s?: string; c?: string };
           };
         };
         const d = msg?.data;
         if (!d) return;
 
-        // Real-time @aggTrade frames for zero-latency price + live Whale Buyer/Seller orderflow
+        // Real-time @aggTrade frames strictly for live Whale Buyer/Seller orderflow in Candle X-Ray.
+        // Do NOT overwrite PrimeXBT-calibrated live prices with raw Binance prices.
         if (d.e === 'aggTrade' && d.s && d.p && d.q) {
           const symRaw = d.s.toUpperCase();
           const px = Number.parseFloat(d.p);
@@ -339,28 +338,8 @@ function connectBinanceWs(): void {
             px > 0 &&
             (symRaw === 'BTCUSDT' || symRaw === 'ETHUSDT' || symRaw === 'SOLUSDT')
           ) {
-            applyPrice(symRaw as SmcSymbol, px, 'WS');
             recordAggTrade(symRaw as SmcSymbol, px, qty, Boolean(d.m), Number(d.T ?? Date.now()));
           }
-          return;
-        }
-
-        const symRaw = (d.k?.s ?? d.s ?? '').toUpperCase();
-        const pxStr = d.k?.c ?? d.c;
-        if (!symRaw || !pxStr) return;
-        const px = Number.parseFloat(pxStr);
-        if (!Number.isFinite(px) || px <= 0) return;
-
-        if (
-          symRaw === 'BTCUSDT' ||
-          symRaw === 'ETHUSDT' ||
-          symRaw === 'SOLUSDT' ||
-          symRaw === 'BNBUSDT' ||
-          symRaw === 'XRPUSDT'
-        ) {
-          applyPrice(symRaw as SmcSymbol, px, 'WS');
-        } else if (symRaw in PROXY_TO_SYMBOL) {
-          handleProxyTick(symRaw, px);
         }
       } catch {
         // ignore malformed frames
@@ -446,74 +425,30 @@ function computeIceDxyFromUsdRates(rates: Record<string, number>): number | null
   return Number.isFinite(dxy) && dxy > 60 && dxy < 140 ? dxy : null;
 }
 
-async function pollLivePublicSpotEndpoints(): Promise<void> {
-  const now = Date.now();
-  const [gpRes, xauRes, xagRes, fxUsdRes] = await Promise.all([
-    fetchJsonGuarded<{ items?: Array<{ xauPrice?: number; xagPrice?: number }> }>(
-      'https://data-asg.goldprice.org/dbXRates/USD'
-    ),
-    fetchJsonGuarded<{ price?: number }>('https://api.gold-api.com/price/XAU'),
-    fetchJsonGuarded<{ price?: number }>('https://api.gold-api.com/price/XAG'),
-    fetchJsonGuarded<{ rates?: Record<string, number> }>(
-      'https://open.er-api.com/v6/latest/USD'
-    ),
-  ]);
-
-  // Gold & Silver live spot (only update when market is open or initial verified close is missing)
-  const gpItem = gpRes?.items?.[0];
-  const xauFromGp =
-    typeof gpItem?.xauPrice === 'number' && gpItem.xauPrice > 500 ? gpItem.xauPrice : null;
-  const xagFromGp =
-    typeof gpItem?.xagPrice === 'number' && gpItem.xagPrice > 5 ? gpItem.xagPrice : null;
-  const xauLive =
-    xauFromGp ?? (typeof xauRes?.price === 'number' && xauRes.price > 500 ? xauRes.price : null);
-  const xagLive =
-    xagFromGp ?? (typeof xagRes?.price === 'number' && xagRes.price > 5 ? xagRes.price : null);
-
-  if (xauLive !== null && (isMarketOpenForSymbol('XAUUSD', now) || prices.XAUUSD === undefined)) {
-    applyPrice('XAUUSD', xauLive, 'SPOT_POLL');
-  }
-  if (xagLive !== null && (isMarketOpenForSymbol('XAGUSD', now) || prices.XAGUSD === undefined)) {
-    applyPrice('XAGUSD', xagLive, 'SPOT_POLL');
-  }
-
-  // Forex & ICE DXY live rates
+async function pollDxyFallbackIfNeeded(): Promise<void> {
+  // Only fetch open.er-api.com as ICE DXY fallback when server didn't return an official DXY quote
+  if (Date.now() - dxyLastOfficialAt < 10_000) return;
+  const fxUsdRes = await fetchJsonGuarded<{ rates?: Record<string, number> }>(
+    'https://open.er-api.com/v6/latest/USD'
+  );
   const rates = fxUsdRes?.rates;
-  if (rates) {
-    const eurPerUsd = rates.EUR;
-    const gbpPerUsd = rates.GBP;
-    if (
-      typeof eurPerUsd === 'number' &&
-      eurPerUsd > 0.3 &&
-      (isMarketOpenForSymbol('EURUSD', now) || prices.EURUSD === undefined)
-    ) {
-      applyPrice('EURUSD', 1 / eurPerUsd, 'SPOT_POLL');
-    }
-    if (
-      typeof gbpPerUsd === 'number' &&
-      gbpPerUsd > 0.3 &&
-      (isMarketOpenForSymbol('GBPUSD', now) || prices.GBPUSD === undefined)
-    ) {
-      applyPrice('GBPUSD', 1 / gbpPerUsd, 'SPOT_POLL');
-    }
-    const derivedDxy = computeIceDxyFromUsdRates(rates);
-    if (derivedDxy !== null) {
-      applyDxy(derivedDxy, undefined, false);
-    }
+  if (!rates) return;
+  const derivedDxy = computeIceDxyFromUsdRates(rates);
+  if (derivedDxy !== null) {
+    applyDxy(derivedDxy, undefined, false);
   }
 }
 
 async function pollLiveQuotes(): Promise<void> {
   if (!started) return;
-  const now = Date.now();
 
-  // Run server proxy quotes AND direct zero-key public spot APIs in parallel every 2 seconds.
-  // Never wipes or jumps a price: holds last verified real tick if any source delays.
+  // Single authoritative PrimeXBT-calibrated live quote feed from server (/api/markets/quotes).
+  // Never overrides PrimeXBT price levels with raw Binance or third-party spot APIs.
   const [serverQuotes] = await Promise.all([
     fetchJsonGuarded<{
       quotes?: Record<string, { price?: number; changePct24h?: number }>;
-    }>(apiUrl('/api/markets/quotes'), 3200),
-    pollLivePublicSpotEndpoints(),
+    }>(apiUrl('/api/markets/quotes'), 3500),
+    pollDxyFallbackIfNeeded(),
   ]);
 
   const q = serverQuotes?.quotes;
@@ -527,17 +462,6 @@ async function pollLiveQuotes(): Promise<void> {
       continue;
     }
     const smcSym = sym as SmcSymbol;
-    // Prefer direct live spot feed for Gold/Silver/EUR/GBP when it just updated in the last 5s
-    const directSpotFresh =
-      (smcSym === 'XAUUSD' ||
-        smcSym === 'XAGUSD' ||
-        smcSym === 'EURUSD' ||
-        smcSym === 'GBPUSD') &&
-      now - (lastSpotAnchorAt[smcSym] ?? 0) < 5000 &&
-      typeof prices[smcSym] === 'number';
-    if (directSpotFresh && now - (lastWsTickAt[smcSym] ?? 0) >= 4000) {
-      continue;
-    }
     applyPrice(smcSym, px, 'SERVER_POLL');
   }
 }
@@ -548,7 +472,7 @@ export function startGlobalLivePriceEngine(): () => void {
     started = true;
     connectBinanceWs();
     void pollLiveQuotes();
-    pollTimer = window.setInterval(() => void pollLiveQuotes(), 2_000);
+    pollTimer = window.setInterval(() => void pollLiveQuotes(), 1_500);
   }
 
   return () => {

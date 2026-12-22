@@ -13,6 +13,7 @@ import {
   KLINE_SYMBOL_MAP,
   fetchAllTimePaginatedKlines,
   fetchLiveGoldCfdPriceWithProvider,
+  fetchPrimeXbtQuoteWithChange,
   fetchSpotForKlineSymbol,
   getKnownGoldSpotCloseFallback,
   isServerXauMarketOpen,
@@ -2847,17 +2848,54 @@ async function startServer() {
         }
       }
 
+      const PRIMEXBT_QUOTES_SET = new Set([
+        'XAUUSD',
+        'BTCUSDT',
+        'XAGUSD',
+        'USOIL',
+        'EURUSD',
+        'GBPUSD',
+        'ETHUSDT',
+        'SOLUSDT',
+      ]);
+      const primeQuotedNow = new Set<string>();
       const missingOrAll = Object.keys(KLINE_SYMBOL_MAP);
       const binancePairs = missingOrAll.filter((s) => KLINE_SYMBOL_MAP[s].source === 'binance');
       const yahooSyms = missingOrAll.filter(
-        (s) => KLINE_SYMBOL_MAP[s].source !== 'binance' && !(s in quotes && (Date.now() - (quotesLastTickAt.get(s) ?? 0) < 4000))
+        (s) =>
+          KLINE_SYMBOL_MAP[s].source !== 'binance' &&
+          !PRIMEXBT_QUOTES_SET.has(s) &&
+          !(s in quotes && (Date.now() - (quotesLastTickAt.get(s) ?? 0) < 4000))
+      );
+
+      // 1. Authoritative PrimeXBT live quotes for all 8 core global pairs
+      await Promise.allSettled(
+        Array.from(PRIMEXBT_QUOTES_SET).map(async (sym) => {
+          const pq = await fetchPrimeXbtQuoteWithChange(sym);
+          if (pq && Number.isFinite(pq.price) && pq.price > 0) {
+            const prec = KLINE_SYMBOL_MAP[sym]?.precision ?? 2;
+            const pts =
+              pq.changePct24h !== 0 && 100 + pq.changePct24h !== 0
+                ? Number((pq.price * (pq.changePct24h / (100 + pq.changePct24h))).toFixed(prec))
+                : 0;
+            quotes[sym] = {
+              price: pq.price,
+              changePct24h: pq.changePct24h,
+              changePts24h: pts,
+              ...(typeof pq.bar.volume === 'number' ? { volume24h: pq.bar.volume } : {}),
+            };
+            primeQuotedNow.add(sym);
+            quotesLastTickAt.set(sym, Date.now());
+          }
+        })
       );
 
       await Promise.allSettled([
         (async () => {
           const symsToFetch = Array.from(
             new Set(['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', ...binancePairs])
-          );
+          ).filter((s) => !primeQuotedNow.has(s));
+          if (symsToFetch.length === 0) return;
           const param = encodeURIComponent(JSON.stringify(symsToFetch));
           const urls = [
             `https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${param}`,
@@ -5277,6 +5315,11 @@ Return ONLY valid raw JSON with these 3 short everyday spoken Devanagari Hindi (
             if (!d?.s || !d.c) return;
             const sym = d.s.toUpperCase();
             if (!KLINE_SYMBOL_MAP[sym]) return;
+            // Never let raw Binance WS overwrite fresh PrimeXBT quotes for core pairs
+            if (sym === 'BTCUSDT' || sym === 'ETHUSDT' || sym === 'SOLUSDT') {
+              const lastPrimeAt = quotesLastTickAt.get(sym) ?? 0;
+              if (Date.now() - lastPrimeAt < 15_000) return;
+            }
             const close = Number.parseFloat(d.c);
             const open24 = d.o ? Number.parseFloat(d.o) : NaN;
             const vol24 = d.q ? Number.parseFloat(d.q) : d.v ? Number.parseFloat(d.v) : NaN;
@@ -6512,13 +6555,24 @@ Return ONLY valid raw JSON with these 3 short everyday spoken Devanagari Hindi (
     const fhSymbol = FINNHUB_WS_SYMBOLS[hub.symbol];
     const tdSymbol = TWELVEDATA_WS_SYMBOLS[hub.symbol];
 
-    if (spec.category === 'Crypto') {
+    const isPrimeCore =
+      hub.symbol === 'XAUUSD' ||
+      hub.symbol === 'BTCUSDT' ||
+      hub.symbol === 'XAGUSD' ||
+      hub.symbol === 'USOIL' ||
+      hub.symbol === 'EURUSD' ||
+      hub.symbol === 'GBPUSD' ||
+      hub.symbol === 'ETHUSDT' ||
+      hub.symbol === 'SOLUSDT';
+
+    if (isPrimeCore) {
+      // Restore authoritative PrimeXBT-calibrated live tick engine & candle feed for all 8 core pairs
+      startSpotTicker();
+    } else if (spec.category === 'Crypto') {
       // Ultra-fast direct Binance WS with automatic Bybit spot WS failover
       startBinanceWsUpstream();
     } else if (fhKey && fhSymbol && startFinnhubWsUpstream(fhKey, fhSymbol)) {
       // Streaming live Finnhub WS for Metals & Forex (auto fails over to TwelveData / Spot Ticker)
-    } else if (hub.symbol === 'XAUUSD' && startTradingViewSpotWsUpstream('OANDA:XAUUSD')) {
-      // Streaming live Spot Gold XAU/USD (OANDA ticks + OHLC forming candle) with Swissquote Spot fallback
     } else if (tdKey && tdSymbol && startTwelveDataWsUpstream(tdKey, tdSymbol)) {
       // Streaming live TwelveData WS
     } else {
