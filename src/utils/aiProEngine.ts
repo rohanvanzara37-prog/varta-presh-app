@@ -146,10 +146,26 @@ function evalTrendBias(bars: QuantCandle[]): TrendBias {
 
 function computeSafeLot(symbol: SmcSymbol, walletBalance: number, riskUsd: number, slDist: number): number {
   const safeBal = Math.max(0, Number.isFinite(walletBalance) ? walletBalance : 0);
-  if (safeBal <= 100 || slDist <= 0 || riskUsd <= 0) return 0.01;
+  if (safeBal < 25 || riskUsd < 0.35) return 0.01;
   const contract = DEMO_SYMBOL_SPECS[symbol]?.contractSize ?? 1;
-  const raw = riskUsd / Math.max(1e-6, slDist * contract);
-  return clamp(Number(raw.toFixed(2)), 0.01, 5.0);
+  const walletScaledLot =
+    symbol === 'XAUUSD'
+      ? riskUsd / 112
+      : symbol === 'BTCUSDT'
+        ? riskUsd / 1200
+        : symbol === 'ETHUSDT'
+          ? riskUsd / 90
+          : symbol === 'SOLUSDT'
+            ? riskUsd / 35
+            : riskUsd / Math.max(1e-6, Math.max(0.01, slDist) * contract);
+  const slCapLot = slDist > 0 ? riskUsd / Math.max(1e-6, slDist * contract) : walletScaledLot;
+  const resolved =
+    symbol === 'XAUUSD'
+      ? Math.max(slCapLot, walletScaledLot)
+      : slCapLot >= 0.01
+        ? slCapLot
+        : walletScaledLot;
+  return clamp(Number(resolved.toFixed(2)), 0.01, 5.0);
 }
 
 /**

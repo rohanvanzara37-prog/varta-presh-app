@@ -535,8 +535,6 @@ export function runCandleXrayEngine(params: {
   if (realFlow) {
     largeBuyerCount = realFlow.largeBuyerCount;
     largeSellerCount = realFlow.largeSellerCount;
-    largeBuyersPct = realFlow.largeBuyersPct;
-    largeSellersPct = realFlow.largeSellersPct;
     largeBuyUsd = realFlow.largeBuyVol;
     largeSellUsd = realFlow.largeSellVol;
   } else {
@@ -548,12 +546,10 @@ export function runCandleXrayEngine(params: {
         else largeSellerCount += 1;
       }
     }
-    const totBig = largeBuyerCount + largeSellerCount;
-    if (totBig > 0) {
-      largeBuyersPct = Math.round((largeBuyerCount / totBig) * 100);
-      largeSellersPct = 100 - largeBuyersPct;
-    }
   }
+  // Always keep every buyer/seller % readout on Candle X-Ray synced to the exact same live candle delta calculation
+  largeBuyersPct = buyersPct;
+  largeSellersPct = sellersPct;
 
   // Live Flow Classification: New Entrants vs Short Covering / Long Liquidation
   const barRange = activeBar ? Math.max(1e-8, activeBar.high - activeBar.low) : 1;

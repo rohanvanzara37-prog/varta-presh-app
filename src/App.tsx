@@ -1813,8 +1813,11 @@ export default function App() {
             activeSymbol={activeDemoSymbol}
             liveSymbolPrices={liveSymbolPrices}
             dxyPrice={liveStoreSnap.dxyPrice}
+            dxyChangePct={liveStoreSnap.dxyChangePct}
             whaleFlow={liveStoreSnap.whaleFlow}
             walletBalance={demoMetrics.equity > 0 ? demoMetrics.equity : demoAccount.balance}
+            demoPositions={demoAccount.positions}
+            demoMetrics={demoMetrics}
             onSelectSymbol={(sym) => {
               const tvMap: Partial<Record<SmcSymbol, string>> = {
                 XAUUSD: 'OANDA:XAUUSD',

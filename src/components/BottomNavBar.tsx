@@ -14,8 +14,8 @@ const TABS: {
   Icon: React.ComponentType<{ className?: string }>;
 }[] = [
   { id: 'terminal', label: 'Chart', Icon: CandlestickChart },
-  { id: 'aiPro', label: 'AI Pro', Icon: Sparkles },
-  { id: 'xray', label: 'Candle X-Ray', Icon: ScanLine },
+  { id: 'aiPro', label: 'AI Terminal', Icon: Sparkles },
+  { id: 'xray', label: 'X-Ray', Icon: ScanLine },
   { id: 'news', label: 'News', Icon: Newspaper },
 ];
 

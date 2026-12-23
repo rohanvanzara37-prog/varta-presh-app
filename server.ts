@@ -4759,7 +4759,27 @@ Reply ONLY as raw JSON with 3 short natural everyday spoken Hindi (आम बो
 
   app.post('/api/ai-pro-reasoning', async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const symbol = String(body.symbol ?? 'XAUUSD').toUpperCase().replace(/[^A-Z0-9/]/g, '').slice(0, 16) || 'XAUUSD';
+    const rawSymbol = String(body.symbol ?? 'XAUUSD').toUpperCase().replace(/[^A-Z0-9/]/g, '').slice(0, 16) || 'XAUUSD';
+    const DISPLAY_PAIR_MAP: Record<string, string> = {
+      XAUUSD: 'XAU/USD',
+      XAGUSD: 'XAG/USD',
+      EURUSD: 'EUR/USD',
+      GBPUSD: 'GBP/USD',
+      BTCUSDT: 'BTC/USDT',
+      ETHUSDT: 'ETH/USDT',
+      SOLUSDT: 'SOL/USDT',
+      USOIL: 'USOIL',
+    };
+    const symbol = DISPLAY_PAIR_MAP[rawSymbol.replace('/', '')] ?? rawSymbol;
+    const formatPairText = (txt: string) =>
+      txt
+        .replace(/\bXAUUSD\b/g, 'XAU/USD')
+        .replace(/\bXAGUSD\b/g, 'XAG/USD')
+        .replace(/\bEURUSD\b/g, 'EUR/USD')
+        .replace(/\bGBPUSD\b/g, 'GBP/USD')
+        .replace(/\bBTCUSDT\b/g, 'BTC/USDT')
+        .replace(/\bETHUSDT\b/g, 'ETH/USDT')
+        .replace(/\bSOLUSDT\b/g, 'SOL/USDT');
     const prec = symbol.includes('EUR') || symbol.includes('GBP') ? 4 : 2;
     const spot = Number.isFinite(Number(body.spot)) ? Number(body.spot) : 0;
     const dxyPrice = Number.isFinite(Number(body.dxyPrice)) && Number(body.dxyPrice) > 0 ? Number(body.dxyPrice) : null;
@@ -4856,7 +4876,7 @@ Return ONLY valid raw JSON with these 3 short everyday spoken Devanagari Hindi (
           model: 'gemini-helium',
           input: prompt,
           system_instruction:
-            'You are a sharp, calm trading advisor writing everyday conversational Hindi in Devanagari script. Use simple spoken words (keep natural terms like BUY, SELL, Stop Loss, Target, VWAP, POC, EMA, DXY, Lot, 5M, 15M, 1H). STRICT RULE: NEVER recommend BUY in a falling market or SELL in a rising market; obey the 5M+15M+1H verdict. NEVER use stiff textbook Sanskrit words (avoid संस्थागत, अस्थिरता, तरलता, प्रतीक्षा, अनुशासित, पूँजी, आंशिक).',
+            'You are a sharp, calm trading advisor writing everyday conversational Hindi in Devanagari script. Use simple spoken words (keep natural terms like BUY, SELL, Stop Loss, Target, VWAP, POC, EMA, DXY, Lot, 5M, 15M, 1H). Always write pair symbols with a slash (e.g., XAU/USD, BTC/USDT, EUR/USD, NEVER XAUUSD or BTCUSDT). STRICT RULE: NEVER recommend BUY in a falling market or SELL in a rising market; obey the 5M+15M+1H verdict. NEVER use stiff textbook Sanskrit words (avoid संस्थागत, अस्थिरता, तरलता, प्रतीक्षा, अनुशासित, पूँजी, आंशिक).',
           generation_config: { thinking_level: 'minimal' },
           response_format: {
             type: 'text',
@@ -4888,8 +4908,8 @@ Return ONLY valid raw JSON with these 3 short everyday spoken Devanagari Hindi (
         };
         const clean = (val: unknown, fb: string) =>
           typeof val === 'string' && val.trim().length > 8 && /[\u0900-\u097F]/.test(val)
-            ? val.trim().slice(0, 260)
-            : fb;
+            ? formatPairText(val.trim()).slice(0, 260)
+            : formatPairText(fb);
         res.json({
           marketMoveHi: clean(parsed.marketMoveHi, fallback.marketMoveHi),
           entryTimingHi: clean(parsed.entryTimingHi, fallback.entryTimingHi),

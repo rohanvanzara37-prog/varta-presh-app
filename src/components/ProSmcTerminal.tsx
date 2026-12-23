@@ -1108,7 +1108,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   } | null>(null);
   const [pendingTrendPoint, setPendingTrendPoint] = useState<{ t1: UTCTimestamp; p1: number } | null>(null);
   const [bottomDrawMenuOpen, setBottomDrawMenuOpen] = useState(false);
-  const [tradesStripTab, setTradesStripTab] = useState<'open' | 'limits' | 'history' | null>(null);
+  const [tradesStripTab, setTradesStripTab] = useState<'open' | 'limits' | null>(null);
   const [liveRsi, setLiveRsi] = useState<number | null>(null);
   const [quickOrderNote, setQuickOrderNote] = useState<string | null>(null);
   useEffect(() => {
@@ -6904,11 +6904,53 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const parsedLot = Number.parseFloat(customLotInput);
     const chosenLot = Number.isFinite(parsedLot) && parsedLot >= 0.01 ? Number(parsedLot.toFixed(2)) : Number(demoDefaultLot.toFixed(2));
     onChangeDemoDefaultLot?.(chosenLot);
-    const err = onExecuteDemoOrder(symbol, side, chosenLot);
+
+    // Attach immediate SL & TP so trade lines appear on the canvas right on execution
+    const spec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
+    const midPx = livePriceRef.current ?? livePrice ?? spec.defaultPrice;
+    const { bid, ask } = getBidAskPrices(symbol, midPx, { simMode });
+    const execPx = side === 'BUY' ? ask : bid;
+    const dirSign = side === 'BUY' ? 1 : -1;
+    const recentBars = fullCandlesRef.current.slice(-15);
+    let atrDist = Math.max(spec.spread * 10, execPx * 0.002);
+    if (recentBars.length >= 2) {
+      let trSum = 0;
+      let trCount = 0;
+      for (let i = 1; i < recentBars.length; i += 1) {
+        const cur = recentBars[i];
+        const prevC = recentBars[i - 1].close;
+        const tr = Math.max(cur.high - cur.low, Math.abs(cur.high - prevC), Math.abs(cur.low - prevC));
+        if (Number.isFinite(tr) && tr > 0) {
+          trSum += tr;
+          trCount += 1;
+        }
+      }
+      if (trCount > 0) {
+        atrDist = Math.max(spec.spread * 8, trSum / trCount);
+      }
+    }
+    const planMatches = appliedAiPlan && appliedAiPlan.symbol === symbol && appliedAiPlan.side === side;
+    const rawSl =
+      planMatches && appliedAiPlan.sl && (side === 'BUY' ? appliedAiPlan.sl < execPx : appliedAiPlan.sl > execPx)
+        ? appliedAiPlan.sl
+        : execPx - dirSign * (atrDist * 1.25);
+    const rawTp =
+      planMatches && appliedAiPlan.tp1 && (side === 'BUY' ? appliedAiPlan.tp1 > execPx : appliedAiPlan.tp1 < execPx)
+        ? appliedAiPlan.tp1
+        : execPx + dirSign * (atrDist * 2.5);
+    const orderSl = Number(Math.max(Math.pow(10, -spec.precision), rawSl).toFixed(spec.precision));
+    const orderTp = Number(Math.max(Math.pow(10, -spec.precision), rawTp).toFixed(spec.precision));
+
+    const err = onExecuteDemoOrder(symbol, side, chosenLot, {
+      executionPrice: execPx,
+      sl: orderSl,
+      tp: orderTp,
+    });
     if (err) {
       setQuickOrderNote(err);
     } else {
       setQuickOrderNote(null);
+      window.requestAnimationFrame(() => tradeOverlaySyncRef.current?.());
     }
   };
 
@@ -9747,6 +9789,64 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             </div>
           )}
 
+          {activePositions.length > 0 && (() => {
+            const activePos = activePositions[0];
+            const posSpec = DEMO_SYMBOL_SPECS[activePos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
+            const mark = livePriceRef.current ?? livePrice ?? activePos.entryPrice;
+            const posPnl = calcPositionPnl(activePos, mark, simMode);
+            const atBreakEven =
+              typeof activePos.sl === 'number' &&
+              Math.abs(activePos.sl - activePos.entryPrice) <= posSpec.spread * 0.5 + 1e-6;
+            return (
+              <div
+                role="region"
+                aria-label="Active trade quick controls"
+                className="w-full max-w-full rounded-xl border border-slate-200 bg-white px-2 py-1 shadow-[var(--vp-card-shadow)] flex items-center justify-between gap-1.5"
+              >
+                <div className="flex items-center gap-1 min-w-0 font-mono-tabular text-[10px]">
+                  <span
+                    className="font-extrabold shrink-0"
+                    style={{ color: activePos.side === 'BUY' ? '#059669' : '#E11D48' }}
+                  >
+                    {activePos.side}
+                  </span>
+                  <span className="font-semibold text-[#111827] shrink-0">
+                    {activePos.lots.toFixed(2)}
+                  </span>
+                  <span
+                    className="font-extrabold truncate"
+                    style={{ color: posPnl >= 0 ? '#059669' : '#E11D48' }}
+                  >
+                    {formatUsd(posPnl, true)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onPartialCloseDemoPosition?.(activePos.id, 0.5)}
+                    className="rounded-lg border border-slate-200 bg-slate-100 hover:bg-slate-200 px-2 py-1 text-[9.5px] font-bold text-[#111827] whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
+                  >
+                    50% Partial Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateDemoPositionTpSl?.(activePos.id, activePos.tp, activePos.entryPrice);
+                      window.requestAnimationFrame(() => tradeOverlaySyncRef.current?.());
+                    }}
+                    className={`rounded-lg border px-2 py-1 text-[9.5px] font-bold whitespace-nowrap cursor-pointer active:scale-95 transition-transform ${
+                      atBreakEven
+                        ? 'border-emerald-300 bg-emerald-100 text-[#047857]'
+                        : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[#059669]'
+                    }`}
+                  >
+                    {atBreakEven ? 'SL at BE ✓' : 'Move SL to BE'}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {!compactMode && (() => {
             const syncedPriceStr = formatTerminalPrice(livePriceRef.current ?? livePrice, symbolMeta.precision);
             return (
@@ -9849,18 +9949,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 }`}
               >
                 Limits ({demoPendingOrders.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setTradesStripTab((prev) => (prev === 'history' ? null : 'history'))}
-                className={`rounded-md border px-1.5 sm:px-2 py-0.5 text-[10px] sm:text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                  tradesStripTab === 'history'
-                    ? 'border-transparent bg-slate-900 dark:bg-blue-600 text-white'
-                    : 'border-transparent dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-200/80 dark:hover:bg-[#334155] dark:hover:text-white'
-                }`}
-              >
-                <span className="sm:hidden">Hist</span>
-                <span className="hidden sm:inline">History</span> ({demoHistory.length})
               </button>
             </div>
 
@@ -10067,51 +10155,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             </div>
           )}
 
-          {tradesStripTab === 'history' && (
-            <div className="max-h-32 overflow-y-auto no-scrollbar border-t border-[var(--vp-border)] px-2 py-1.5 space-y-1">
-              {demoHistory.length === 0 ? (
-                <p className="text-[10.5px] font-normal text-[var(--vp-muted)] text-center py-1">
-                  No closed trades yet. Past PnL and AI reviews appear here.
-                </p>
-              ) : (
-                demoHistory.slice(0, 20).map((tr) => {
-                  const trSpec = DEMO_SYMBOL_SPECS[tr.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-                  return (
-                    <div
-                      key={tr.id}
-                      title={tr.aiReview}
-                      className="flex items-center justify-between gap-2 text-[10px] font-mono-tabular rounded-lg bg-[var(--vp-elevated)] px-2 py-1"
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0 truncate">
-                        <span
-                          className="font-medium"
-                          style={{ color: tr.side === 'BUY' ? '#089981' : '#F23645' }}
-                        >
-                          {tr.side}
-                        </span>
-                        <span className="font-medium text-[var(--vp-text)]">{trSpec.shortLabel}</span>
-                        <span className="font-normal text-[var(--vp-muted)]">{tr.lots.toFixed(2)}</span>
-                        <span className="font-normal text-[var(--vp-muted)] truncate">
-                          {tr.entryPrice.toFixed(trSpec.precision)}→{tr.closePrice.toFixed(trSpec.precision)}
-                        </span>
-                        {tr.emotionTag && (
-                          <span className="rounded bg-[var(--vp-surface)] px-1 py-0.2 text-[8.5px] font-normal text-[var(--vp-muted)]">
-                            {tr.emotionTag}
-                          </span>
-                        )}
-                      </div>
-                      <span
-                        className="font-medium shrink-0"
-                        style={{ color: tr.pnl >= 0 ? '#089981' : '#F23645' }}
-                      >
-                        {formatUsd(tr.pnl, true)}
-                      </span>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          )}
         </div>
         <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center text-[9px] min-[400px]:text-[9.5px] font-normal leading-none text-[var(--vp-muted)] px-1">
           <button
