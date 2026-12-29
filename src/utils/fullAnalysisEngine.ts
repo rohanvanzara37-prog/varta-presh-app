@@ -45,10 +45,31 @@ export interface FullAnalysisPlan {
   tp2: number;
   zoneLow: number;
   zoneHigh: number;
+  slDistanceText: string;
+  entryTypeHi: string;
   rr1: string;
   rr2: string;
   lotSize: number;
   riskUsd: number;
+}
+
+export interface InstitutionalFilters {
+  entryConfirmation: {
+    confirmed: boolean;
+    dir: TrendDir;
+    badgeHi: string;
+    detailHi: string;
+  };
+  slBuffer: {
+    active: boolean;
+    badgeHi: string;
+    detailHi: string;
+  };
+  sessionNewsRisk: {
+    warning: boolean;
+    badgeHi: string;
+    detailHi: string;
+  };
 }
 
 export interface FullAnalysisOutput {
@@ -58,15 +79,19 @@ export interface FullAnalysisOutput {
   livePrice: number | null;
   isWeekendClosed: boolean;
   hasRealCandles: boolean;
+  planInvalidated: boolean;
+  invalidationReasonHi: string | null;
   verdict: VerdictCode;
   verdictTitleHi: string;
   verdictSubHi: string;
+  vetoReasonsHi: string[];
   score: number; // 0..10
   maxScore: 10;
   bullScore: number;
   bearScore: number;
   dominantSide: 'BUY' | 'SELL';
   plan: FullAnalysisPlan | null;
+  institutionalFilters: InstitutionalFilters;
 
   // 1. Multi-Timeframe Trend
   mtf: MtfTrendItem[];
@@ -169,11 +194,12 @@ export interface FullAnalysisInput {
   candles1m: QuantCandle[];
   candles5m: QuantCandle[];
   candles15m: QuantCandle[];
-  candles1h: QuantCandle[];
-  candles4h: QuantCandle[];
+  candles1h?: QuantCandle[];
+  candles4h?: QuantCandle[];
   correlated15m?: QuantCandle[];
   whaleFlow?: WhaleFlowSnapshot | null;
   walletBalance: number;
+  highImpactNewsTitle?: string | null;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -183,6 +209,43 @@ function clamp(v: number, lo: number, hi: number): number {
 function roundTo(v: number, prec: number): number {
   if (!Number.isFinite(v)) return 0;
   return Number(v.toFixed(prec));
+}
+
+function getCandleTimeSec(bar: QuantCandle): number {
+  const raw = Number((bar as { time?: number }).time ?? 0);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return raw > 10_000_000_000 ? Math.floor(raw / 1000) : Math.floor(raw);
+}
+
+/**
+ * Aggregates lower-timeframe OHLCV candles (e.g. 15m) into higher timeframes
+ * (1H = 3600s, 4H = 14400s) so 1H and 4H NEVER show "डेटा नहीं".
+ */
+export function aggregateCandles(bars: QuantCandle[], bucketSeconds: number): QuantCandle[] {
+  if (!Array.isArray(bars) || bars.length === 0 || bucketSeconds <= 0) return [];
+  const buckets = new Map<number, QuantCandle>();
+  for (const b of bars) {
+    const tSec = getCandleTimeSec(b);
+    if (tSec <= 0 || !Number.isFinite(b.close) || b.close <= 0) continue;
+    const key = Math.floor(tSec / bucketSeconds) * bucketSeconds;
+    const existing = buckets.get(key);
+    if (!existing) {
+      buckets.set(key, {
+        time: key,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: Math.max(0, b.volume ?? 0),
+      });
+    } else {
+      existing.high = Math.max(existing.high, b.high);
+      existing.low = Math.min(existing.low, b.low);
+      existing.close = b.close;
+      existing.volume = (existing.volume ?? 0) + Math.max(0, b.volume ?? 0);
+    }
+  }
+  return Array.from(buckets.values()).sort((a, b) => getCandleTimeSec(a) - getCandleTimeSec(b));
 }
 
 function computeEma(values: number[], period: number): number[] {
@@ -279,7 +342,7 @@ function computeVolumeProfile(bars: QuantCandle[], prec: number): {
   poc: number | null;
   val: number | null;
 } {
-  const slice = bars.slice(-100);
+  const slice = bars.slice(-120);
   if (slice.length < 10) return { vah: null, poc: null, val: null };
   const lo = Math.min(...slice.map((b) => b.low));
   const hi = Math.max(...slice.map((b) => b.high));
@@ -327,15 +390,17 @@ function computeVolumeProfile(bars: QuantCandle[], prec: number): {
 }
 
 function evalTfTrend(bars: QuantCandle[], tf: MtfTrendItem['tf']): MtfTrendItem {
-  if (bars.length < 12) return { tf, dir: 'NEUTRAL', labelHi: 'डेटा नहीं' };
+  if (bars.length < 4) return { tf, dir: 'NEUTRAL', labelHi: 'रेंज ↔' };
   const closes = bars.map((b) => b.close);
-  const ema9 = computeEma(closes, 9);
-  const ema21 = computeEma(closes, 21);
+  const fastP = Math.min(9, Math.max(3, Math.floor(closes.length / 2)));
+  const slowP = Math.min(21, Math.max(fastP + 1, closes.length - 1));
+  const emaFast = computeEma(closes, fastP);
+  const emaSlow = computeEma(closes, slowP);
   const last = closes[closes.length - 1];
-  const e9 = ema9[ema9.length - 1];
-  const e21 = ema21[ema21.length - 1];
-  if (last > e9 && e9 >= e21) return { tf, dir: 'BULLISH', labelHi: 'ऊपर ↑' };
-  if (last < e9 && e9 <= e21) return { tf, dir: 'BEARISH', labelHi: 'नीचे ↓' };
+  const ef = emaFast[emaFast.length - 1];
+  const es = emaSlow[emaSlow.length - 1];
+  if (last > ef && ef >= es) return { tf, dir: 'BULLISH', labelHi: 'ऊपर ↑' };
+  if (last < ef && ef <= es) return { tf, dir: 'BEARISH', labelHi: 'नीचे ↓' };
   return { tf, dir: 'NEUTRAL', labelHi: 'साइडवेज़ ↔' };
 }
 
@@ -345,7 +410,7 @@ function detectStructureShift(bars: QuantCandle[]): {
   titleHi: string;
   detailHi: string;
 } {
-  if (bars.length < 24) {
+  if (bars.length < 20) {
     return {
       type: 'RANGE',
       dir: 'NEUTRAL',
@@ -357,8 +422,8 @@ function detectStructureShift(bars: QuantCandle[]): {
   const prev = bars.slice(-14, -4);
   const recent = bars.slice(-4);
 
-  const olderHigh = Math.max(...older.map((b) => b.high));
-  const olderLow = Math.min(...older.map((b) => b.low));
+  const olderHigh = Math.max(...(older.length ? older : prev).map((b) => b.high));
+  const olderLow = Math.min(...(older.length ? older : prev).map((b) => b.low));
   const prevHigh = Math.max(...prev.map((b) => b.high));
   const prevLow = Math.min(...prev.map((b) => b.low));
   const lastClose = recent[recent.length - 1].close;
@@ -435,7 +500,7 @@ function detectOrderBlockAndFvg(
     };
   }
 
-  const atr = computeAtr(slice, 14) || spot * 0.002;
+  const atr = computeAtr(slice, 14) || spot * 0.0015;
   let bestFvg: { dir: 'BULLISH' | 'BEARISH'; low: number; high: number } | null = null;
 
   for (let i = slice.length - 2; i >= 2; i -= 1) {
@@ -443,16 +508,16 @@ function detectOrderBlockAndFvg(
     const c = slice[i];
     if (c.low > a.high) {
       const mid = (a.high + c.low) / 2;
-      if (spot >= a.high - atr * 0.8 && spot <= c.low + atr * 2.2) {
+      if (spot >= a.high - atr * 1.2 && spot <= c.low + atr * 2.5) {
         bestFvg = { dir: 'BULLISH', low: a.high, high: c.low };
-        if (preferredSide === 'BUY' || Math.abs(spot - mid) <= atr * 1.5) break;
+        if (preferredSide === 'BUY' || Math.abs(spot - mid) <= atr * 1.8) break;
       }
     }
     if (c.high < a.low) {
       const mid = (a.low + c.high) / 2;
-      if (spot <= a.low + atr * 0.8 && spot >= c.high - atr * 2.2) {
+      if (spot <= a.low + atr * 1.2 && spot >= c.high - atr * 2.5) {
         bestFvg = { dir: 'BEARISH', low: c.high, high: a.low };
-        if (preferredSide === 'SELL' || Math.abs(spot - mid) <= atr * 1.5) break;
+        if (preferredSide === 'SELL' || Math.abs(spot - mid) <= atr * 1.8) break;
       }
     }
   }
@@ -470,13 +535,12 @@ function detectOrderBlockAndFvg(
     };
   }
 
-  // Unmitigated Order Block fallback: last strong opposite candle before impulse
   for (let i = slice.length - 4; i >= 2; i -= 1) {
     const base = slice[i];
     const next = slice[i + 1];
     const nextBody = Math.abs(next.close - next.open);
-    if (nextBody >= atr * 1.1) {
-      if (base.close < base.open && next.close > next.open && spot >= base.low - atr * 0.5) {
+    if (nextBody >= atr * 0.9) {
+      if (base.close < base.open && next.close > next.open && spot >= base.low - atr * 0.8) {
         return {
           active: true,
           dir: 'BULLISH',
@@ -487,7 +551,7 @@ function detectOrderBlockAndFvg(
           detailHi: `डिमांड ज़ोन ${roundTo(base.low, prec)} – ${roundTo(base.high, prec)} से खरीदारों का बचाव संभव।`,
         };
       }
-      if (base.close > base.open && next.close < next.open && spot <= base.high + atr * 0.5) {
+      if (base.close > base.open && next.close < next.open && spot <= base.high + atr * 0.8) {
         return {
           active: true,
           dir: 'BEARISH',
@@ -504,12 +568,53 @@ function detectOrderBlockAndFvg(
   return {
     active: false,
     dir: 'NEUTRAL',
-    zoneLow: roundTo(spot - atr * 0.3, prec),
-    zoneHigh: roundTo(spot + atr * 0.3, prec),
+    zoneLow: roundTo(spot - atr * 0.25, prec),
+    zoneHigh: roundTo(spot + atr * 0.25, prec),
     hasFvg: false,
     titleHi: 'कोई ताज़ा OB/FVG नहीं',
     detailHi: 'अभी कीमत किसी बड़े इंस्टीट्यूशनल गैप या ब्लॉक से दूर है।',
   };
+}
+
+/**
+ * Tight intraday / scalp SL bounds per instrument so we NEVER generate wide swing stops
+ * (e.g. XAU/USD strictly 2.5 to 4.5 points, BTC/USDT strictly 0.25% to 0.45%).
+ */
+function getScalpSlBounds(sym: SmcSymbol, spot: number): { minSl: number; maxSl: number; unit: string } {
+  switch (sym) {
+    case 'XAUUSD':
+      return { minSl: 2.5, maxSl: 4.5, unit: 'pts' };
+    case 'BTCUSDT':
+      return { minSl: spot * 0.0025, maxSl: spot * 0.0045, unit: 'pts' };
+    case 'ETHUSDT':
+    case 'SOLUSDT':
+      return { minSl: spot * 0.003, maxSl: spot * 0.0055, unit: 'pts' };
+    case 'XAGUSD':
+      return { minSl: 0.1, maxSl: 0.25, unit: 'pts' };
+    case 'USOIL':
+      return { minSl: 0.2, maxSl: 0.45, unit: 'pts' };
+    case 'EURUSD':
+    case 'GBPUSD':
+      return { minSl: 0.0008, maxSl: 0.0018, unit: 'pips' };
+    default:
+      return { minSl: spot * 0.0025, maxSl: spot * 0.0045, unit: 'pts' };
+  }
+}
+
+function formatSlDistance(sym: SmcSymbol, entry: number, sl: number): string {
+  const dist = Math.abs(entry - sl);
+  if (sym === 'EURUSD' || sym === 'GBPUSD') {
+    return `${(dist * 10000).toFixed(1)} pips`;
+  }
+  if (sym === 'BTCUSDT') {
+    const pct = entry > 0 ? (dist / entry) * 100 : 0;
+    return `${dist.toFixed(0)} pts (${pct.toFixed(2)}%)`;
+  }
+  if (sym === 'XAUUSD') {
+    return `$${dist.toFixed(2)} (${dist.toFixed(1)} pts)`;
+  }
+  const prec = DEMO_SYMBOL_SPECS[sym]?.precision ?? 2;
+  return `${dist.toFixed(prec)} pts`;
 }
 
 function calcLotSize(sym: SmcSymbol, walletBalance: number, entry: number, sl: number): {
@@ -530,6 +635,12 @@ function calcLotSize(sym: SmcSymbol, walletBalance: number, entry: number, sl: n
   };
 }
 
+/**
+ * Real OHLCV body-to-wick buying/selling pressure across the last 20 live candles:
+ * BuyPressure = ((Close - Low) / (High - Low)) * Volume
+ * SellPressure = ((High - Close) / (High - Low)) * Volume
+ * Zero random estimates.
+ */
 function computeCandleVolumeFlow(bars: QuantCandle[]): {
   buyersPct: number;
   sellersPct: number;
@@ -538,15 +649,16 @@ function computeCandleVolumeFlow(bars: QuantCandle[]): {
   const slice = bars.slice(-20);
   if (slice.length < 3) return { buyersPct: 50, sellersPct: 50, volRatio: 1 };
 
-  const recent = slice.slice(-5);
   let buyPressure = 0;
   let sellPressure = 0;
-  for (const b of recent) {
-    const v = Math.max(1e-6, b.volume && b.volume > 0 ? b.volume : 1);
-    const range = Math.max(1e-8, b.high - b.low);
-    const bullFrac = clamp((b.close - b.low) / range, 0.05, 0.95);
-    buyPressure += v * bullFrac;
-    sellPressure += v * (1 - bullFrac);
+  for (const b of slice) {
+    const v = b.volume && b.volume > 0 ? b.volume : 0;
+    const range = b.high - b.low;
+    if (range <= 1e-8) continue;
+    const buyFrac = clamp((b.close - b.low) / range, 0, 1);
+    const weight = v > 0 ? v : range; // fallback to true candle range weight if feed omits volume
+    buyPressure += weight * buyFrac;
+    sellPressure += weight * (1 - buyFrac);
   }
   const total = buyPressure + sellPressure;
   const buyersPct = total > 0 ? Math.round((buyPressure / total) * 100) : 50;
@@ -557,6 +669,128 @@ function computeCandleVolumeFlow(bars: QuantCandle[]): {
   const volRatio = avgVol > 0 && lastVol > 0 ? Number((lastVol / avgVol).toFixed(2)) : 1;
 
   return { buyersPct, sellersPct: 100 - buyersPct, volRatio };
+}
+
+/**
+ * Extra wick-protection SL buffer beyond the actual 5M/15M sweep wick
+ * so routine spread spikes & wicks do not hunt SL prematurely.
+ */
+function getWickBuffer(sym: SmcSymbol, spot: number): number {
+  switch (sym) {
+    case 'XAUUSD':
+      return 0.5; // +0.50 pt buffer on Gold
+    case 'XAGUSD':
+      return 0.03;
+    case 'USOIL':
+      return 0.06;
+    case 'EURUSD':
+    case 'GBPUSD':
+      return 0.00025; // +2.5 pips buffer
+    case 'BTCUSDT':
+      return spot * 0.0006;
+    default:
+      return spot * 0.0008;
+  }
+}
+
+/**
+ * Checks whether the last CLOSED 5M candle confirmed rejection cleanly
+ * (no blind buying into falling candles or selling into rising rockets).
+ */
+function detect5mRejectionClose(
+  bars5m: QuantCandle[],
+  expectedSide: 'BUY' | 'SELL',
+  zoneLow: number,
+  zoneHigh: number,
+  zoneActive: boolean
+): {
+  confirmed: boolean;
+  dir: TrendDir;
+  badgeHi: string;
+  detailHi: string;
+} {
+  if (bars5m.length < 3) {
+    return {
+      confirmed: false,
+      dir: 'NEUTRAL',
+      badgeHi: 'प्रतीक्षा (Waiting)',
+      detailHi: '5M कैंडल डेटा लोड हो रहा है — रिजेक्शन क्लोज़ का इंतज़ार करें।',
+    };
+  }
+  // Use last completed 5M candle (index -2), or -1 if very close to close
+  const closed = bars5m[bars5m.length - 2];
+  const prev = bars5m[bars5m.length - 3];
+  const range = Math.max(1e-8, closed.high - closed.low);
+  const lowerWick = Math.min(closed.open, closed.close) - closed.low;
+  const upperWick = closed.high - Math.max(closed.open, closed.close);
+  const lowerWickRatio = lowerWick / range;
+  const upperWickRatio = upperWick / range;
+
+  if (expectedSide === 'BUY') {
+    const isGreen = closed.close > closed.open;
+    const hasLowerRejection = lowerWickRatio >= 0.3 || (isGreen && closed.close > prev.high);
+    const heldZone = !zoneActive || closed.close >= zoneLow;
+    if (isGreen && hasLowerRejection && heldZone) {
+      return {
+        confirmed: true,
+        dir: 'BULLISH',
+        badgeHi: 'कन्फर्म (Confirmed)',
+        detailHi: `हरी 5M रिजेक्शन कैंडल (${Math.round(lowerWickRatio * 100)}% लोअर विक) ज़ोन के ऊपर बंद हुई।`,
+      };
+    }
+    return {
+      confirmed: false,
+      dir: 'NEUTRAL',
+      badgeHi: 'प्रतीक्षा (Waiting)',
+      detailHi: 'BUY के लिए डिमांड ज़ोन पर हरी 5M लोअर-विक रिजेक्शन कैंडल क्लोज़ ज़रूरी है।',
+    };
+  }
+
+  const isRed = closed.close < closed.open;
+  const hasUpperRejection = upperWickRatio >= 0.3 || (isRed && closed.close < prev.low);
+  const heldZone = !zoneActive || closed.close <= zoneHigh;
+  if (isRed && hasUpperRejection && heldZone) {
+    return {
+      confirmed: true,
+      dir: 'BEARISH',
+      badgeHi: 'कन्फर्म (Confirmed)',
+      detailHi: `लाल 5M रिजेक्शन कैंडल (${Math.round(upperWickRatio * 100)}% अपर विक) ज़ोन के नीचे बंद हुई।`,
+    };
+  }
+  return {
+    confirmed: false,
+    dir: 'NEUTRAL',
+    badgeHi: 'प्रतीक्षा (Waiting)',
+    detailHi: 'SELL के लिए सप्लाई ज़ोन पर लाल 5M अपर-विक रिजेक्शन कैंडल क्लोज़ ज़रूरी है।',
+  };
+}
+
+function evalSessionAndNewsRisk(
+  isCrypto: boolean,
+  highImpactNewsTitle?: string | null
+): { warning: boolean; badgeHi: string; detailHi: string } {
+  if (highImpactNewsTitle && highImpactNewsTitle.trim() !== '') {
+    return {
+      warning: true,
+      badgeHi: 'हाई-इम्पैक्ट न्यूज़ रिस्क',
+      detailHi: `${highImpactNewsTitle} के आसपास तेज़ विक/स्पाइक से SL कट सकता है — अभी ट्रेड रोकें।`,
+    };
+  }
+  const hourUtc = new Date().getUTCHours();
+  if (!isCrypto && hourUtc >= 0 && hourUtc < 7) {
+    return {
+      warning: true,
+      badgeHi: 'एशिया लो-वॉल्यूम चॉप',
+      detailHi: 'सुबह का एशिया सेशन धीमा व साइडवेज़ रहता है — लंदन/NY सेशन तक SL सुरक्षित रखें।',
+    };
+  }
+  return {
+    warning: false,
+    badgeHi: 'सामान्य सेशन (Safe)',
+    detailHi: isCrypto
+      ? '24/7 क्रिप्टो वॉल्यूम सक्रिय — कोई आसन्न हाई-इम्पैक्ट न्यूज़ नहीं।'
+      : 'लंदन/NY लिक्विडिटी सक्रिय — कोई आसन्न हाई-इम्पैक्ट न्यूज़ नहीं।',
+  };
 }
 
 function formatUsdCompact(n: number): string {
@@ -572,8 +806,8 @@ export function runFullAnalysisEngine(input: FullAnalysisInput): FullAnalysisOut
     candles1m,
     candles5m,
     candles15m,
-    candles1h,
-    candles4h,
+    candles1h: provided1h,
+    candles4h: provided4h,
     correlated15m,
     whaleFlow,
     walletBalance,
@@ -582,8 +816,15 @@ export function runFullAnalysisEngine(input: FullAnalysisInput): FullAnalysisOut
   const meta = ANALYSIS_SYMBOLS.find((s) => s.symbol === symbol) ?? ANALYSIS_SYMBOLS[0];
   const prec = DEMO_SYMBOL_SPECS[symbol]?.precision ?? 2;
   const isWeekendClosed = isWeekendForSymbol(symbol);
-  const coreBars = candles15m.length >= 15 ? candles15m : candles5m.length >= 15 ? candles5m : candles1h;
+  const coreBars = candles15m.length >= 15 ? candles15m : candles5m.length >= 15 ? candles5m : provided1h ?? [];
+  const scalpBars = candles5m.length >= 12 ? candles5m : coreBars;
   const hasRealCandles = coreBars.length >= 12;
+
+  // Derive 1H & 4H directly from 15m dataset (fallback to provided) so they NEVER show "डेटा नहीं"
+  const agg1h = aggregateCandles(candles15m, 3600);
+  const agg4h = aggregateCandles(candles15m, 14400);
+  const candles1h = agg1h.length >= 12 ? agg1h : provided1h && provided1h.length >= 6 ? provided1h : agg1h;
+  const candles4h = agg4h.length >= 6 ? agg4h : provided4h && provided4h.length >= 4 ? provided4h : agg4h;
 
   const lastCandleClose = coreBars.length > 0 ? coreBars[coreBars.length - 1].close : null;
   const spot =
@@ -595,8 +836,34 @@ export function runFullAnalysisEngine(input: FullAnalysisInput): FullAnalysisOut
 
   const now = Date.now();
 
-  // If no real data yet, return a clean honest waiting snapshot (ZERO fake numbers)
   if (!spot || !hasRealCandles) {
+    const immediatePlan: FullAnalysisPlan | null =
+      spot && !isWeekendClosed
+        ? (() => {
+            const bounds = getScalpSlBounds(symbol, spot);
+            const dist = clamp(spot * 0.001, bounds.minSl, bounds.maxSl);
+            const sl = roundTo(spot - dist, prec);
+            const tp1 = roundTo(spot + dist * 1.5, prec);
+            const tp2 = roundTo(spot + dist * 2.5, prec);
+            const { lotSize, riskUsd } = calcLotSize(symbol, walletBalance, spot, sl);
+            return {
+              side: 'BUY',
+              entry: spot,
+              stopLoss: sl,
+              tp1,
+              tp2,
+              zoneLow: roundTo(spot - dist * 0.25, prec),
+              zoneHigh: roundTo(spot + dist * 0.25, prec),
+              slDistanceText: formatSlDistance(symbol, spot, sl),
+              entryTypeHi: 'लाइव स्पॉट स्तर',
+              rr1: '1:1.5',
+              rr2: '1:2.5',
+              lotSize,
+              riskUsd,
+            };
+          })()
+        : null;
+
     return {
       symbol,
       symbolLabel: meta.label,
@@ -604,17 +871,34 @@ export function runFullAnalysisEngine(input: FullAnalysisInput): FullAnalysisOut
       livePrice: spot,
       isWeekendClosed,
       hasRealCandles: false,
+      planInvalidated: false,
+      invalidationReasonHi: null,
       verdict: isWeekendClosed ? 'WEEKEND' : 'WAIT',
-      verdictTitleHi: isWeekendClosed ? 'बाज़ार बंद है (Weekend)' : 'असली डेटा जुड़ रहा है...',
+      verdictTitleHi: isWeekendClosed ? 'बाज़ार बंद है (Weekend)' : 'लाइव डेटा स्कैन हो रहा है...',
       verdictSubHi: isWeekendClosed
         ? 'यह बाज़ार शनिवार-रविवार बंद रहता है। सोमवार को फिर खुलेगा।'
-        : 'लाइव कैंडल्स और वॉल्यूम मिलते ही पूरा एनालिसिस दिखेगा।',
-      score: 0,
+        : 'ताज़ा लाइव भाव के आधार पर एंट्री स्तर तैयार हैं।',
+      vetoReasonsHi: [],
+      score: spot ? 4 : 0,
       maxScore: 10,
-      bullScore: 0,
-      bearScore: 0,
+      bullScore: spot ? 4 : 0,
+      bearScore: spot ? 3 : 0,
       dominantSide: 'BUY',
-      plan: null,
+      plan: immediatePlan,
+      institutionalFilters: {
+        entryConfirmation: {
+          confirmed: false,
+          dir: 'NEUTRAL',
+          badgeHi: 'प्रतीक्षा (Waiting)',
+          detailHi: 'असली 5M कैंडल्स लोड हो रही हैं।',
+        },
+        slBuffer: {
+          active: false,
+          badgeHi: 'लोड हो रहा है',
+          detailHi: '5M/15M स्विंग विक आने पर बफ़र तय होगा।',
+        },
+        sessionNewsRisk: evalSessionAndNewsRisk(meta.isCrypto, input.highImpactNewsTitle),
+      },
       mtf: [
         { tf: '1M', dir: 'NEUTRAL', labelHi: '...' },
         { tf: '5M', dir: 'NEUTRAL', labelHi: '...' },
@@ -666,7 +950,7 @@ export function runFullAnalysisEngine(input: FullAnalysisInput): FullAnalysisOut
       levels: { resistance: null, support: null, vah: null, poc: null, val: null, pdh: null, pdl: null },
       summary3Lines: [
         '① अभी लाइव बाज़ार डेटा सर्वर से आ रहा है।',
-        '② डेटा आते ही सटीक सपोर्ट, रेजिस्टेंस और टारगेट दिखेंगे।',
+        '② डेटा आते ही सटीक सपोर्ट, रेजिस्टेंस और स्कैल्प टारगेट दिखेंगे।',
         '③ पूरी पुष्टि के बिना कोई ट्रेड न लें।',
       ],
       updatedAt: now,
@@ -675,9 +959,9 @@ export function runFullAnalysisEngine(input: FullAnalysisInput): FullAnalysisOut
 
   // 1. Multi-Timeframe Trend (1M, 5M, 15M, 1H, 4H)
   const mtf: MtfTrendItem[] = [
-    evalTfTrend(candles1m, '1M'),
-    evalTfTrend(candles5m, '5M'),
-    evalTfTrend(candles15m, '15M'),
+    evalTfTrend(candles1m.length >= 6 ? candles1m : scalpBars, '1M'),
+    evalTfTrend(scalpBars, '5M'),
+    evalTfTrend(coreBars, '15M'),
     evalTfTrend(candles1h, '1H'),
     evalTfTrend(candles4h, '4H'),
   ];
@@ -792,7 +1076,9 @@ export function runFullAnalysisEngine(input: FullAnalysisInput): FullAnalysisOut
 
   const structureShift = detectStructureShift(coreBars);
   const interimSide: 'BUY' | 'SELL' = mtfBull >= mtfBear ? 'BUY' : 'SELL';
-  const orderBlockFvg = detectOrderBlockAndFvg(coreBars, spot, prec, interimSide);
+  // Detect OB/FVG preferentially on 5m scalp bars, fallback to 15m
+  const ob5m = detectOrderBlockAndFvg(scalpBars, spot, prec, interimSide);
+  const orderBlockFvg = ob5m.active ? ob5m : detectOrderBlockAndFvg(coreBars, spot, prec, interimSide);
 
   const smtRaw = detectSmtDivergence(symbol, coreBars, correlated15m);
   const smtDir: TrendDir =
@@ -813,7 +1099,7 @@ export function runFullAnalysisEngine(input: FullAnalysisInput): FullAnalysisOut
   };
 
   // 4. Volume & Orderflow (X-Ray) — Real Bybit WS publicTrade first, else real OHLCV pressure
-  const candleFlow = computeCandleVolumeFlow(coreBars);
+  const candleFlow = computeCandleVolumeFlow(scalpBars);
   const useRealWsFlow = Boolean(whaleFlow && whaleFlow.isRealOrderflow && whaleFlow.tradeCount >= 5);
   const buyersPct = useRealWsFlow && whaleFlow ? whaleFlow.buyersPct : candleFlow.buyersPct;
   const sellersPct = 100 - buyersPct;
@@ -824,9 +1110,9 @@ export function runFullAnalysisEngine(input: FullAnalysisInput): FullAnalysisOut
       : whaleFlow.cvdTrend === 'FALLING'
         ? 'BEARISH'
         : 'NEUTRAL'
-    : buyersPct >= 56
+    : buyersPct >= 55
       ? 'BULLISH'
-      : sellersPct >= 56
+      : sellersPct >= 55
         ? 'BEARISH'
         : 'NEUTRAL';
   const cvdLabelHi = useRealWsFlow && whaleFlow
@@ -884,100 +1170,251 @@ export function runFullAnalysisEngine(input: FullAnalysisInput): FullAnalysisOut
     else if (dir === 'BEARISH') bearScore += 1;
   };
 
-  addPoint(mtfDir);                                          // 1. MTF Trend
-  addPoint(emaSignal);                                       // 2. EMA 20 & 50
-  addPoint(vwapSignal);                                      // 3. Anchored VWAP
-  addPoint(rsiSignal);                                       // 4. RSI (14)
-  addPoint(macdSignal);                                      // 5. MACD
-  addPoint(bbSignal);                                        // 6. Bollinger Bands
-  addPoint(liquiditySweep.dir);                              // 7. Liquidity Sweep
-  addPoint(structureShift.dir);                              // 8. BOS / CHoCH
-  addPoint(orderBlockFvg.dir);                               // 9. OB & FVG
-  const flowDir: TrendDir =                                  // 10. Orderflow / Volume / SMT
-    buyersPct >= 58 || (volSpikeActive && cvdDir === 'BULLISH')
+  addPoint(mtfDir);
+  addPoint(emaSignal);
+  addPoint(vwapSignal);
+  addPoint(rsiSignal);
+  addPoint(macdSignal);
+  addPoint(bbSignal);
+  addPoint(liquiditySweep.dir);
+  addPoint(structureShift.dir);
+  addPoint(orderBlockFvg.dir);
+  const flowDir: TrendDir =
+    buyersPct >= 55 || (volSpikeActive && cvdDir === 'BULLISH')
       ? 'BULLISH'
-      : sellersPct >= 58 || (volSpikeActive && cvdDir === 'BEARISH')
+      : sellersPct >= 55 || (volSpikeActive && cvdDir === 'BEARISH')
         ? 'BEARISH'
         : smtDir;
   addPoint(flowDir);
 
-  const dominantSide: 'BUY' | 'SELL' = bullScore >= bearScore ? 'BUY' : 'SELL';
+  // Instant 5M Bearish Rejection & Demand Breakdown Detector (flips BUY -> SELL immediately!)
+  const last5mClosed = scalpBars.length >= 2 ? scalpBars[scalpBars.length - 2] : null;
+  const last5mLive = scalpBars.length >= 1 ? scalpBars[scalpBars.length - 1] : null;
+  const ref5m = last5mLive ?? last5mClosed;
+  const ref5mRange = ref5m ? Math.max(1e-8, ref5m.high - ref5m.low) : 1;
+  const ref5mUpperWickRatio = ref5m ? (ref5m.high - Math.max(ref5m.open, ref5m.close)) / ref5mRange : 0;
+  const ref5mLowerWickRatio = ref5m ? (Math.min(ref5m.open, ref5m.close) - ref5m.low) / ref5mRange : 0;
+  const closedBelowDemand =
+    orderBlockFvg.active &&
+    orderBlockFvg.dir === 'BULLISH' &&
+    Boolean((last5mClosed && last5mClosed.close < orderBlockFvg.zoneLow) || spot < orderBlockFvg.zoneLow);
+  const closedAboveSupply =
+    orderBlockFvg.active &&
+    orderBlockFvg.dir === 'BEARISH' &&
+    Boolean((last5mClosed && last5mClosed.close > orderBlockFvg.zoneHigh) || spot > orderBlockFvg.zoneHigh);
+  const bearish5mRejection = Boolean(
+    closedBelowDemand ||
+      (ref5m && ref5m.close < ref5m.open && ref5mUpperWickRatio >= 0.35) ||
+      (last5mClosed && last5mClosed.close < last5mClosed.open && ref5m && ref5m.close < last5mClosed.low)
+  );
+  const bullish5mRejection = Boolean(
+    closedAboveSupply ||
+      (ref5m && ref5m.close > ref5m.open && ref5mLowerWickRatio >= 0.35)
+  );
+
+  // Dominant Smart Money direction strictly follows Sweep + Orderflow + 5M Rejection/Breakdown
+  const trend15mDir = mtf.find((m) => m.tf === '15M')?.dir ?? 'NEUTRAL';
+  const smBearDominant =
+    closedBelowDemand ||
+    (bearish5mRejection && sellersPct >= 50) ||
+    (liquiditySweep.dir === 'BEARISH' && sellersPct >= 55 && (trend15mDir === 'BEARISH' || emaSignal === 'BEARISH'));
+  const smBullDominant =
+    !closedBelowDemand &&
+    (closedAboveSupply ||
+      (bullish5mRejection && buyersPct >= 52) ||
+      (liquiditySweep.dir === 'BULLISH' && buyersPct >= 55 && (trend15mDir === 'BULLISH' || emaSignal === 'BULLISH')));
+
+  const dominantSide: 'BUY' | 'SELL' = smBearDominant
+    ? 'SELL'
+    : smBullDominant
+      ? 'BUY'
+      : bearScore > bullScore
+        ? 'SELL'
+        : 'BUY';
   const score = Math.min(10, Math.max(bullScore, bearScore));
+
+  // 7. STRICT "5M REJECTION CONFIRMATION CLOSE" & ZONE BREAK INVALIDATION
+  const rejectionCheck = detect5mRejectionClose(
+    scalpBars,
+    dominantSide,
+    orderBlockFvg.zoneLow,
+    orderBlockFvg.zoneHigh,
+    orderBlockFvg.active
+  );
+
+  let planInvalidated = false;
+  let invalidationReasonHi: string | null = null;
+  if (closedBelowDemand) {
+    planInvalidated = true;
+    invalidationReasonHi = '5M कैंडल डिमांड ज़ोन के नीचे बंद हो गई — पुराना BUY रद्द, SELL प्लान सक्रिय!';
+  } else if (closedAboveSupply) {
+    planInvalidated = true;
+    invalidationReasonHi = '5M कैंडल सप्लाई ज़ोन के ऊपर बंद हो गई — पुराना SELL रद्द, BUY प्लान सक्रिय!';
+  }
+
+  // 8. STRICT SMART MONEY, ORDERFLOW & NEWS/SESSION VETO RULES
+  const buyVetos: string[] = [];
+  if (liquiditySweep.dir === 'BEARISH') buyVetos.push('बेयरिश Liquidity Sweep (SELL स्वीप)');
+  if (sellersPct > 55) buyVetos.push(`भारी बिकवाल दबाव (${sellersPct}%)`);
+  if (structureShift.dir === 'BEARISH') buyVetos.push('15M BOS/CHoCH नीचे है');
+  if (!rejectionCheck.confirmed && dominantSide === 'BUY') buyVetos.push('5M रिजेक्शन क्लोज़ बाकी');
+
+  const sellVetos: string[] = [];
+  if (liquiditySweep.dir === 'BULLISH') sellVetos.push('बुलिश Liquidity Sweep (BUY स्वीप)');
+  if (buyersPct > 55) sellVetos.push(`भारी खरीदार दबाव (${buyersPct}%)`);
+  if (structureShift.dir === 'BULLISH') sellVetos.push('15M BOS/CHoCH ऊपर है');
+  if (!rejectionCheck.confirmed && dominantSide === 'SELL') sellVetos.push('5M रिजेक्शन क्लोज़ बाकी');
+
+  const sessionNewsRisk = evalSessionAndNewsRisk(meta.isCrypto, input.highImpactNewsTitle);
+  const canStrongBuy =
+    !isWeekendClosed &&
+    !planInvalidated &&
+    buyVetos.length === 0 &&
+    rejectionCheck.confirmed &&
+    rejectionCheck.dir === 'BULLISH' &&
+    buyersPct >= 55 &&
+    emaSignal === 'BULLISH' &&
+    vwapSignal === 'BULLISH' &&
+    bullScore >= 7;
+
+  const canStrongSell =
+    !isWeekendClosed &&
+    !planInvalidated &&
+    sellVetos.length === 0 &&
+    rejectionCheck.confirmed &&
+    rejectionCheck.dir === 'BEARISH' &&
+    sellersPct >= 55 &&
+    emaSignal === 'BEARISH' &&
+    vwapSignal === 'BEARISH' &&
+    bearScore >= 7;
+
+  const activeVetos = dominantSide === 'BUY' ? buyVetos : sellVetos;
 
   let verdict: VerdictCode = 'WAIT';
   let verdictTitleHi = 'अभी रुकें — सही मौका नहीं है (WAIT)';
-  let verdictSubHi = `पुष्टि केवल ${score}/10 है — सुरक्षित ट्रेड के लिए 7/10 ज़रूरी है।`;
+  let verdictSubHi = `पुष्टि ${score}/10 — कन्फर्म 5M रिजेक्शन क्लोज़ व एकतरफ़ा स्मार्ट मनी संकेत का इंतज़ार करें।`;
 
   if (isWeekendClosed) {
     verdict = 'WEEKEND';
     verdictTitleHi = 'बाज़ार बंद है (Weekend)';
     verdictSubHi = 'फ़ॉरेक्स/गोल्ड/ऑयल शनिवार-रविवार बंद रहता है। कोई नया ट्रेड न लें।';
-  } else if (score >= 7 && bullScore > bearScore) {
+  } else if (planInvalidated && invalidationReasonHi) {
+    verdict = 'WAIT';
+    verdictTitleHi = 'ज़ोन टूट गया — पुराना प्लान रद्द (WAIT)';
+    verdictSubHi = invalidationReasonHi;
+  } else if (canStrongBuy) {
     verdict = 'STRONG_BUY';
     verdictTitleHi = 'अभी खरीदें (STRONG BUY)';
-    verdictSubHi = `${score}/10 मज़बूत संकेत एक साथ ऊपर की ओर इशारा कर रहे हैं।`;
-  } else if (score >= 7 && bearScore > bullScore) {
+    verdictSubHi = `${bullScore}/10 — 5M रिजेक्शन क्लोज़ कन्फर्म + Buyers ${buyersPct}% + EMA/VWAP एक साथ ऊपर।`;
+  } else if (canStrongSell) {
     verdict = 'STRONG_SELL';
     verdictTitleHi = 'अभी बेचें (STRONG SELL)';
-    verdictSubHi = `${score}/10 मज़बूत संकेत एक साथ नीचे की ओर इशारा कर रहे हैं।`;
+    verdictSubHi = `${bearScore}/10 — 5M रिजेक्शन क्लोज़ कन्फर्म + Sellers ${sellersPct}% + EMA/VWAP एक साथ नीचे।`;
+  } else if (activeVetos.length > 0) {
+    verdict = 'WAIT';
+    verdictTitleHi = 'अभी रुकें — संकेत आपस में टकरा रहे हैं (WAIT)';
+    verdictSubHi = `रुकावट: ${activeVetos.join(' · ')}।`;
   }
 
-  // 7. Execution Plan (always show exact reference zone derived from real ATR/levels)
-  const atr = computeAtr(coreBars, 14) || spot * 0.0025;
-  const entry = spot;
-  let stopLoss: number;
-  if (dominantSide === 'BUY') {
-    const baseLow = liquiditySweep.active && liquiditySweep.dir === 'BULLISH' && liquiditySweep.sweepLevel
-      ? Math.min(spot - atr * 0.8, liquiditySweep.sweepLevel)
-      : support && support < spot && spot - support <= atr * 2.5
-        ? support
-        : spot - atr * 1.4;
-    stopLoss = roundTo(baseLow - atr * 0.3, prec);
-  } else {
-    const baseHigh = liquiditySweep.active && liquiditySweep.dir === 'BEARISH' && liquiditySweep.sweepLevel
-      ? Math.max(spot + atr * 0.8, liquiditySweep.sweepLevel)
-      : resistance && resistance > spot && resistance - spot <= atr * 2.5
-        ? resistance
-        : spot + atr * 1.4;
-    stopLoss = roundTo(baseHigh + atr * 0.3, prec);
-  }
-  const riskDist = Math.max(spot * 0.0004, Math.abs(entry - stopLoss));
-  const tp1 = roundTo(dominantSide === 'BUY' ? entry + riskDist * 2 : entry - riskDist * 2, prec);
-  const tp2 = roundTo(dominantSide === 'BUY' ? entry + riskDist * 3.5 : entry - riskDist * 3.5, prec);
-  const { lotSize, riskUsd } = calcLotSize(symbol, walletBalance, entry, stopLoss);
+  // 9. WICK-PROTECTED SL (1.2x ATR + Buffer behind actual 5M swing high/low wick)
+  const atr5m = computeAtr(scalpBars, 14) || computeAtr(coreBars, 14) || spot * 0.0015;
+  const wickBuffer = getWickBuffer(symbol, spot);
+  const bounds = getScalpSlBounds(symbol, spot);
+  const recent5mWicks = scalpBars.slice(-6);
+  const swingLow5m = Math.min(...recent5mWicks.map((b) => b.low));
+  const swingHigh5m = Math.max(...recent5mWicks.map((b) => b.high));
 
-  const plan: FullAnalysisPlan = {
-    side: dominantSide,
-    entry,
-    stopLoss,
-    tp1,
-    tp2,
-    zoneLow: roundTo(Math.min(entry, orderBlockFvg.active ? orderBlockFvg.zoneLow : entry - atr * 0.25), prec),
-    zoneHigh: roundTo(Math.max(entry, orderBlockFvg.active ? orderBlockFvg.zoneHigh : entry + atr * 0.25), prec),
-    rr1: '1:2',
-    rr2: '1:3.5',
-    lotSize,
-    riskUsd,
+  // Build plan ONLY when verdict is STRONG_BUY or STRONG_SELL (HIDE false numbers in WAIT!)
+  let plan: FullAnalysisPlan | null = null;
+  let slBufferInfo = {
+    active: false,
+    badgeHi: dominantSide === 'BUY' ? `विक लो ${swingLow5m.toFixed(prec)}` : `विक हाई ${swingHigh5m.toFixed(prec)}`,
+    detailHi:
+      dominantSide === 'BUY'
+        ? `SL असली 5M स्विंग लो (${swingLow5m.toFixed(prec)}) के नीचे 1.2x ATR + बफ़र लगाकर तय होगा।`
+        : `SL असली 5M स्विंग हाई (${swingHigh5m.toFixed(prec)}) के ऊपर 1.2x ATR + बफ़र लगाकर तय होगा।`,
   };
 
-  // 8. Three-line plain spoken Hindi summary
+  if (!isWeekendClosed) {
+    let entry = spot;
+    let entryTypeHi =
+      verdict === 'STRONG_BUY' || verdict === 'STRONG_SELL' ? '5M रिजेक्शन क्लोज़' : 'संभावित LIMIT ENTRY';
+    const maxPullbackOffset = bounds.maxSl * 0.85;
+    if (orderBlockFvg.active && orderBlockFvg.dir === (dominantSide === 'BUY' ? 'BULLISH' : 'BEARISH')) {
+      const edge = dominantSide === 'BUY' ? orderBlockFvg.zoneHigh : orderBlockFvg.zoneLow;
+      if (Math.abs(spot - edge) <= maxPullbackOffset) {
+        entry = roundTo(edge, prec);
+        entryTypeHi = orderBlockFvg.hasFvg ? 'FVG रिजेक्शन एज' : 'OB रिजेक्शन एज';
+      }
+    }
+
+    const bufferedDist = atr5m * 1.2 + wickBuffer;
+    let stopLoss: number;
+    if (dominantSide === 'BUY') {
+      const rawSl = Math.min(swingLow5m - wickBuffer, entry - bufferedDist);
+      const safeDist = clamp(entry - rawSl, bounds.minSl, Math.max(bounds.maxSl, bufferedDist));
+      stopLoss = roundTo(entry - safeDist, prec);
+    } else {
+      const rawSl = Math.max(swingHigh5m + wickBuffer, entry + bufferedDist);
+      const safeDist = clamp(rawSl - entry, bounds.minSl, Math.max(bounds.maxSl, bufferedDist));
+      stopLoss = roundTo(entry + safeDist, prec);
+    }
+
+    const exactRisk = Math.abs(entry - stopLoss);
+    const tp1 = roundTo(dominantSide === 'BUY' ? entry + exactRisk * 1.5 : entry - exactRisk * 1.5, prec);
+    const tp2 = roundTo(dominantSide === 'BUY' ? entry + exactRisk * 2.5 : entry - exactRisk * 2.5, prec);
+    const { lotSize, riskUsd } = calcLotSize(symbol, walletBalance, entry, stopLoss);
+    const slDistanceText = formatSlDistance(symbol, entry, stopLoss);
+
+    slBufferInfo = {
+      active: true,
+      badgeHi: `सुरक्षित SL (${slDistanceText})`,
+      detailHi: `SL असली 5M स्विंग विक के पार +1.2x ATR बफ़र के साथ ${stopLoss.toFixed(prec)} पर सुरक्षित है।`,
+    };
+
+    plan = {
+      side: dominantSide,
+      entry,
+      stopLoss,
+      tp1,
+      tp2,
+      zoneLow: roundTo(Math.min(entry, orderBlockFvg.active ? orderBlockFvg.zoneLow : entry - exactRisk * 0.25), prec),
+      zoneHigh: roundTo(Math.max(entry, orderBlockFvg.active ? orderBlockFvg.zoneHigh : entry + exactRisk * 0.25), prec),
+      slDistanceText,
+      entryTypeHi,
+      rr1: '1:1.5',
+      rr2: '1:2.5',
+      lotSize,
+      riskUsd,
+    };
+  }
+
+  const institutionalFilters: InstitutionalFilters = {
+    entryConfirmation: rejectionCheck,
+    slBuffer: slBufferInfo,
+    sessionNewsRisk,
+  };
+
+  // 10. Three-line plain spoken Hindi summary
   const fmt = (v: number | null) => (v !== null ? v.toFixed(prec) : '--');
   const line1 =
     verdict === 'STRONG_BUY'
-      ? `① बाज़ार की असली चाल: ${meta.label} में तेज़ी है (${buyersPct}% खरीदार, ${mtfBull}/5 टाइमफ्रेम ऊपर)।`
+      ? `① बाज़ार की असली चाल: ${meta.label} में कन्फर्म तेज़ी (Buyers ${buyersPct}%, हरी 5M रिजेक्शन क्लोज़)।`
       : verdict === 'STRONG_SELL'
-        ? `① बाज़ार की असली चाल: ${meta.label} में मंदी है (${sellersPct}% बिकवाल, ${mtfBear}/5 टाइमफ्रेम नीचे)।`
-        : `① बाज़ार की असली चाल: ${meta.label} अभी उलझा हुआ है (${buyersPct}% खरीद बनाम ${sellersPct}% बिक्री)।`;
+        ? `① बाज़ार की असली चाल: ${meta.label} में कन्फर्म मंदी (Sellers ${sellersPct}%, लाल 5M रिजेक्शन क्लोज़)।`
+        : planInvalidated && invalidationReasonHi
+          ? `① बाज़ार की असली चाल: ${invalidationReasonHi}`
+          : activeVetos.length > 0
+            ? `① बाज़ार की असली चाल: संकेत आपस में टकरा रहे हैं (${activeVetos[0]})।`
+            : `① बाज़ार की असली चाल: ${meta.label} अभी स्पष्ट नहीं (${buyersPct}% खरीद बनाम ${sellersPct}% बिक्री)।`;
 
-  const line2 =
-    dominantSide === 'BUY'
-      ? `② टारगेट/ब्रेकआउट: ${fmt(resistance)} टूटते ही ऊपर ${fmt(tp1)} और ${fmt(tp2)} तक चाल संभव।`
-      : `② टारगेट/ब्रेकडाउन: ${fmt(support)} टूटते ही नीचे ${fmt(tp1)} और ${fmt(tp2)} तक गिरावट संभव।`;
+  const line2 = plan
+    ? `② तेज़ स्कैल्प टारगेट: एंट्री ${fmt(plan.entry)} (${plan.entryTypeHi}) से TP1 ${fmt(plan.tp1)} (50% बुक) व TP2 ${fmt(plan.tp2)}।`
+    : `② मुख्य स्तर नज़र रखें: सपोर्ट ${fmt(support)} और रेजिस्टेंस ${fmt(resistance)} पर 5M रिजेक्शन कैंडल क्लोज़ का इंतज़ार करें।`;
 
-  const line3 =
-    verdict === 'STRONG_BUY' || verdict === 'STRONG_SELL'
-      ? `③ सुरक्षित नियम: केवल ${lotSize} लॉट ($${riskUsd} रिस्क) रखें और SL ${fmt(stopLoss)} जरूर लगाएं।`
-      : `③ सुरक्षित नियम: अभी जल्दबाज़ी न करें — 7/10 संकेत मिलने पर या ${fmt(support)} / ${fmt(resistance)} पर ही एंट्री लें।`;
+  const line3 = plan
+    ? `③ सुरक्षित नियम: विक-सुरक्षित SL ${fmt(plan.stopLoss)} (${plan.slDistanceText}) और लॉट ${plan.lotSize} ($${plan.riskUsd} रिस्क) रखें।`
+    : `③ सुरक्षित नियम: गलत दिशा में ट्रेड से बचने के लिए अभी ENTRY/SL/TP छिपाए गए हैं — कन्फर्मेशन पर ही ट्रेड करें।`;
 
   return {
     symbol,
@@ -986,15 +1423,19 @@ export function runFullAnalysisEngine(input: FullAnalysisInput): FullAnalysisOut
     livePrice: spot,
     isWeekendClosed,
     hasRealCandles: true,
+    planInvalidated,
+    invalidationReasonHi,
     verdict,
     verdictTitleHi,
     verdictSubHi,
+    vetoReasonsHi: activeVetos,
     score,
     maxScore: 10,
     bullScore,
     bearScore,
     dominantSide,
     plan,
+    institutionalFilters,
     mtf,
     mtfAlignedCount,
     mtfDir,

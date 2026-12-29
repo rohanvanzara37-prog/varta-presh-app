@@ -1,5 +1,5 @@
 import React from 'react';
-import { CandlestickChart, Newspaper, Sparkles } from 'lucide-react';
+import { CandlestickChart, Newspaper, ScanLine, Sparkles } from 'lucide-react';
 import type { AppTab } from '../types/news';
 
 interface BottomNavBarProps {
@@ -14,7 +14,8 @@ const TABS: {
   Icon: React.ComponentType<{ className?: string }>;
 }[] = [
   { id: 'terminal', label: 'चार्ट', Icon: CandlestickChart },
-  { id: 'analysis', label: 'पूरा एनालिसिस', Icon: Sparkles },
+  { id: 'aiPro', label: 'AI प्रो', Icon: Sparkles },
+  { id: 'xray', label: 'कैंडल X-Ray', Icon: ScanLine },
   { id: 'news', label: 'न्यूज़', Icon: Newspaper },
 ];
 
@@ -28,7 +29,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
       aria-label="Primary bottom navigation"
       className={`${alwaysVisible ? '' : 'md:hidden '}fixed bottom-0 left-0 right-0 z-50 border-t border-[#E5E7EB] bg-[#FFFFFF]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,23,42,0.05)]`}
     >
-      <div className="mx-auto max-w-md grid grid-cols-3 h-16 items-center px-1">
+      <div className="mx-auto max-w-md grid grid-cols-4 h-16 items-center px-1">
         {TABS.map(({ id, label, Icon }) => {
           const isActive = activeTab === id;
           return (

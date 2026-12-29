@@ -11,10 +11,12 @@ import type {
 import {
   ProSmcTerminal,
   loadSavedTvSymbol,
+  mapTvSymbolToSmc,
   saveActivePairStorage,
   type ExecuteOrderOptions,
   type SmcSymbol,
 } from './ProSmcTerminal';
+import { TradeGuardBanners } from './TradeGuardBanners';
 
 interface ForexMarketViewProps {
   typography?: TypographySettings;
@@ -106,8 +108,16 @@ export const ForexMarketView: React.FC<ForexMarketViewProps> = ({
     [onSelectSymbol]
   );
 
+  const activeSmcSymbol: SmcSymbol = mapTvSymbolToSmc(tvWidgetSymbol) ?? 'XAUUSD';
+
   return (
-    <div className="mx-auto max-w-[1440px] w-full flex-1 min-h-0 h-full flex flex-col overflow-hidden">
+    <div className="mx-auto max-w-[1440px] w-full flex-1 min-h-0 h-full flex flex-col overflow-hidden bg-[#FFFFFF]">
+      <TradeGuardBanners
+        activeSymbol={activeSmcSymbol}
+        demoPositions={demoPositions}
+        liveSymbolPrices={liveSymbolPrices}
+        onUpdateDemoPositionTpSl={onUpdateDemoPositionTpSl}
+      />
       <ProSmcTerminal
         externalTvSymbol={tvWidgetSymbol}
         onSelectTvSymbol={handleChooseSymbol}

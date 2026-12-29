@@ -92,6 +92,9 @@ import {
   type SmcAnalysisState,
   type TerminalCandle,
 } from '../utils/chartAnalysis';
+import { computeSmartMoneyAutoDrawings, getActiveKillzoneInfo } from '../utils/smcAutoDrawEngine';
+import { aggregateCandles } from '../utils/fullAnalysisEngine';
+import { getPrimeXbtOffset, subscribePrimeXbtSync } from '../utils/primeXbtSyncStore';
 import { LotSizePopup } from './LotSizePopup';
 import { MarketSelectorModal } from './MarketSelectorModal';
 import {
@@ -391,10 +394,9 @@ const COMPACT_TIMEFRAMES: { value: SmcTimeframe; label: string }[] = [
   { value: '30m', label: '30m' },
   { value: '1h', label: '1H' },
   { value: '4h', label: '4H' },
-  { value: '1d', label: '1D' },
 ];
 
-function mapTvSymbolToSmc(tvSymbol?: string): SmcSymbol | null {
+export function mapTvSymbolToSmc(tvSymbol?: string): SmcSymbol | null {
   if (!tvSymbol) return null;
   if (tvSymbol.includes('XAU')) return 'XAUUSD';
   if (tvSymbol.includes('GBPUSD')) return 'GBPUSD';
@@ -1080,9 +1082,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const [showSweepFibZone, setShowSweepFibZone] = useState(() => Boolean(initInd.showSweepFibZone));
   const [showLiquidityHeatmap, setShowLiquidityHeatmap] = useState(() => Boolean(initInd.showLiquidityHeatmap));
   const [showSmtMidnight, setShowSmtMidnight] = useState(() => Boolean(initInd.showSmtMidnight));
-  const [showOrderbookWalls, setShowOrderbookWalls] = useState(() =>
-    Boolean((initInd as Record<string, unknown>).showOrderbookWalls)
+  const [showOrderbookWalls, setShowOrderbookWalls] = useState<boolean>(false);
+  const [showSmartMoneyZones, setShowSmartMoneyZones] = useState<boolean>(false);
+  const [showOrb15, setShowOrb15] = useState<boolean>(false);
+  const [showOrb30, setShowOrb30] = useState<boolean>(false);
+  const [showNyOpen, setShowNyOpen] = useState<boolean>(false);
+  const [showPdc, setShowPdc] = useState<boolean>(false);
+  const [showEqhEql, setShowEqhEql] = useState<boolean>(false);
+  const [showHtf1hOb, setShowHtf1hOb] = useState<boolean>(false);
+  const [showAutoFibGolden, setShowAutoFibGolden] = useState<boolean>(() =>
+    Boolean((initInd as Record<string, unknown>).showAutoFibGolden)
   );
+  const [primeXbtOffset, setPrimeXbtOffset] = useState<number>(() => getPrimeXbtOffset(symbol));
   const [liveOrderbookWalls, setLiveOrderbookWalls] = useState<OrderbookWallsSnapshot | null>(null);
   const [liveFeedBadge, setLiveFeedBadge] = useState<FeedStatusBadge>('LIVE');
   const [smtCorrCandles, setSmtCorrCandles] = useState<TerminalCandle[]>([]);
@@ -1327,6 +1338,26 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const splitChartApiRef = useRef<IChartApi | null>(null);
   const splitSeriesRef = useRef<ISeriesApi<'Candlestick', Time> | null>(null);
   const lineModeSeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
+  const futureWhitespaceSeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
+  const lastFutureWhitespaceAnchorRef = useRef<string>('');
+  const syncFutureWhitespace = useCallback((anchorTimeSec: number | null, tfOverride?: SmcTimeframe) => {
+    const wsSeries = futureWhitespaceSeriesRef.current;
+    if (!wsSeries || !anchorTimeSec || !Number.isFinite(anchorTimeSec) || anchorTimeSec <= 0) return;
+    const activeTf = tfOverride ?? timeframeRef.current;
+    const stepSec = TIMEFRAME_SECONDS[activeTf] ?? 300;
+    const anchorKey = `${activeTf}:${anchorTimeSec}`;
+    if (lastFutureWhitespaceAnchorRef.current === anchorKey) return;
+    lastFutureWhitespaceAnchorRef.current = anchorKey;
+    const futurePoints: Array<{ time: UTCTimestamp }> = [];
+    for (let i = 1; i <= 25; i += 1) {
+      futurePoints.push({ time: (anchorTimeSec + i * stepSec) as UTCTimestamp });
+    }
+    try {
+      wsSeries.setData(futurePoints);
+    } catch {
+      // ignore disposed series
+    }
+  }, []);
   const chartVisualModeRef = useRef<ChartVisualMode>(chartVisualMode);
   chartVisualModeRef.current = chartVisualMode;
 
@@ -1364,6 +1395,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const primaryPositionLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>>([]);
   const aiSetupLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>>([]);
   const whaleWallLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>>([]);
+  const smcAutoLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>>([]);
   const [appliedAiPlan, setAppliedAiPlan] = useState<{
     symbol: SmcSymbol;
     side: 'BUY' | 'SELL';
@@ -1487,6 +1519,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         close: drawClose,
       });
       lastCandleSeriesTimeRef.current = barTime;
+      syncFutureWhitespace(barTime);
       return true;
     } catch {
       try {
@@ -1554,13 +1587,35 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       if (!detail || !Number.isFinite(detail.entry) || detail.entry <= 0) return;
       setAppliedAiPlan(detail);
     };
+    const handleClearAiPlan = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ symbol?: SmcSymbol }>).detail;
+      setAppliedAiPlan((cur) => {
+        if (!cur) return null;
+        if (detail?.symbol && cur.symbol !== detail.symbol) return cur;
+        return null;
+      });
+    };
     window.addEventListener('tredaura-refresh-charts', handleRefreshCharts);
     window.addEventListener('tredaura-apply-ai-plan', handleApplyAiPlan);
+    window.addEventListener('tredaura-clear-ai-plan', handleClearAiPlan);
     return () => {
       window.removeEventListener('tredaura-refresh-charts', handleRefreshCharts);
       window.removeEventListener('tredaura-apply-ai-plan', handleApplyAiPlan);
+      window.removeEventListener('tredaura-clear-ai-plan', handleClearAiPlan);
     };
   }, []);
+
+  // Auto-clear broken Entry/SL/TP lines immediately if price breaches SL or breaks through the zone
+  useEffect(() => {
+    if (!appliedAiPlan || appliedAiPlan.symbol !== symbol) return;
+    const px = latestBarSnapshot?.close;
+    if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) return;
+    const brokenBuy = appliedAiPlan.side === 'BUY' && px <= appliedAiPlan.sl;
+    const brokenSell = appliedAiPlan.side === 'SELL' && px >= appliedAiPlan.sl;
+    if (brokenBuy || brokenSell) {
+      setAppliedAiPlan(null);
+    }
+  }, [appliedAiPlan, symbol, latestBarSnapshot?.close]);
 
   useEffect(() => {
     setCustomLotInput(demoDefaultLot.toFixed(2));
@@ -1861,13 +1916,13 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 25,
-        barSpacing: 9,
-        minBarSpacing: 0.5,
+        barSpacing: 8,
+        minBarSpacing: 3,
         maxBarSpacing: 72,
         fixLeftEdge: false,
         fixRightEdge: false,
         lockVisibleTimeRangeOnResize: false,
-        shiftVisibleRangeOnNewBar: false,
+        shiftVisibleRangeOnNewBar: true,
       },
       rightPriceScale: {
         ...initialChartTheme.rightPriceScale,
@@ -1908,6 +1963,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       priceLineColor: '#089981',
       lastValueVisible: false,
       visible: false,
+    });
+
+    // Hidden whitespace series carrying 25 invisible future timestamps so user can drag far right into empty space
+    const futureWhitespaceSeries = chart.addSeries(LineSeries, {
+      color: 'rgba(0,0,0,0)',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      autoscaleInfoProvider: () => null,
+      visible: true,
     });
 
     const ema20Series = chart.addSeries(LineSeries, {
@@ -1975,6 +2041,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     chartApiRef.current = chart;
     candleSeriesRef.current = candleSeries;
     lineModeSeriesRef.current = lineModeSeries;
+    futureWhitespaceSeriesRef.current = futureWhitespaceSeries;
+    lastFutureWhitespaceAnchorRef.current = '';
     ema20SeriesRef.current = ema20Series;
     ema50SeriesRef.current = ema50Series;
     ema200SeriesRef.current = ema200Series;
@@ -2982,6 +3050,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       chartApiRef.current = null;
       candleSeriesRef.current = null;
       lineModeSeriesRef.current = null;
+      futureWhitespaceSeriesRef.current = null;
+      lastFutureWhitespaceAnchorRef.current = '';
       lastCandleSeriesTimeRef.current = null;
       lastLineSeriesTimeRef.current = null;
       ema20SeriesRef.current = null;
@@ -3089,6 +3159,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           showLiquidityHeatmap,
           showSmtMidnight,
           showOrderbookWalls,
+          showSmartMoneyZones,
+          showAutoFibGolden,
         },
         indicatorSettings,
         drawings: sanitizeUserDrawingsList(userDrawings),
@@ -3132,6 +3204,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     showLiquidityHeatmap,
     showSmtMidnight,
     showOrderbookWalls,
+    showSmartMoneyZones,
+    showAutoFibGolden,
   ]);
 
   useEffect(() => {
@@ -3199,10 +3273,10 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         timeVisible: true,
         rightOffset: 25,
         barSpacing: 8,
-        minBarSpacing: 0.5,
+        minBarSpacing: 3,
         fixLeftEdge: false,
         fixRightEdge: false,
-        shiftVisibleRangeOnNewBar: false,
+        shiftVisibleRangeOnNewBar: true,
       },
       rightPriceScale: {
         ...themeOpts.rightPriceScale,
@@ -3266,11 +3340,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           const sFit = Math.max(14, Math.min(res.candles.length, Math.floor(sw / sSpacing) - 4));
           sc.timeScale().applyOptions({
             barSpacing: sSpacing,
-            minBarSpacing: 0.5,
+            minBarSpacing: 3,
             rightOffset: 25,
             fixLeftEdge: false,
             fixRightEdge: false,
-            shiftVisibleRangeOnNewBar: false,
+            shiftVisibleRangeOnNewBar: true,
           });
           sc.timeScale().setVisibleLogicalRange({
             from: Math.max(0, res.candles.length - sFit),
@@ -3428,27 +3502,35 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     });
 
     const plotW = Math.max(120, containerW - scaleMinW);
-    const rightPad = 25;
-    const initialEdgeBars = 6;
-    const idealSpacing = 9;
-    const targetBars = Math.min(candles.length, 45);
-    const maxFitAtSpacing = Math.max(18, Math.floor(plotW / idealSpacing) - initialEdgeBars);
-    const fitCount = Math.min(targetBars, maxFitAtSpacing);
+    const idealSpacing = 8;
+    const latestCandleTime = Number(candles[candles.length - 1].time);
+    if (Number.isFinite(latestCandleTime) && latestCandleTime > 0) {
+      syncFutureWhitespace(latestCandleTime);
+    }
 
     chart.timeScale().applyOptions({
-      barSpacing: idealSpacing,
-      minBarSpacing: 0.5,
-      maxBarSpacing: 72,
-      rightOffset: rightPad,
-      fixLeftEdge: false,
+      rightOffset: 25,
       fixRightEdge: false,
-      shiftVisibleRangeOnNewBar: false,
+      fixLeftEdge: false,
+      barSpacing: idealSpacing,
+      minBarSpacing: 3,
+      maxBarSpacing: 72,
+      shiftVisibleRangeOnNewBar: true,
     });
 
-    chart.timeScale().setVisibleLogicalRange({
-      from: Math.max(0, candles.length - fitCount),
-      to: candles.length - 1 + initialEdgeBars,
-    });
+    const visibleBars = Math.max(20, Math.floor(plotW / idealSpacing));
+    if (visibleBars >= 56) {
+      // Wide desktop view: scrollToPosition(15, false) keeps live candle around ~65% width with ~35% empty space ahead
+      chart.timeScale().scrollToPosition(15, false);
+    } else {
+      // Compact mobile view: pull softly so live candle stays around ~65% width with wide future space on the right
+      chart.timeScale().scrollToPosition(15, false);
+      const targetEmptyRight = Math.max(10, Math.round(visibleBars * 0.35));
+      chart.timeScale().setVisibleLogicalRange({
+        from: candles.length - 1 - Math.max(12, visibleBars - targetEmptyRight),
+        to: candles.length - 1 + targetEmptyRight,
+      });
+    }
 
     scheduleOverlayRafRef.current?.();
     overlayRedrawRef.current?.();
@@ -3477,12 +3559,12 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const nextFrom = range.to - nextSpan;
     ts.applyOptions({
       barSpacing: nextSpacing,
-      minBarSpacing: 0.5,
+      minBarSpacing: 3,
       maxBarSpacing: 72,
       rightOffset: 25,
       fixLeftEdge: false,
       fixRightEdge: false,
-      shiftVisibleRangeOnNewBar: false,
+      shiftVisibleRangeOnNewBar: true,
     });
     ts.setVisibleLogicalRange({ from: nextFrom, to: range.to });
     scheduleOverlayRafRef.current?.();
@@ -3501,18 +3583,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     if (!range) return;
     const containerW = chartWrapRef.current?.clientWidth || chart.paneSize(0).width || 360;
     const plotW = Math.max(120, containerW - 78);
-    const curSpacing = Number(ts.options().barSpacing) || Math.max(0.5, plotW / Math.max(10, range.to - range.from));
-    const nextSpacing = Math.max(0.5, curSpacing * 0.68);
+    const curSpacing = Number(ts.options().barSpacing) || Math.max(3, plotW / Math.max(10, range.to - range.from));
+    const nextSpacing = Math.max(3, curSpacing * 0.68);
     const nextSpan = Math.max(10, plotW / nextSpacing);
     const nextFrom = range.to - nextSpan;
     ts.applyOptions({
       barSpacing: nextSpacing,
-      minBarSpacing: 0.5,
+      minBarSpacing: 3,
       maxBarSpacing: 72,
       rightOffset: 25,
       fixLeftEdge: false,
       fixRightEdge: false,
-      shiftVisibleRangeOnNewBar: false,
+      shiftVisibleRangeOnNewBar: true,
     });
     ts.setVisibleLogicalRange({ from: nextFrom, to: range.to });
     scheduleOverlayRafRef.current?.();
@@ -4422,6 +4504,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           candleSeriesRef.current?.setData(warmCandles.map(toPureCandle));
         }
         lastCandleSeriesTimeRef.current = safeWarmLastTime;
+        syncFutureWhitespace(safeWarmLastTime);
         lineModeSeriesRef.current?.setData(warmCandles.map((c) => ({ time: c.time, value: c.close })));
         lastLineSeriesTimeRef.current = safeWarmLastTime;
         const warmLast = warmCandles[warmCandles.length - 1];
@@ -4440,17 +4523,19 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
 
     if (!warmSeeded && prevSymbol !== symbol) {
       chartApiRef.current?.timeScale().applyOptions({
-        barSpacing: 9,
-        minBarSpacing: 0.5,
+        barSpacing: 8,
+        minBarSpacing: 3,
         rightOffset: 25,
         fixLeftEdge: false,
         fixRightEdge: false,
-        shiftVisibleRangeOnNewBar: false,
+        shiftVisibleRangeOnNewBar: true,
       });
       fullCandlesRef.current = [];
       latestCandlesRef.current = [];
       candleSeriesRef.current?.setData([]);
       lineModeSeriesRef.current?.setData([]);
+      futureWhitespaceSeriesRef.current?.setData([]);
+      lastFutureWhitespaceAnchorRef.current = '';
       lastCandleSeriesTimeRef.current = null;
       lastLineSeriesTimeRef.current = null;
       ema20SeriesRef.current?.setData([]);
@@ -5671,6 +5756,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         candleSeriesRef.current?.setData(candles.map(toPureCandle));
       }
       lastCandleSeriesTimeRef.current = safeLastTime;
+      syncFutureWhitespace(safeLastTime);
       lineModeSeriesRef.current?.setData(candles.map((c) => ({ time: c.time, value: c.close })));
       lastLineSeriesTimeRef.current = safeLastTime;
       if (preserveScrolledHistory && savedScrollRange && chartApiRef.current) {
@@ -6115,6 +6201,144 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     }
   }, [showOrderbookWalls, liveOrderbookWalls, symbol]);
 
+  // Keep PrimeXBT price offset synced per active symbol
+  useEffect(() => {
+    setPrimeXbtOffset(getPrimeXbtOffset(symbol));
+    return subscribePrimeXbtSync((map) => {
+      setPrimeXbtOffset(map[symbol]?.offset ?? 0);
+    });
+  }, [symbol]);
+
+  // Self-cleaning Smart Money auto-drawings (PDH/PDL, PWH/PWL, PDC, NY Open, ORB 15M/30M, OB/FVG, EQH/EQL magnets, 1H overlay on 5M, Auto Fib Golden Zone)
+  useEffect(() => {
+    const series = candleSeriesRef.current;
+    if (!series) return;
+    for (const line of smcAutoLinesRef.current) {
+      try {
+        series.removePriceLine(line);
+      } catch {
+        // ignore stale line
+      }
+    }
+    smcAutoLinesRef.current = [];
+    if (
+      !showSmartMoneyZones &&
+      !showAutoFibGolden &&
+      !showOrb15 &&
+      !showOrb30 &&
+      !showNyOpen &&
+      !showPdc &&
+      !showEqhEql &&
+      !showHtf1hOb
+    ) {
+      return;
+    }
+
+    const rawBars = latestCandlesRef.current;
+    if (!rawBars || rawBars.length < 12) return;
+
+    const normBars = rawBars.map((b) => ({
+      time: Number(b.time),
+      open: b.open,
+      high: b.high,
+      low: b.low,
+      close: b.close,
+      volume: b.volume ?? 0,
+    }));
+    const htf1hBars = timeframe === '1h' || timeframe === '4h' ? normBars : aggregateCandles(normBars, 3600);
+    const draw = computeSmartMoneyAutoDrawings(normBars, htf1hBars, symbolMeta.precision, primeXbtOffset);
+    const refClose = normBars[normBars.length - 1].close + primeXbtOffset;
+
+    const addLine = (
+      price: number | null | undefined,
+      title: string,
+      color: string,
+      lineStyle: LineStyle = LineStyle.Dashed,
+      lineWidth: 1 | 2 = 1
+    ) => {
+      if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) return;
+      try {
+        smcAutoLinesRef.current.push(
+          series.createPriceLine({
+            price,
+            color,
+            lineWidth,
+            lineStyle,
+            axisLabelVisible: false,
+            title,
+          })
+        );
+      } catch {
+        // ignore if disposed
+      }
+    };
+
+    // By default show ONLY 1 nearest unmitigated Order Block so candles & right price scale stay ultra clean
+    if (showSmartMoneyZones && draw.unmitigatedZones.length > 0) {
+      const obCandidates = draw.unmitigatedZones.filter(
+        (z) => z.kind === 'OB_BULL' || z.kind === 'OB_BEAR'
+      );
+      const pool = obCandidates.length > 0 ? obCandidates : draw.unmitigatedZones;
+      const nearest = pool.reduce((best, z) =>
+        Math.abs(z.mid - refClose) < Math.abs(best.mid - refClose) ? z : best
+      );
+      const isBull = nearest.kind === 'OB_BULL' || nearest.kind === 'FVG_BULL';
+      addLine(nearest.mid, nearest.label, isBull ? '#10B981' : '#F43F5E', LineStyle.Solid, 1);
+    }
+
+    if (showPdc) {
+      addLine(draw.pdc, 'PDC', '#64748B', LineStyle.Dotted, 1);
+    }
+    if (showNyOpen) {
+      addLine(draw.nyMidnightOpen, 'NY Open', '#2563EB', LineStyle.SparseDotted, 1);
+    }
+    if (showOrb15 && draw.orb15m) {
+      addLine(draw.orb15m.high, 'ORB15 H', '#7C3AED', LineStyle.Dotted, 1);
+      addLine(draw.orb15m.low, 'ORB15 L', '#7C3AED', LineStyle.Dotted, 1);
+    }
+    if (showOrb30 && draw.orb30m) {
+      addLine(draw.orb30m.high, 'ORB30 H', '#4F46E5', LineStyle.SparseDotted, 1);
+      addLine(draw.orb30m.low, 'ORB30 L', '#4F46E5', LineStyle.SparseDotted, 1);
+    }
+    if (showEqhEql) {
+      for (const eq of draw.equalMagnets.slice(0, 2)) {
+        addLine(eq.price, eq.side === 'EQH' ? 'EQH 🧲' : 'EQL 🧲', '#D97706', LineStyle.Dashed, 1);
+      }
+    }
+    if (showHtf1hOb) {
+      for (const hz of draw.htf1hZones.slice(0, 2)) {
+        addLine(
+          hz.mid,
+          hz.label,
+          hz.kind === 'HTF_1H_OB_BULL' ? '#047857' : '#BE123C',
+          LineStyle.LargeDashed,
+          2
+        );
+      }
+    }
+
+    if (showAutoFibGolden && draw.goldenFib) {
+      addLine(draw.goldenFib.fib618, 'Fib 0.618', '#D97706', LineStyle.Dashed, 1);
+      addLine(draw.goldenFib.fib705, 'Fib 0.705 OTE', '#B45309', LineStyle.Solid, 1);
+      addLine(draw.goldenFib.fib786, 'Fib 0.786', '#92400E', LineStyle.Dashed, 1);
+    }
+  }, [
+    showSmartMoneyZones,
+    showAutoFibGolden,
+    showOrb15,
+    showOrb30,
+    showNyOpen,
+    showPdc,
+    showEqhEql,
+    showHtf1hOb,
+    symbol,
+    timeframe,
+    symbolMeta.precision,
+    primeXbtOffset,
+    latestBarSnapshot?.time,
+    latestBarSnapshot?.close,
+  ]);
+
   // Render bright 2px AI Trade Lines (AI Entry #FBBF24, Tight SL #FF2A5F, TP1 & TP2 #00FFA3) when AI Signals active
   useEffect(() => {
     const series = candleSeriesRef.current;
@@ -6140,67 +6364,41 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             price: matchingAppliedPlan.entry,
             color: '#2563EB',
             style: LineStyle.Solid,
-            title: `A+ ${matchingAppliedPlan.side} ENTRY`,
+            title: 'SNIPER ENTRY',
             axisLabel: true,
           },
-          ...(typeof matchingAppliedPlan.zoneHigh === 'number' &&
-          matchingAppliedPlan.zoneHigh > 0 &&
-          matchingAppliedPlan.zoneHigh !== matchingAppliedPlan.entry
-            ? [
-                {
-                  price: matchingAppliedPlan.zoneHigh,
-                  color: 'rgba(37, 99, 235, 0.55)',
-                  style: LineStyle.Dotted,
-                  title: 'ZONE HI',
-                  axisLabel: false,
-                },
-              ]
-            : []),
-          ...(typeof matchingAppliedPlan.zoneLow === 'number' &&
-          matchingAppliedPlan.zoneLow > 0 &&
-          matchingAppliedPlan.zoneLow !== matchingAppliedPlan.entry
-            ? [
-                {
-                  price: matchingAppliedPlan.zoneLow,
-                  color: 'rgba(37, 99, 235, 0.55)',
-                  style: LineStyle.Dotted,
-                  title: 'ZONE LO',
-                  axisLabel: false,
-                },
-              ]
-            : []),
           {
             price: matchingAppliedPlan.sl,
             color: '#E11D48',
             style: LineStyle.Dashed,
-            title: 'A+ SL',
+            title: 'STOP LOSS',
             axisLabel: true,
           },
           {
             price: matchingAppliedPlan.tp1,
             color: '#059669',
             style: LineStyle.Dashed,
-            title: 'TP1 (1:2)',
+            title: 'TP1 (50% बुक)',
             axisLabel: true,
           },
           {
             price: matchingAppliedPlan.tp2,
             color: '#047857',
             style: LineStyle.Dotted,
-            title: 'TP2 (1:3)',
+            title: 'TP2 (Liquidity Target)',
             axisLabel: true,
           },
         ]
       : [
-          { price: aiAnalysis!.entry!, color: '#2563EB', style: LineStyle.Solid, title: 'ENTRY', axisLabel: false },
+          { price: aiAnalysis!.entry!, color: '#2563EB', style: LineStyle.Solid, title: 'SNIPER ENTRY', axisLabel: true },
           ...(aiAnalysis!.sl !== null
-            ? [{ price: aiAnalysis!.sl, color: '#E11D48', style: LineStyle.Dashed, title: 'SL', axisLabel: false }]
+            ? [{ price: aiAnalysis!.sl, color: '#E11D48', style: LineStyle.Dashed, title: 'STOP LOSS', axisLabel: true }]
             : []),
           ...(aiAnalysis!.tp1 !== null
-            ? [{ price: aiAnalysis!.tp1, color: '#059669', style: LineStyle.Dashed, title: 'TP 1', axisLabel: false }]
+            ? [{ price: aiAnalysis!.tp1, color: '#059669', style: LineStyle.Dashed, title: 'TP1 (50% बुक)', axisLabel: true }]
             : []),
           ...(aiAnalysis!.tp2 !== null
-            ? [{ price: aiAnalysis!.tp2, color: '#059669', style: LineStyle.Dashed, title: 'TP 2', axisLabel: false }]
+            ? [{ price: aiAnalysis!.tp2, color: '#047857', style: LineStyle.Dotted, title: 'TP2 (Liquidity Target)', axisLabel: true }]
             : []),
         ];
 
@@ -6210,7 +6408,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         const line = series.createPriceLine({
           price: sp.price,
           color: sp.color,
-          lineWidth: matchingAppliedPlan ? 2 : 1,
+          lineWidth: 1,
           lineStyle: sp.style,
           axisLabelVisible: sp.axisLabel,
           title: sp.title,
@@ -6221,6 +6419,29 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }
     }
   }, [showAiSignals, activePositions.length, aiAnalysis, appliedAiPlan, symbol, timeframe]);
+
+  // Notify AI Pro engine immediately on timeframe switch & auto-clear broken A+ BUY/SELL lines
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('tredaura-active-tf-change', { detail: { symbol, timeframe } }));
+  }, [symbol, timeframe]);
+
+  useEffect(() => {
+    if (!appliedAiPlan || appliedAiPlan.symbol !== symbol) return;
+    const latestClose = latestBarSnapshot?.close ?? livePrice;
+    if (!latestClose || !Number.isFinite(latestClose) || latestClose <= 0) return;
+    const brokenBuy =
+      appliedAiPlan.side === 'BUY' &&
+      latestClose < (appliedAiPlan.zoneLow ?? appliedAiPlan.sl) &&
+      latestClose < appliedAiPlan.entry;
+    const brokenSell =
+      appliedAiPlan.side === 'SELL' &&
+      latestClose > (appliedAiPlan.zoneHigh ?? appliedAiPlan.sl) &&
+      latestClose > appliedAiPlan.entry;
+    if (brokenBuy || brokenSell) {
+      setAppliedAiPlan(null);
+      window.dispatchEvent(new CustomEvent('tredaura-clear-ai-plan', { detail: { symbol } }));
+    }
+  }, [appliedAiPlan, symbol, latestBarSnapshot?.close, livePrice]);
 
   // Single-source-of-truth: the active forming candle is mutated exclusively by the chart's
   // live WebSocket stream (applyIncomingCandle), never overwritten by a competing useEffect or REST poll.
@@ -7025,7 +7246,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const bull = isBullTickRef.current;
     const prec = symbolMeta.precision;
     const priceStr = formatTerminalPrice(lp, prec);
-    const headerText = `$${priceStr}`;
+    const activeOff = getPrimeXbtOffset(symbolRef.current);
+    const headerText = `$${formatTerminalPrice(lp !== null ? lp + activeOff : null, prec)}`;
     const tickColor = bull ? '#10B981' : '#F43F5E';
     const depleted = isDepletedRef.current;
     const sm = simModeRef.current;
@@ -7258,7 +7480,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     (showBiasOverlay ? 1 : 0) +
     (showLiquidityMagnet ? 1 : 0) +
     (showHtfZones ? 1 : 0) +
-    (showOrbExhaustion ? 1 : 0);
+    (showOrbExhaustion ? 1 : 0) +
+    (showSmartMoneyZones ? 1 : 0) +
+    (showOrb15 ? 1 : 0) +
+    (showOrb30 ? 1 : 0) +
+    (showNyOpen ? 1 : 0) +
+    (showPdc ? 1 : 0) +
+    (showEqhEql ? 1 : 0) +
+    (showHtf1hOb ? 1 : 0) +
+    (showAutoFibGolden ? 1 : 0);
 
   const activeLayerCount =
     enabledCategoryCount +
@@ -7291,7 +7521,15 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     (showBiasOverlay ? 1 : 0) +
     (showLiquidityMagnet ? 1 : 0) +
     (showHtfZones ? 1 : 0) +
-    (showOrbExhaustion ? 1 : 0);
+    (showOrbExhaustion ? 1 : 0) +
+    (showSmartMoneyZones ? 1 : 0) +
+    (showOrb15 ? 1 : 0) +
+    (showOrb30 ? 1 : 0) +
+    (showNyOpen ? 1 : 0) +
+    (showPdc ? 1 : 0) +
+    (showEqhEql ? 1 : 0) +
+    (showHtf1hOb ? 1 : 0) +
+    (showAutoFibGolden ? 1 : 0);
 
   const handleClearFxIndicators = useCallback(() => {
     setShowProPatterns(false);
@@ -7312,6 +7550,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     setShowLiquidityMagnet(false);
     setShowHtfZones(false);
     setShowOrbExhaustion(false);
+    setShowSmartMoneyZones(false);
+    setShowOrb15(false);
+    setShowOrb30(false);
+    setShowNyOpen(false);
+    setShowPdc(false);
+    setShowEqhEql(false);
+    setShowHtf1hOb(false);
+    setShowAutoFibGolden(false);
     scheduleOverlayRafRef.current?.();
   }, []);
 
@@ -7460,7 +7706,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             ? 'flex-1 min-h-0 flex flex-col w-full h-full bg-[var(--vp-canvas)]'
             : compactMode
               ? 'flex-1 min-h-0 flex flex-col w-full max-w-full h-full'
-              : 'flex-1 min-h-[340px] flex flex-col w-full max-w-full'
+              : 'flex-1 min-h-[380px] flex flex-col w-full max-w-full'
         }
       >
         <div
@@ -7515,17 +7761,17 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     style={{ backgroundColor: sessionBadge.bgColor, color: sessionBadge.textColor }}
                   >
                     <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: sessionBadge.dotColor }} />
-                    {sessionBadge.label}
+                    {getActiveKillzoneInfo().labelHi}
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 pl-1">
+                <div className="flex items-center gap-1.5 shrink-0 pl-1">
                   <span
                     ref={hdrPriceRef}
                     className="font-mono-tabular text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 px-1 py-0.5"
                     style={{ color: isBullTick ? '#059669' : '#E11D48' }}
                   >
-                    ${formatTerminalPrice(livePrice, symbolMeta.precision)}
+                    ${formatTerminalPrice(livePrice !== null ? livePrice + primeXbtOffset : null, symbolMeta.precision)}
                   </span>
                   <button
                     type="button"
@@ -7563,7 +7809,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 </div>
               </div>
 
-              {/* Merged Single Compact Row: Timeframes + Compact fx / + / Tools */}
+              {/* Merged Single Compact Row: Timeframes (1m–4H) + Compact fx / + / Tools */}
               <div className="flex items-center justify-between gap-1.5 min-w-0">
                 <div
                   role="group"
@@ -7578,7 +7824,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         type="button"
                         onClick={() => setTimeframe(tf.value)}
                         aria-pressed={active}
-                        className={`rounded-md px-1.5 sm:px-2 py-1 text-[11px] sm:text-xs font-semibold leading-none whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        className={`rounded-md px-1.5 py-1 text-[11px] font-semibold leading-none whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                           active
                             ? 'bg-[#0F172A] text-white'
                             : 'bg-slate-100/90 text-slate-700 hover:bg-slate-200/80 hover:text-[#0F172A]'
@@ -7590,7 +7836,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                   })}
                 </div>
 
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <span
                     ref={toolbarCandlePillRef}
                     className="hidden md:inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-1 font-mono-tabular text-[10.5px] font-medium leading-none whitespace-nowrap shrink-0"
@@ -7620,7 +7866,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       setLayersOpen(false);
                       setFxMenuOpen((o) => !o);
                     }}
-                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-semibold leading-none whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-1 text-[11px] font-semibold leading-none whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       fxMenuOpen || activeFxCount > 0
                         ? 'border-emerald-300 bg-emerald-50 text-[#059669]'
                         : 'border-slate-200 bg-white text-[#0F172A] hover:bg-slate-50'
@@ -7645,7 +7891,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       e.stopPropagation();
                       toggleCrosshairMode();
                     }}
-                    className={`inline-flex items-center justify-center rounded-md border px-2 py-1 text-xs font-semibold leading-none shrink-0 cursor-pointer transition-colors ${
+                    className={`inline-flex items-center justify-center rounded-md border px-1.5 py-1 text-xs font-semibold leading-none shrink-0 cursor-pointer transition-colors ${
                       crosshairEnabled
                         ? 'border-[#0F172A] bg-[#0F172A] text-white'
                         : 'border-slate-200 bg-white text-[#0F172A] hover:bg-slate-50'
@@ -7665,14 +7911,14 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                       setFxMenuOpen(false);
                       setLayersOpen((o) => !o);
                     }}
-                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-semibold leading-none whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-1 text-[11px] font-semibold leading-none whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       layersOpen || activeDrawTool !== 'none'
                         ? 'border-[#0F172A] bg-[#0F172A] text-white'
                         : 'border-slate-200 bg-white text-[#0F172A] hover:bg-slate-50'
                     }`}
                   >
                     <Layers className="h-3 w-3 shrink-0" />
-                    <span>Tools</span>
+                    <span className="hidden sm:inline">Tools</span>
                   </button>
                 </div>
               </div>
@@ -7902,7 +8148,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 ? 'relative flex-1 min-w-0 w-full max-w-full min-h-0 h-full touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
                 : compactMode
                   ? 'relative flex-1 min-h-0 h-full w-full max-w-full min-w-0 touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
-                  : 'relative flex-1 min-h-[340px] w-full max-w-full min-w-0 rounded-b-xl touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
+                  : 'relative flex-1 min-h-[380px] w-full max-w-full min-w-0 rounded-b-xl touch-none overscroll-contain select-none bg-[var(--vp-canvas)]'
             }
           >
             <div
@@ -8958,6 +9204,79 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 </div>
 
                 <div className="space-y-1.5">
+                  <div className="pb-1.5 mb-1 border-b border-[#E2E8F0] dark:border-[#334155] space-y-1">
+                    <div className="text-[10px] font-bold text-[#64748B] px-0.5">प्रीमियम इंडिकेटर्स (सभी डिफ़ॉल्ट OFF)</div>
+                    {(
+                      [
+                        {
+                          id: 'hi-smc-ob-fvg',
+                          label: 'SMC Order Blocks & FVG',
+                          active: showSmartMoneyZones,
+                          onToggle: () => setShowSmartMoneyZones((v) => !v),
+                        },
+                        {
+                          id: 'hi-bos-choch',
+                          label: 'BOS / CHoCH Labels',
+                          active: showSmcLite,
+                          onToggle: () => setShowSmcLite((v) => !v),
+                        },
+                        {
+                          id: 'hi-supertrend-hma',
+                          label: 'SuperTrend + HMA',
+                          active: showSupertrend,
+                          onToggle: () => setShowSupertrend((v) => !v),
+                        },
+                        {
+                          id: 'hi-avwap',
+                          label: 'Anchored VWAP Bands',
+                          active: showAnchoredVwap,
+                          onToggle: () => setShowAnchoredVwap((v) => !v),
+                        },
+                        {
+                          id: 'hi-ema-20-50-200',
+                          label: 'EMA 20/50/200',
+                          active: showEma20 || showEma50 || showEma200,
+                          onToggle: () => {
+                            const next = !(showEma20 || showEma50 || showEma200);
+                            setShowEma20(next);
+                            setShowEma50(next);
+                            setShowEma200(next);
+                          },
+                        },
+                        {
+                          id: 'hi-rsi-div-squeeze',
+                          label: 'RSI Divergence & Squeeze',
+                          active: showRsiDivergence,
+                          onToggle: () => setShowRsiDivergence((v) => !v),
+                        },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={item.active}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          item.onToggle();
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[11px] font-semibold cursor-pointer transition-colors ${
+                          item.active
+                            ? 'border-[#10B981] bg-emerald-50 text-[#047857]'
+                            : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#111827] hover:bg-[#F8FAFC]'
+                        }`}
+                      >
+                        <span className="truncate">{item.label}</span>
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                            item.active ? 'bg-[#10B981] text-white' : 'bg-[#E2E8F0] text-[#475569]'
+                          }`}
+                        >
+                          {item.active ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                   {(
                     [
                       {

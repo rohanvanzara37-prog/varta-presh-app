@@ -19,7 +19,8 @@ interface HeaderNavProps {
 
 const NAV_ITEMS: { id: AppTab; label: string }[] = [
   { id: 'terminal', label: 'चार्ट' },
-  { id: 'analysis', label: 'पूरा एनालिसिस' },
+  { id: 'aiPro', label: 'AI प्रो' },
+  { id: 'xray', label: 'कैंडल X-Ray' },
   { id: 'news', label: 'न्यूज़' },
 ];
 

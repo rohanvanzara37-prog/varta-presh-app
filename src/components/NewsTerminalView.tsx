@@ -183,6 +183,40 @@ function computeDynamicPointsMove(
   };
 }
 
+function translateEventTitleHi(title: string, currency: string): string {
+  const t = title.trim();
+  if (/[\u0900-\u097F]/.test(t)) return t; // already in Hindi
+  const rules: Array<[RegExp, string]> = [
+    [/non[-\s]?farm payrolls|\bnfp\b/i, 'अमेरिकी नई नौकरियाँ (NFP)'],
+    [/adp.*employment|adp.*non[-\s]?farm/i, 'प्राइवेट सेक्टर नौकरियाँ (ADP Jobs)'],
+    [/core cpi/i, `${currency} मुख्य महंगाई दर (Core CPI)`],
+    [/\bcpi\b|consumer price/i, `${currency} महंगाई दर (CPI)`],
+    [/\bppi\b|producer price/i, `${currency} थोक महंगाई दर (PPI)`],
+    [/\bpce\b/i, 'अमेरिकी पसंदीदा महंगाई (PCE)'],
+    [/fomc|fed.*rate|federal funds/i, 'फेडरल रिज़र्व ब्याज दर फैसला (FOMC)'],
+    [/ecb.*rate|ecb.*decision/i, 'यूरोपियन बैंक ब्याज दर (ECB)'],
+    [/boe.*rate|boe.*decision|official bank rate/i, 'बैंक ऑफ इंग्लैंड ब्याज दर (BoE)'],
+    [/boj.*rate|boj.*policy/i, 'बैंक ऑफ जापान पॉलिसी (BoJ)'],
+    [/powell|fed.*speech|fed.*chair/i, 'फेड चेयर भाषण (Fed Speech)'],
+    [/jobless claims|unemployment claims/i, `${currency} बेरोज़गारी दावे (Jobless Claims)`],
+    [/unemployment rate/i, `${currency} बेरोज़गारी दर (Unemployment)`],
+    [/ism.*manufacturing/i, 'US मैन्युफैक्चरिंग इंडेक्स (ISM Mfg)'],
+    [/ism.*services|ism.*non[-\s]?manufacturing/i, 'US सर्विस इंडेक्स (ISM Services)'],
+    [/\bmfg\b|\bmanufacturing pmi\b/i, `${currency} मैन्युफैक्चरिंग PMI`],
+    [/\bservices pmi\b/i, `${currency} सर्विस PMI`],
+    [/retail sales/i, `${currency} खुदरा बिक्री (Retail Sales)`],
+    [/\bgdp\b/i, `${currency} आर्थिक विकास दर (GDP)`],
+    [/crude oil|eia.*oil|inventories/i, 'कच्चा तेल भंडार रिपोर्ट (Crude Oil)'],
+    [/jolts/i, 'US खाली नौकरियाँ (JOLTS Jobs)'],
+    [/consumer confidence|sentiment/i, `${currency} उपभोक्ता भरोसा (Sentiment)`],
+    [/trade balance/i, `${currency} व्यापार संतुलन (Trade Balance)`],
+  ];
+  for (const [rx, label] of rules) {
+    if (rx.test(t)) return label;
+  }
+  return `${t} (${currency})`;
+}
+
 function resolveHindiPredictor(
   ev: EnrichedCalendarEvent,
   liveSpots: { xau: number | null; btc: number | null; xag: number | null; oil: number | null }
@@ -340,6 +374,7 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
   );
   const [liveQuoteMap, setLiveQuoteMap] = useState<Record<string, QuoteEntry>>({});
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [currencyFilter, setCurrencyFilter] = useState<string>('ALL');
 
   const toggleExpanded = useCallback((id: string) => {
     setExpandedIds((prev) => {
@@ -476,29 +511,50 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
     };
   }, [liveQuoteMap, livePrices, payload]);
 
-  // Strictly today's HIGH & MEDIUM impact USD / XAU / BTC news with countdown timer
+  // Full weekly HIGH & MEDIUM impact events across USD, EUR, GBP, JPY, XAU, OIL & CRYPTO
   const upcomingEvents = useMemo(() => {
-    const events = payload?.events ?? [];
-    const relevantRegex = /\b(USD|XAU|GOLD|BTC|CRYPTO|CPI|FOMC|NFP|PAYROLL|POWELL|FED|GDP|PPI|INTEREST RATE|RATE DECISION|PCE|JOBLESS|RETAIL SALES|ISM)\b/i;
-    const highMedAll = events
-      .filter((ev) => {
-        if (ev.kind !== 'economic') return false;
-        if (ev.impact !== 'High' && ev.impact !== 'Medium') return false;
-        if (ev.timestampMs < nowMs - UPCOMING_GRACE_MS) return false;
-        const ccy = String((ev as { currency?: string; country?: string }).currency ?? (ev as { country?: string }).country ?? '').toUpperCase();
-        const title = String(ev.title ?? '');
-        return ccy === 'USD' || ccy === 'ALL' || relevantRegex.test(title);
-      })
-      .sort((a, b) => a.timestampMs - b.timestampMs);
+    const allowedCurrencies = new Set(['USD', 'EUR', 'GBP', 'JPY', 'XAU', 'OIL', 'CRYPTO', 'CAD', 'AUD', 'ALL']);
+    const relevantRegex = /\b(USD|EUR|GBP|JPY|XAU|GOLD|OIL|CRUDE|BTC|ETH|CRYPTO|CPI|FOMC|ECB|BOE|BOJ|NFP|PAYROLL|POWELL|FED|GDP|PPI|INTEREST RATE|RATE DECISION|PCE|JOBLESS|RETAIL SALES|ISM|PMI|JOLTS|ETF|EXPIRY)\b/i;
 
-    const endOfTodayMs = new Date(nowMs).setHours(23, 59, 59, 999);
-    const todayHighMed = highMedAll.filter((ev) => ev.timestampMs <= endOfTodayMs);
-    if (todayHighMed.length > 0) return todayHighMed;
-    if (highMedAll.length > 0) return highMedAll.slice(0, 8);
-    return buildDefaultUpcomingWeekEvents(nowMs)
-      .filter((ev) => ev.impact === 'High' || ev.impact === 'Medium')
-      .slice(0, 6);
-  }, [payload?.events, nowMs]);
+    const rawEvents = payload?.events ?? [];
+    const liveFiltered = rawEvents.filter((ev) => {
+      if (ev.kind !== 'economic') return false;
+      if (ev.impact !== 'High' && ev.impact !== 'Medium') return false;
+      if (ev.timestampMs < nowMs - UPCOMING_GRACE_MS) return false;
+      const ccy = String((ev as { currency?: string; country?: string }).currency ?? (ev as { country?: string }).country ?? '').toUpperCase();
+      const title = String(ev.title ?? '');
+      return allowedCurrencies.has(ccy) || relevantRegex.test(title);
+    });
+
+    // Merge curated weekly multi-asset events (EUR/GBP/JPY/OIL/CRYPTO/USD) when missing from live feed
+    const defaults = buildDefaultUpcomingWeekEvents(nowMs);
+    const seenKeys = new Set(
+      liveFiltered.map((e) => `${e.currency.toUpperCase()}_${e.title.toLowerCase().slice(0, 12)}`)
+    );
+    const merged = [...liveFiltered];
+    for (const def of defaults) {
+      const k = `${def.currency.toUpperCase()}_${def.title.toLowerCase().slice(0, 12)}`;
+      const alreadyHasSameCcyMacro =
+        def.currency === 'USD'
+          ? liveFiltered.some(
+              (l) => l.currency.toUpperCase() === 'USD' && l.title.toLowerCase().includes(def.title.split(' ')[1]?.toLowerCase() ?? '')
+            )
+          : seenKeys.has(k);
+      if (!alreadyHasSameCcyMacro) {
+        merged.push(def);
+      }
+    }
+
+    const sorted = merged.sort((a, b) => a.timestampMs - b.timestampMs);
+    if (currencyFilter === 'ALL') return sorted;
+    return sorted.filter((e) => {
+      const c = e.currency.toUpperCase();
+      if (currencyFilter === 'OIL') return c === 'OIL' || /crude|oil|opec|eia/i.test(e.title);
+      if (currencyFilter === 'XAU') return c === 'XAU' || /gold|xau|spdr/i.test(e.title);
+      if (currencyFilter === 'CRYPTO') return c === 'CRYPTO' || /btc|eth|crypto|etf|expiry/i.test(e.title);
+      return c === currencyFilter;
+    });
+  }, [payload?.events, nowMs, currencyFilter]);
 
   const renderEventCard = (ev: EnrichedCalendarEvent) => {
     const isExpanded = expandedIds.has(ev.id);
@@ -560,7 +616,7 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
           </span>
 
           <span className="flex-1 min-w-0 text-[12px] font-semibold text-[#0F172A] leading-tight">
-            {ev.title}
+            {translateEventTitleHi(ev.title, ev.currency)}
           </span>
 
           <span className="hidden md:inline-flex items-center gap-2 font-mono-tabular text-[11px] text-slate-500 whitespace-nowrap shrink-0">
@@ -798,11 +854,30 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
             <span className="text-slate-700">{upcomingEvents.length}</span>
           </div>
         </div>
+        <div className="mx-auto w-full max-w-5xl px-3 sm:px-6 pb-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          {(['ALL', 'USD', 'EUR', 'GBP', 'JPY', 'XAU', 'OIL', 'CRYPTO'] as const).map((ccy) => {
+            const active = currencyFilter === ccy;
+            return (
+              <button
+                key={ccy}
+                type="button"
+                onClick={() => setCurrencyFilter(ccy)}
+                className={`min-h-[28px] px-2.5 rounded-md text-[10.5px] font-bold whitespace-nowrap shrink-0 border cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-[#111827] text-white border-[#111827]'
+                    : 'bg-[#FFFFFF] text-[#475569] border-[#E5E7EB] hover:bg-slate-50'
+                }`}
+              >
+                {ccy === 'ALL' ? 'सभी' : ccy}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Scrollable Pure-White Collapsible Hindi AI News Stream */}
       <div className="vp-touch-scroll flex-1 min-h-0 overflow-y-auto bg-[#FFFFFF]">
-        <div className="mx-auto w-full max-w-5xl px-3 sm:px-6 py-2.5 pb-24 space-y-1.5">
+        <div className="mx-auto w-full max-w-5xl px-3 sm:px-6 py-2.5 pb-32 space-y-1.5">
           <section aria-label="Live and Upcoming Events" className="space-y-1.5">
             {upcomingEvents.map((ev) => renderEventCard(ev))}
           </section>

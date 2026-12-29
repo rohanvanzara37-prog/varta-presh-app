@@ -4905,6 +4905,118 @@ Return ONLY valid raw JSON with these 3 short everyday spoken Devanagari Hindi (
     res.json(fallback);
   });
 
+  app.post('/api/ai-sniper-deep-scan', async (req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      res.status(503).json({
+        error: 'Gemini API कुंजी सेट नहीं है। कृपया Settings > Secrets में GEMINI_API_KEY जांचें।',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const symbol = String(body.symbol ?? 'XAUUSD').slice(0, 20);
+    const livePrice = Number(body.livePrice ?? 0);
+    const grade = String(body.grade ?? 'C').slice(0, 5);
+    const verdict = String(body.verdict ?? 'WAIT').slice(0, 20);
+    const scorePct = Math.max(0, Math.min(100, Math.round(Number(body.scorePct ?? 0))));
+    const buyersPct = Math.max(0, Math.min(100, Math.round(Number(body.buyersPct ?? 50))));
+    const sellersPct = 100 - buyersPct;
+    const mtfSummary = String(body.mtfSummary ?? '').slice(0, 160);
+    const sessionLabel = String(body.sessionLabel ?? '').slice(0, 80);
+    const dxySummary = String(body.dxySummary ?? '').slice(0, 120);
+    const srSummary = String(body.srSummary ?? '').slice(0, 160);
+    const orderflowSummary = String(body.orderflowSummary ?? '').slice(0, 160);
+    const gatesSummary = String(body.gatesSummary ?? '').slice(0, 400);
+    const planSummary = String(body.planSummary ?? 'अभी कोई कन्फर्म एंट्री प्लान नहीं है (WAIT)').slice(0, 200);
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const prompt = `Live institutional scan snapshot for ${symbol}:
+- Exact Live Price: ${Number.isFinite(livePrice) && livePrice > 0 ? livePrice : 'N/A'}
+- Engine Verdict: ${verdict} | Grade: ${grade} | Unified Confluence Score: ${scorePct}/100%
+- Exact Orderflow: Buyers ${buyersPct}% / Sellers ${sellersPct}% (${orderflowSummary})
+- MTF Sync: ${mtfSummary}
+- Session & Cycle: ${sessionLabel}
+- DXY & Strength: ${dxySummary}
+- Support / Resistance: ${srSummary}
+- 10 Critical Gates: ${gatesSummary}
+- Execution Plan: ${planSummary}
+
+Return strict JSON with 4 concise, crisp, everyday spoken Hindi (Devanagari script) fields.
+STRICT CONSISTENCY RULE: Quote ONLY ${scorePct}/100% as the score (never use /10 or /105) and exact ${buyersPct}% Buyers / ${sellersPct}% Sellers:
+- "verdictHi": 1 short decisive headline matching the engine verdict (${verdict})
+- "summaryHi": 2 sentences summarizing why smart money is buying, selling, or waiting right now
+- "keyRiskHi": 1 short sentence warning about the biggest trap/risk right now (news, liquidity sweep, or fakeout)
+- "actionPlanHi": 1 clear actionable step referencing the exact levels or waiting condition`;
+
+      const interaction = await Promise.race([
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: prompt,
+          system_instruction:
+            'You are a disciplined institutional trading analyst replying ONLY in natural, simple spoken Devanagari Hindi. Keep natural trading terms like BUY, SELL, WAIT, Entry, SL, TP1, TP2, BOS, CHoCH, OB, FVG, DXY, CVD, RR. Never contradict the provided X/100% score, live price, or buyers/sellers %. Never invent prices or advise chasing a trade when the engine verdict is WAIT.',
+          generation_config: { thinking_level: 'low' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                verdictHi: { type: 'string' },
+                summaryHi: { type: 'string' },
+                keyRiskHi: { type: 'string' },
+                actionPlanHi: { type: 'string' },
+              },
+              required: ['verdictHi', 'summaryHi', 'keyRiskHi', 'actionPlanHi'],
+            },
+          },
+          store: false,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('sniper_deep_scan_timeout')), 22000)
+        ),
+      ]);
+
+      const rawText = (interaction.output_text ?? '').trim();
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        res.status(502).json({ error: 'AI स्कैन से सही जवाब नहीं मिला, दोबारा कोशिश करें।' });
+        return;
+      }
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        verdictHi?: string;
+        summaryHi?: string;
+        keyRiskHi?: string;
+        actionPlanHi?: string;
+      };
+      res.json({
+        verdictHi: String(parsed.verdictHi ?? '').trim().slice(0, 140),
+        summaryHi: String(parsed.summaryHi ?? '').trim().slice(0, 360),
+        keyRiskHi: String(parsed.keyRiskHi ?? '').trim().slice(0, 220),
+        actionPlanHi: String(parsed.actionPlanHi ?? '').trim().slice(0, 240),
+        poweredByGemini: true,
+        model: 'gemini-helium',
+        generatedAt: Date.now(),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI deep scan failed';
+      const isAuthErr = /API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(msg);
+      const isQuotaErr = /RESOURCE_EXHAUSTED|429/i.test(msg);
+      res.status(isAuthErr ? 403 : isQuotaErr ? 429 : 502).json({
+        error: isAuthErr
+          ? 'Gemini API कुंजी अमान्य है — Settings > Secrets में जांचें।'
+          : isQuotaErr
+            ? 'AI कोटा अस्थायी रूप से पूरा हो गया है — थोड़ी देर बाद कोशिश करें।'
+            : 'लाइव AI डीप स्कैन अभी उपलब्ध नहीं है, कृपया फिर कोशिश करें।',
+      });
+    }
+  });
+
   const privacyPolicyHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>

@@ -13,6 +13,8 @@ import {
   where,
 } from 'firebase/firestore';
 import { FullAnalysisView } from './components/FullAnalysisView';
+import { CandleXrayPanel } from './components/CandleXrayPanel';
+import { MarketDataProvider } from './context/MarketDataContext';
 import { BottomNavBar } from './components/BottomNavBar';
 import { DemoAccountDrawer } from './components/DemoAccountDrawer';
 import { ForexMarketView } from './components/ForexMarketView';
@@ -93,6 +95,7 @@ import {
   sendPushNotification,
   type PushPermissionState,
 } from './utils/pushNotifications';
+import { recordDailyStopLossHit } from './utils/primeXbtSyncStore';
 
 const STORAGE_KEYS = {
   palette: 'vp_active_palette_v3',
@@ -956,6 +959,7 @@ export default function App() {
         const partialRows: DemoClosedTrade[] = [];
         let partialRealized = 0;
         let anyTpHit = false;
+        let slHitsThisTick = 0;
         const nextPositionsAfterTp1 = updatedPositions.map((pos) => {
           const mid = prices[pos.symbol];
           if (!mid || !Number.isFinite(mid)) return pos;
@@ -994,6 +998,7 @@ export default function App() {
 
           if (hitTp || hitSl) {
             if (hitTp) anyTpHit = true;
+            else if (hitSl && !pos.breakevenTriggered) slHitsThisTick += 1;
             triggeredIds.add(pos.id);
           }
           return pos;
@@ -1001,6 +1006,12 @@ export default function App() {
 
         if (anyPosUpdated || triggeredIds.size > 0 || partialRows.length > 0) {
           mutated = true;
+          if (slHitsThisTick > 0) {
+            for (let k = 0; k < slHitsThisTick; k += 1) {
+              recordDailyStopLossHit();
+            }
+            window.dispatchEvent(new CustomEvent('tredaura-sl-guard-updated'));
+          }
           if (triggeredIds.size > 0 || partialRows.length > 0) {
             playTradeChime(anyTpHit ? 'tp' : 'sl', nextAcct.propShield.soundEnabled);
             triggerHaptic(anyTpHit ? [20, 40, 20] : 40, nextAcct.propShield.hapticsEnabled);
@@ -1725,7 +1736,8 @@ export default function App() {
 
   const isFixedViewportTab =
     (activeTab === 'terminal' && !activeMarketAsset) ||
-    activeTab === 'analysis' ||
+    activeTab === 'aiPro' ||
+    activeTab === 'xray' ||
     activeTab === 'news';
 
   return (
@@ -1797,22 +1809,47 @@ export default function App() {
         </div>
       )}
 
+      <MarketDataProvider
+        activeSymbol={activeDemoSymbol}
+        onSelectSymbol={(sym) => {
+          const tvMap: Partial<Record<SmcSymbol, string>> = {
+            XAUUSD: 'OANDA:XAUUSD',
+            BTCUSDT: 'BINANCE:BTCUSDT',
+            XAGUSD: 'OANDA:XAGUSD',
+            USOIL: 'TVC:USOIL',
+            EURUSD: 'FX:EURUSD',
+            GBPUSD: 'FX:GBPUSD',
+            ETHUSDT: 'BINANCE:ETHUSDT',
+            SOLUSDT: 'BINANCE:SOLUSDT',
+          };
+          const tv = tvMap[sym];
+          if (tv) handleSelectMarketSymbol(tv);
+        }}
+        livePrices={liveSymbolPrices}
+        whaleFlow={liveStoreSnap.whaleFlow}
+        orderbookWalls={liveStoreSnap.orderbookWalls}
+        dxyPrice={liveStoreSnap.dxyPrice}
+        dxyChangePct={liveStoreSnap.dxyChangePct}
+      >
       <main
         className={
           (activeTab === 'terminal' && !activeMarketAsset) ||
-          activeTab === 'analysis'
+          activeTab === 'aiPro' ||
+          activeTab === 'xray'
             ? 'flex-1 min-h-0 w-full mx-auto max-w-7xl px-1.5 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-clip flex flex-col'
             : activeTab === 'news'
               ? 'flex-1 min-h-0 w-full mx-auto max-w-7xl px-2 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-clip flex flex-col'
               : 'mx-auto max-w-7xl px-2 sm:px-5 pt-2.5 pb-20 md:pb-6 overflow-x-clip'
         }
       >
-        {/* All 3 bottom tabs stay permanently mounted in DOM for 0ms instant switching */}
-        <div className={activeTab === 'analysis' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>
+        {/* All 4 bottom tabs stay permanently mounted in DOM for 0ms instant switching */}
+        <div className={activeTab === 'aiPro' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>
           <FullAnalysisView
             activeSymbol={activeDemoSymbol}
             liveSymbolPrices={liveSymbolPrices}
             whaleFlow={liveStoreSnap.whaleFlow}
+            dxyPrice={liveStoreSnap.dxyPrice}
+            dxyChangePct={liveStoreSnap.dxyChangePct}
             walletBalance={demoMetrics.equity > 0 ? demoMetrics.equity : demoAccount.balance}
             onSelectSymbol={(sym) => {
               const tvMap: Partial<Record<SmcSymbol, string>> = {
@@ -1831,6 +1868,31 @@ export default function App() {
             onNavigateTab={(tab) => {
               if (tab === 'terminal') setAiSignalsUnlocked(true);
               handleSelectTab(tab);
+            }}
+          />
+        </div>
+
+        <div className={activeTab === 'xray' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>
+          <CandleXrayPanel
+            activeSymbol={activeDemoSymbol}
+            liveSymbolPrices={liveSymbolPrices}
+            whaleFlow={liveStoreSnap.whaleFlow}
+            orderbookWalls={liveStoreSnap.orderbookWalls}
+            walletBalance={demoMetrics.equity > 0 ? demoMetrics.equity : demoAccount.balance}
+            demoHistory={demoAccount.history}
+            onSelectSymbol={(sym) => {
+              const tvMap: Partial<Record<SmcSymbol, string>> = {
+                XAUUSD: 'OANDA:XAUUSD',
+                BTCUSDT: 'BINANCE:BTCUSDT',
+                XAGUSD: 'OANDA:XAGUSD',
+                USOIL: 'TVC:USOIL',
+                EURUSD: 'FX:EURUSD',
+                GBPUSD: 'FX:GBPUSD',
+                ETHUSDT: 'BINANCE:ETHUSDT',
+                SOLUSDT: 'BINANCE:SOLUSDT',
+              };
+              const tv = tvMap[sym];
+              if (tv) handleSelectMarketSymbol(tv);
             }}
           />
         </div>
@@ -1907,6 +1969,7 @@ export default function App() {
           <NewsTerminalView themeMode={themeMode} livePrices={liveSymbolPrices} />
         </div>
       </main>
+      </MarketDataProvider>
 
       <DemoAccountDrawer
         isOpen={demoDrawerOpen}

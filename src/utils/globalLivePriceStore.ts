@@ -753,8 +753,8 @@ export async function fetchBybitCandles(
     retCode?: number;
     result?: { list?: Array<[string, string, string, string, string, string, string]> };
   }>(
-    `https://api.bybit.com/v5/market/kline?category=spot&symbol=${bybitSym}&interval=${ivMap[interval]}&limit=${Math.min(200, Math.max(20, limit))}`,
-    4500
+    `https://api.bybit.com/v5/market/kline?category=spot&symbol=${bybitSym}&interval=${ivMap[interval]}&limit=${Math.min(1000, Math.max(20, limit))}`,
+    5500
   );
   const rows = res?.retCode === 0 ? res.result?.list : undefined;
   if (Array.isArray(rows) && rows.length > 0) {
