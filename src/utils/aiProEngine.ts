@@ -8,6 +8,20 @@ import {
   buildHindiIndicatorForecast,
   type HindiIndicatorForecast,
 } from './hindiIndicatorForecast';
+import {
+  detectRetailTrap,
+  detectSmartMoneyAbsorption,
+  detectSmtDivergence,
+  evalDxyFilter,
+  type DxyFilterResult,
+  type RetailTrapSignal,
+  type SmartMoneyAbsorptionSignal,
+  type SmtDivergenceSignal,
+} from './smcConfluenceEngine';
+import {
+  runAPlusSniperEngine,
+  type APlusSniperOutput,
+} from './aPlusSniperEngine';
 
 export type AiProVerdict = 'BUY' | 'SELL' | 'WAIT';
 export type TrendBias = 'BULLISH' | 'BEARISH' | 'NEUTRAL';
@@ -55,8 +69,15 @@ export interface AiProOutput {
     htf4hOk: boolean;
     emaOk: boolean;
     vwapOk: boolean;
-    volOk: boolean;
+    dxyOk: boolean;
   };
+  confluenceCount: number;
+  retailTrap: RetailTrapSignal;
+  absorption: SmartMoneyAbsorptionSignal;
+  smtDivergence: SmtDivergenceSignal;
+  dxyFilter: DxyFilterResult;
+  sniperBannerText: string;
+  aPlusSniper: APlusSniperOutput;
   sniperEntry: number;
   sl: number;
   tp1: number;
@@ -146,26 +167,10 @@ function evalTrendBias(bars: QuantCandle[]): TrendBias {
 
 function computeSafeLot(symbol: SmcSymbol, walletBalance: number, riskUsd: number, slDist: number): number {
   const safeBal = Math.max(0, Number.isFinite(walletBalance) ? walletBalance : 0);
-  if (safeBal < 25 || riskUsd < 0.35) return 0.01;
+  if (safeBal <= 100 || slDist <= 0 || riskUsd <= 0) return 0.01;
   const contract = DEMO_SYMBOL_SPECS[symbol]?.contractSize ?? 1;
-  const walletScaledLot =
-    symbol === 'XAUUSD'
-      ? riskUsd / 112
-      : symbol === 'BTCUSDT'
-        ? riskUsd / 1200
-        : symbol === 'ETHUSDT'
-          ? riskUsd / 90
-          : symbol === 'SOLUSDT'
-            ? riskUsd / 35
-            : riskUsd / Math.max(1e-6, Math.max(0.01, slDist) * contract);
-  const slCapLot = slDist > 0 ? riskUsd / Math.max(1e-6, slDist * contract) : walletScaledLot;
-  const resolved =
-    symbol === 'XAUUSD'
-      ? Math.max(slCapLot, walletScaledLot)
-      : slCapLot >= 0.01
-        ? slCapLot
-        : walletScaledLot;
-  return clamp(Number(resolved.toFixed(2)), 0.01, 5.0);
+  const raw = riskUsd / Math.max(1e-6, slDist * contract);
+  return clamp(Number(raw.toFixed(2)), 0.01, 5.0);
 }
 
 /**
@@ -181,8 +186,10 @@ export function runAiProEngine(params: {
   candles15m: QuantCandle[];
   candles1h: QuantCandle[];
   candles4h: QuantCandle[];
+  correlatedCandles15m?: QuantCandle[];
   liveSpot: number | null;
   dxyPrice?: number | null;
+  dxyChangePct?: number;
   whaleFlow?: WhaleFlowSnapshot | null;
   walletBalance: number;
 }): AiProOutput {
@@ -192,8 +199,10 @@ export function runAiProEngine(params: {
     candles15m,
     candles1h,
     candles4h,
+    correlatedCandles15m,
     liveSpot,
     dxyPrice = null,
+    dxyChangePct = 0,
     whaleFlow = null,
     walletBalance,
   } = params;
@@ -233,14 +242,20 @@ export function runAiProEngine(params: {
   const curVol = Math.max(1, valid15m.at(-1)?.volume ?? 1);
   const volRatio = avgVol > 0 ? curVol / avgVol : 1;
 
-  // Strict 5M + 15M + 1H Trend-Following Alignment Lock
+  // Real Institutional Confluences: Retail Trap, Smart Money Absorption, SMT Divergence & DXY Filter
+  const retailTrap = detectRetailTrap(valid15m, valid1h, prec);
+  const absorption = detectSmartMoneyAbsorption(valid15m);
+  const smtDivergence = detectSmtDivergence(symbol, valid15m, correlatedCandles15m);
+
+  // 7-Factor Alignment Gate (5M, 15M, 1H, 4H, EMA, VWAP, DXY)
   const bull5m = tf5m === 'BULLISH';
   const bull15m = tf15m === 'BULLISH';
   const bull1h = tf1h === 'BULLISH';
   const bull4h = tf4h === 'BULLISH';
   const bullEma = hasData && ema20 > ema50;
   const bullVwap = hasData && spot >= avwap;
-  const volOk = hasData && volRatio >= 1.05;
+  const dxyForBuy = evalDxyFilter(dxyPrice, dxyChangePct, 'BUY');
+  const dxyForSell = evalDxyFilter(dxyPrice, dxyChangePct, 'SELL');
 
   const bear5m = tf5m === 'BEARISH';
   const bear15m = tf15m === 'BEARISH';
@@ -249,15 +264,35 @@ export function runAiProEngine(params: {
   const bearEma = hasData && ema20 < ema50;
   const bearVwap = hasData && spot <= avwap;
 
-  const allBull = !isWeekendClosed && bull5m && bull15m && bull1h && bullEma && bullVwap && volOk;
-  const allBear = !isWeekendClosed && bear5m && bear15m && bear1h && bearEma && bearVwap && volOk;
+  const bullScore = [
+    bull5m,
+    bull15m,
+    bull1h,
+    bull4h,
+    bullEma,
+    bullVwap,
+    dxyForBuy.okForTradeSide,
+  ].filter(Boolean).length;
+  const bearScore = [
+    bear5m,
+    bear15m,
+    bear1h,
+    bear4h,
+    bearEma,
+    bearVwap,
+    dxyForSell.okForTradeSide,
+  ].filter(Boolean).length;
 
-  const verdict: AiProVerdict = allBull ? 'BUY' : allBear ? 'SELL' : 'WAIT';
+  // Strict >= 5/7 Confluence Gate — NEVER force a weak setup
+  const verdict: AiProVerdict =
+    !hasData || isWeekendClosed
+      ? 'WAIT'
+      : bullScore >= 5 && bullScore > bearScore
+        ? 'BUY'
+        : bearScore >= 5 && bearScore > bullScore
+          ? 'SELL'
+          : 'WAIT';
 
-  const bullScore = [bull5m, bull15m, bull1h, bull4h, bullEma, bullVwap, volOk].filter(Boolean).length;
-  const bearScore = [bear5m, bear15m, bear1h, bear4h, bearEma, bearVwap, volOk].filter(Boolean).length;
-
-  // Planned orientation follows strictly aligned side (never counter-trend!)
   const tradeSide: 'BUY' | 'SELL' =
     verdict === 'BUY'
       ? 'BUY'
@@ -266,6 +301,8 @@ export function runAiProEngine(params: {
         : bullScore >= bearScore
           ? 'BUY'
           : 'SELL';
+
+  const dxyFilter = tradeSide === 'BUY' ? dxyForBuy : dxyForSell;
 
   const alignChecks =
     tradeSide === 'BUY'
@@ -276,7 +313,7 @@ export function runAiProEngine(params: {
           htf4hOk: bull4h,
           emaOk: bullEma,
           vwapOk: bullVwap,
-          volOk,
+          dxyOk: dxyForBuy.okForTradeSide,
         }
       : {
           htf5mOk: bear5m,
@@ -285,24 +322,24 @@ export function runAiProEngine(params: {
           htf4hOk: bear4h,
           emaOk: bearEma,
           vwapOk: bearVwap,
-          volOk,
+          dxyOk: dxyForSell.okForTradeSide,
         };
 
-  const coreAlignedCount = [
-    alignChecks.htf5mOk,
-    alignChecks.htf15mOk,
-    alignChecks.htf1hOk,
-    alignChecks.emaOk,
-    alignChecks.vwapOk,
-    alignChecks.volOk,
-  ].filter(Boolean).length;
-  const passedCount = Object.values(alignChecks).filter(Boolean).length;
+  const confluenceCount = Object.values(alignChecks).filter(Boolean).length;
+  const sniperBannerText = isWeekendClosed
+    ? 'MARKET CLOSED — आज लाइव Crypto देखें'
+    : verdict === 'BUY'
+      ? `SNIPER BUY (${confluenceCount}/7 कॉन्फ्लुएंस मिले)`
+      : verdict === 'SELL'
+        ? `SNIPER SELL (${confluenceCount}/7 कॉन्फ्लुएंस मिले)`
+        : 'NO TRADE — WAIT FOR LIQUIDITY SWEEP';
+
   const confidencePct = !hasData || isWeekendClosed
     ? 0
     : clamp(
         verdict !== 'WAIT'
-          ? 76 + Math.min(20, Math.round((volRatio - 1) * 28) + (alignChecks.htf4hOk ? 10 : 4))
-          : Math.round((coreAlignedCount / 6) * 68),
+          ? Math.min(96, 62 + confluenceCount * 4 + (retailTrap.active ? 5 : 0) + (smtDivergence.type !== 'NONE' ? 5 : 0))
+          : Math.round((confluenceCount / 7) * 62),
         0,
         96
       );
@@ -327,7 +364,7 @@ export function runAiProEngine(params: {
   const riskUsd = Math.floor(safeBalance * 1.5 + 1e-9) / 100;
   const safeLotSize = computeSafeLot(symbol, safeBalance, riskUsd, Math.abs(sniperEntry - sl));
 
-  // Real Candle X-Ray computation (shared with Candle X-Ray tab)
+  // Real Candle X-Ray computation FIRST so Orderflow Lock (>62%) reads the exact live Buyers/Sellers %
   const xRay = runCandleXrayEngine({
     symbol,
     precision: prec,
@@ -339,24 +376,56 @@ export function runAiProEngine(params: {
     tp1,
     atr,
     newsAlert: false,
-    isChoppy: verdict === 'WAIT' && passedCount <= 3,
-    masterCanExecute: verdict !== 'WAIT',
+    isChoppy: verdict === 'WAIT' && confluenceCount <= 3,
+    masterCanExecute: false,
     whaleFlow,
   });
 
+  // Single Ultra-Strict 4/4 A+ Sniper Entry Engine (exact live orderflow & OHLCV)
+  const liveBuyersPct = whaleFlow ? whaleFlow.buyersPct : xRay.buyersPct;
+  const liveSellersPct = 100 - liveBuyersPct;
+  const aPlusSniper = runAPlusSniperEngine({
+    candles15m: valid15m,
+    candles1h: valid1h,
+    liveSpot: effectiveSpot,
+    buyersPct: liveBuyersPct,
+    sellersPct: liveSellersPct,
+    prec,
+    isWeekendClosed,
+  });
+
+  // Lock final verdict & execution levels strictly to 4/4 A+ Sniper Engine
+  const finalVerdict: AiProVerdict = aPlusSniper.isLocked && aPlusSniper.direction !== 'NONE'
+    ? aPlusSniper.direction
+    : 'WAIT';
+  const finalTradeSide: 'BUY' | 'SELL' = aPlusSniper.direction !== 'NONE'
+    ? aPlusSniper.direction
+    : tradeSide;
+  const finalEntry = aPlusSniper.entryPrice > 0 ? aPlusSniper.entryPrice : sniperEntry;
+  const finalSl = aPlusSniper.stopLoss > 0 ? aPlusSniper.stopLoss : sl;
+  const finalTp1 = aPlusSniper.tp1 > 0 ? aPlusSniper.tp1 : tp1;
+  const finalTp2 = aPlusSniper.tp2 > 0 ? aPlusSniper.tp2 : tp2;
+  const finalLotSize = computeSafeLot(symbol, safeBalance, riskUsd, Math.abs(finalEntry - finalSl));
+  const finalBannerText = aPlusSniper.headline;
+  const finalConfidencePct = isWeekendClosed || !hasData
+    ? 0
+    : aPlusSniper.isLocked
+      ? 96
+      : Math.round((aPlusSniper.lockedCount / 4) * 60);
+
   const recentSlice = valid15m.slice(-30);
-  const localSup = recentSlice.length > 0 ? Math.min(...recentSlice.map((b) => b.low)) : sl;
-  const localRes = recentSlice.length > 0 ? Math.max(...recentSlice.map((b) => b.high)) : tp1;
+  const localSup = recentSlice.length > 0 ? Math.min(...recentSlice.map((b) => b.low)) : finalSl;
+  const localRes = recentSlice.length > 0 ? Math.max(...recentSlice.map((b) => b.high)) : finalTp1;
 
   const hindiForecast = buildHindiIndicatorForecast({
     xRay,
     precision: prec,
     liveSpot: effectiveSpot,
-    tradeSide,
-    masterAction: verdict,
-    sniperEntry,
-    sl,
-    tp1,
+    tradeSide: finalTradeSide,
+    masterAction: finalVerdict,
+    sniperEntry: finalEntry,
+    sl: finalSl,
+    tp1: finalTp1,
     tf1h,
     tf4h,
     support: localSup,
@@ -364,34 +433,13 @@ export function runAiProEngine(params: {
     isWeekendClosed,
   });
 
-  const fmt = (v: number) => (v > 0 ? v.toFixed(prec) : '--');
-  const dxyStr = dxyPrice && Number.isFinite(dxyPrice) ? ` · DXY ${dxyPrice.toFixed(2)}` : '';
-  let marketMoveHi: string;
-  let entryTimingHi: string;
-  let exitRuleHi: string;
-
-  if (isWeekendClosed) {
-    marketMoveHi = `शनिवार/रविवार होने से यह बाज़ार अभी बंद है। आखिरी भाव ${fmt(spot)} पर रुका है।`;
-    entryTimingHi = 'अभी कोई नया सौदा न खोलें — लाइव Crypto (BTC/USDT, ETH/USDT, SOL/USDT) देखें।';
-    exitRuleHi = 'सोमवार बाज़ार खुलने पर नया Stop Loss और Target तय करें।';
-  } else if (!hasData) {
-    marketMoveHi = 'लाइव कैंडल्स और असली बाज़ार भाव जुड़ रहे हैं...';
-    entryTimingHi = 'डेटा पूरा लोड होते ही सटीक एंट्री का समय यहाँ दिखेगा।';
-    exitRuleHi = 'एंट्री से पहले Stop Loss और Target दोनों लॉक रखना ज़रूरी है।';
-  } else if (verdict === 'BUY') {
-    marketMoveHi = `5M, 15M व 1H तीनों ट्रेंड ऊपर हैं, भाव ${fmt(spot)} Anchored VWAP (${fmt(avwap)}) और POC (${fmt(xRay.volumeProfile.poc)}) के ऊपर है — खरीदार ${xRay.buyersPct}% हावी${dxyStr}।`;
-    entryTimingHi = `तीनों टाइमफ्रेम एक साथ ऊपर हैं! 15M कैंडल ${fmt(sniperEntry)} के ऊपर बंद हो तो ${safeLotSize.toFixed(2)} Lot से BUY लें (रिस्क $${riskUsd.toFixed(2)})।`;
-    exitRuleHi = `Stop Loss ${fmt(sl)} (नीचे) रखें। Target 1 (${fmt(tp1)}) पर 50% प्रॉफिट निकालकर SL एंट्री (${fmt(sniperEntry)}) पर लाएं और बाकी ${fmt(tp2)} तक ट्रेल करें।`;
-  } else if (verdict === 'SELL') {
-    marketMoveHi = `5M, 15M व 1H तीनों ट्रेंड नीचे हैं, भाव ${fmt(spot)} Anchored VWAP (${fmt(avwap)}) और POC (${fmt(xRay.volumeProfile.poc)}) के नीचे है — बिकवाल ${xRay.sellersPct}% हावी${dxyStr}।`;
-    entryTimingHi = `तीनों टाइमफ्रेम एक साथ नीचे हैं! 15M कैंडल ${fmt(sniperEntry)} के नीचे बंद हो तो ${safeLotSize.toFixed(2)} Lot से SELL लें (रिस्क $${riskUsd.toFixed(2)})।`;
-    exitRuleHi = `Stop Loss ${fmt(sl)} (ऊपर) रखें। Target 1 (${fmt(tp1)}) पर 50% प्रॉफिट निकालकर SL एंट्री (${fmt(sniperEntry)}) पर लाएं और बाकी ${fmt(tp2)} तक ट्रेल करें।`;
-  } else {
-    const posStr = spot >= avwap ? 'Anchored VWAP के ऊपर' : 'Anchored VWAP के नीचे';
-    marketMoveHi = `अभी भाव ${fmt(spot)} ${posStr} है, पर 5M/15M/1H तीनों एक साथ (${passedCount}/7) नहीं मिले हैं — खरीदार ${xRay.buyersPct}% vs बिकवाल ${xRay.sellersPct}%, POC ${fmt(xRay.volumeProfile.poc)}${dxyStr}।`;
-    entryTimingHi = `अभी पीछा न करें। जब ${fmt(sniperEntry)} के पास आकर 5M+15M+1H एक दिशा में हों और वॉल्यूम 1.05x+ बढ़े, तभी ${tradeSide} करें (${safeLotSize.toFixed(2)} Lot, रिस्क $${riskUsd.toFixed(2)})।`;
-    exitRuleHi = `अगर ट्रेड बने तो Stop Loss ${fmt(sl)} पर रखें, Target 1 (${fmt(tp1)}) पर 50% बुक करके SL एंट्री पर ले आएं और बाकी ${fmt(tp2)} तक जाने दें।`;
-  }
+  const marketMoveHi = aPlusSniper.sublineHi;
+  const entryTimingHi = aPlusSniper.isLocked
+    ? `एंट्री ज़ोन ${aPlusSniper.zoneLow.toFixed(prec)}–${aPlusSniper.zoneHigh.toFixed(prec)} लॉक है! ${finalLotSize.toFixed(2)} Lot से ${finalTradeSide} लें (रिस्क $${riskUsd.toFixed(2)})।`
+    : 'जब तक चारों A+ शर्तें [✓] न हों, कोई नया सौदा बिल्कुल न खोलें।';
+  const exitRuleHi = aPlusSniper.isLocked
+    ? `Stop Loss ${finalSl.toFixed(prec)}, TP1 (1:2) ${finalTp1.toFixed(prec)} पर 50% बुक करके SL एंट्री पर लाएं, और बाकी TP2 (1:3) ${finalTp2.toFixed(prec)} तक ट्रेल करें।`
+    : 'A+ सेटअप लॉक होते ही सटीक SL, TP1 (1:2) और TP2 (1:3) यहाँ सक्रिय होंगे।';
 
   return {
     symbol,
@@ -400,9 +448,9 @@ export function runAiProEngine(params: {
     dxyPrice,
     hasData,
     isWeekendClosed,
-    verdict,
-    tradeSide,
-    confidencePct,
+    verdict: finalVerdict,
+    tradeSide: finalTradeSide,
+    confidencePct: finalConfidencePct,
     tf5m,
     tf15m,
     tf1h,
@@ -414,14 +462,21 @@ export function runAiProEngine(params: {
     rsi14: xRay.rsi14,
     atr,
     alignChecks,
-    sniperEntry,
-    sl,
-    tp1,
-    tp2,
+    confluenceCount,
+    retailTrap,
+    absorption,
+    smtDivergence,
+    dxyFilter,
+    sniperBannerText: finalBannerText,
+    aPlusSniper,
+    sniperEntry: finalEntry,
+    sl: finalSl,
+    tp1: finalTp1,
+    tp2: finalTp2,
     rrLabel: '1:3.0',
     walletBalance: safeBalance,
     riskUsd,
-    safeLotSize,
+    safeLotSize: finalLotSize,
     marketMoveHi,
     entryTimingHi,
     exitRuleHi,

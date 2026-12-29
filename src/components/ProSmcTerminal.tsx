@@ -140,7 +140,11 @@ import {
   getMarketStatusInfo,
   isMarketOpenForSymbol,
 } from '../utils/marketHours';
-import { subscribeLiveStore } from '../utils/globalLivePriceStore';
+import {
+  subscribeLiveStore,
+  type FeedStatusBadge,
+  type OrderbookWallsSnapshot,
+} from '../utils/globalLivePriceStore';
 
 const EMPTY_CHART_AUTO_DRAWINGS: AutoDrawingItem[] = [];
 
@@ -1076,6 +1080,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const [showSweepFibZone, setShowSweepFibZone] = useState(() => Boolean(initInd.showSweepFibZone));
   const [showLiquidityHeatmap, setShowLiquidityHeatmap] = useState(() => Boolean(initInd.showLiquidityHeatmap));
   const [showSmtMidnight, setShowSmtMidnight] = useState(() => Boolean(initInd.showSmtMidnight));
+  const [showOrderbookWalls, setShowOrderbookWalls] = useState(() =>
+    Boolean((initInd as Record<string, unknown>).showOrderbookWalls)
+  );
+  const [liveOrderbookWalls, setLiveOrderbookWalls] = useState<OrderbookWallsSnapshot | null>(null);
+  const [liveFeedBadge, setLiveFeedBadge] = useState<FeedStatusBadge>('LIVE');
   const [smtCorrCandles, setSmtCorrCandles] = useState<TerminalCandle[]>([]);
   const [smtCorrLabel, setSmtCorrLabel] = useState<string>('');
   const [fxMenuOpen, setFxMenuOpen] = useState(false);
@@ -1108,7 +1117,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   } | null>(null);
   const [pendingTrendPoint, setPendingTrendPoint] = useState<{ t1: UTCTimestamp; p1: number } | null>(null);
   const [bottomDrawMenuOpen, setBottomDrawMenuOpen] = useState(false);
-  const [tradesStripTab, setTradesStripTab] = useState<'open' | 'limits' | null>(null);
+  const [tradesStripTab, setTradesStripTab] = useState<'open' | 'limits' | 'history' | null>(null);
   const [liveRsi, setLiveRsi] = useState<number | null>(null);
   const [quickOrderNote, setQuickOrderNote] = useState<string | null>(null);
   useEffect(() => {
@@ -1354,6 +1363,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
   const lastPriceLineBullRef = useRef<boolean | null>(null);
   const primaryPositionLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>>([]);
   const aiSetupLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>>([]);
+  const whaleWallLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick', Time>['createPriceLine']>>>([]);
   const [appliedAiPlan, setAppliedAiPlan] = useState<{
     symbol: SmcSymbol;
     side: 'BUY' | 'SELL';
@@ -1361,6 +1371,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     sl: number;
     tp1: number;
     tp2: number;
+    zoneLow?: number;
+    zoneHigh?: number;
   } | null>(null);
   const chartWrapRef = useRef<HTMLDivElement | null>(null);
   const chartApiRef = useRef<IChartApi | null>(null);
@@ -1536,6 +1548,8 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
         sl: number;
         tp1: number;
         tp2: number;
+        zoneLow?: number;
+        zoneHigh?: number;
       }>).detail;
       if (!detail || !Number.isFinite(detail.entry) || detail.entry <= 0) return;
       setAppliedAiPlan(detail);
@@ -3074,6 +3088,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
           showSweepFibZone,
           showLiquidityHeatmap,
           showSmtMidnight,
+          showOrderbookWalls,
         },
         indicatorSettings,
         drawings: sanitizeUserDrawingsList(userDrawings),
@@ -3116,6 +3131,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     showSweepFibZone,
     showLiquidityHeatmap,
     showSmtMidnight,
+    showOrderbookWalls,
   ]);
 
   useEffect(() => {
@@ -6036,6 +6052,69 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     [demoPositions, symbol]
   );
 
+  // Subscribe directly to live Orderbook Whale Walls (@depth20) & per-symbol FeedStatusBadge
+  useEffect(() => {
+    return subscribeLiveStore((snap) => {
+      setLiveOrderbookWalls(snap.orderbookWalls[symbol] ?? null);
+      setLiveFeedBadge(
+        !isMarketOpenForSymbol(symbol)
+          ? 'MARKET CLOSED'
+          : snap.feedStatus[symbol] ?? 'FEED DELAYED'
+      );
+    });
+  }, [symbol]);
+
+  // Draw live DOM Bid/Ask Whale Walls directly onto candle series when toggle is ON
+  useEffect(() => {
+    const series = candleSeriesRef.current;
+    if (!series) return;
+    for (const line of whaleWallLinesRef.current) {
+      try {
+        series.removePriceLine(line);
+      } catch {
+        // ignore stale line
+      }
+    }
+    whaleWallLinesRef.current = [];
+    if (!showOrderbookWalls || !liveOrderbookWalls) return;
+
+    const fmtWall = (usd: number) =>
+      usd >= 1_000_000 ? `$${(usd / 1_000_000).toFixed(2)}M` : `$${Math.round(usd / 1_000)}K`;
+
+    for (const b of liveOrderbookWalls.bids.slice(0, 2)) {
+      try {
+        whaleWallLinesRef.current.push(
+          series.createPriceLine({
+            price: b.price,
+            color: 'rgba(5, 150, 105, 0.8)',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: `BID WALL ${fmtWall(b.usd)}`,
+          })
+        );
+      } catch {
+        // ignore if disposed
+      }
+    }
+    for (const a of liveOrderbookWalls.asks.slice(0, 2)) {
+      try {
+        whaleWallLinesRef.current.push(
+          series.createPriceLine({
+            price: a.price,
+            color: 'rgba(225, 29, 72, 0.8)',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: `ASK WALL ${fmtWall(a.usd)}`,
+          })
+        );
+      } catch {
+        // ignore if disposed
+      }
+    }
+  }, [showOrderbookWalls, liveOrderbookWalls, symbol]);
+
   // Render bright 2px AI Trade Lines (AI Entry #FBBF24, Tight SL #FF2A5F, TP1 & TP2 #00FFA3) when AI Signals active
   useEffect(() => {
     const series = candleSeriesRef.current;
@@ -6061,28 +6140,54 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             price: matchingAppliedPlan.entry,
             color: '#2563EB',
             style: LineStyle.Solid,
-            title: `AI ${matchingAppliedPlan.side} ENTRY`,
+            title: `A+ ${matchingAppliedPlan.side} ENTRY`,
             axisLabel: true,
           },
+          ...(typeof matchingAppliedPlan.zoneHigh === 'number' &&
+          matchingAppliedPlan.zoneHigh > 0 &&
+          matchingAppliedPlan.zoneHigh !== matchingAppliedPlan.entry
+            ? [
+                {
+                  price: matchingAppliedPlan.zoneHigh,
+                  color: 'rgba(37, 99, 235, 0.55)',
+                  style: LineStyle.Dotted,
+                  title: 'ZONE HI',
+                  axisLabel: false,
+                },
+              ]
+            : []),
+          ...(typeof matchingAppliedPlan.zoneLow === 'number' &&
+          matchingAppliedPlan.zoneLow > 0 &&
+          matchingAppliedPlan.zoneLow !== matchingAppliedPlan.entry
+            ? [
+                {
+                  price: matchingAppliedPlan.zoneLow,
+                  color: 'rgba(37, 99, 235, 0.55)',
+                  style: LineStyle.Dotted,
+                  title: 'ZONE LO',
+                  axisLabel: false,
+                },
+              ]
+            : []),
           {
             price: matchingAppliedPlan.sl,
             color: '#E11D48',
             style: LineStyle.Dashed,
-            title: 'AI SL',
+            title: 'A+ SL',
             axisLabel: true,
           },
           {
             price: matchingAppliedPlan.tp1,
             color: '#059669',
             style: LineStyle.Dashed,
-            title: 'AI TP1',
+            title: 'TP1 (1:2)',
             axisLabel: true,
           },
           {
             price: matchingAppliedPlan.tp2,
             color: '#047857',
             style: LineStyle.Dotted,
-            title: 'AI TP2',
+            title: 'TP2 (1:3)',
             axisLabel: true,
           },
         ]
@@ -6904,53 +7009,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     const parsedLot = Number.parseFloat(customLotInput);
     const chosenLot = Number.isFinite(parsedLot) && parsedLot >= 0.01 ? Number(parsedLot.toFixed(2)) : Number(demoDefaultLot.toFixed(2));
     onChangeDemoDefaultLot?.(chosenLot);
-
-    // Attach immediate SL & TP so trade lines appear on the canvas right on execution
-    const spec = DEMO_SYMBOL_SPECS[symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-    const midPx = livePriceRef.current ?? livePrice ?? spec.defaultPrice;
-    const { bid, ask } = getBidAskPrices(symbol, midPx, { simMode });
-    const execPx = side === 'BUY' ? ask : bid;
-    const dirSign = side === 'BUY' ? 1 : -1;
-    const recentBars = fullCandlesRef.current.slice(-15);
-    let atrDist = Math.max(spec.spread * 10, execPx * 0.002);
-    if (recentBars.length >= 2) {
-      let trSum = 0;
-      let trCount = 0;
-      for (let i = 1; i < recentBars.length; i += 1) {
-        const cur = recentBars[i];
-        const prevC = recentBars[i - 1].close;
-        const tr = Math.max(cur.high - cur.low, Math.abs(cur.high - prevC), Math.abs(cur.low - prevC));
-        if (Number.isFinite(tr) && tr > 0) {
-          trSum += tr;
-          trCount += 1;
-        }
-      }
-      if (trCount > 0) {
-        atrDist = Math.max(spec.spread * 8, trSum / trCount);
-      }
-    }
-    const planMatches = appliedAiPlan && appliedAiPlan.symbol === symbol && appliedAiPlan.side === side;
-    const rawSl =
-      planMatches && appliedAiPlan.sl && (side === 'BUY' ? appliedAiPlan.sl < execPx : appliedAiPlan.sl > execPx)
-        ? appliedAiPlan.sl
-        : execPx - dirSign * (atrDist * 1.25);
-    const rawTp =
-      planMatches && appliedAiPlan.tp1 && (side === 'BUY' ? appliedAiPlan.tp1 > execPx : appliedAiPlan.tp1 < execPx)
-        ? appliedAiPlan.tp1
-        : execPx + dirSign * (atrDist * 2.5);
-    const orderSl = Number(Math.max(Math.pow(10, -spec.precision), rawSl).toFixed(spec.precision));
-    const orderTp = Number(Math.max(Math.pow(10, -spec.precision), rawTp).toFixed(spec.precision));
-
-    const err = onExecuteDemoOrder(symbol, side, chosenLot, {
-      executionPrice: execPx,
-      sl: orderSl,
-      tp: orderTp,
-    });
+    const err = onExecuteDemoOrder(symbol, side, chosenLot);
     if (err) {
       setQuickOrderNote(err);
     } else {
       setQuickOrderNote(null);
-      window.requestAnimationFrame(() => tradeOverlaySyncRef.current?.());
     }
   };
 
@@ -7185,6 +7248,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     (showSweepFibZone ? 1 : 0) +
     (showLiquidityHeatmap ? 1 : 0) +
     (showSmtMidnight ? 1 : 0) +
+    (showOrderbookWalls ? 1 : 0) +
     (showLuxAlgo ? 1 : 0) +
     (showMarketCipher ? 1 : 0) +
     (showCvdFootprint ? 1 : 0) +
@@ -7216,6 +7280,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     (showSweepFibZone ? 1 : 0) +
     (showLiquidityHeatmap ? 1 : 0) +
     (showSmtMidnight ? 1 : 0) +
+    (showOrderbookWalls ? 1 : 0) +
     (showSmcLite ? 1 : 0) +
     (showRsiDivergence ? 1 : 0) +
     (showKeyLevels ? 1 : 0) +
@@ -7235,6 +7300,7 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
     setShowSweepFibZone(false);
     setShowLiquidityHeatmap(false);
     setShowSmtMidnight(false);
+    setShowOrderbookWalls(false);
     setShowLuxAlgo(false);
     setShowMarketCipher(false);
     setShowVolumeProfile(false);
@@ -7424,14 +7490,22 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                     <ChevronDown className="h-3.5 w-3.5 text-slate-500 shrink-0" />
                   </button>
 
-                  {!marketStatus.isOpen && (
+                  {(!marketStatus.isOpen || liveFeedBadge === 'FEED DELAYED') && (
                     <span
-                      aria-label="Market status"
+                      aria-label="Market feed status"
                       title={marketStatus.badgeTooltip}
-                      className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 text-slate-600 px-2 py-0.5 text-[10px] sm:text-[11px] font-medium whitespace-nowrap shrink-0"
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] sm:text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                        !marketStatus.isOpen
+                          ? 'border-amber-200 bg-amber-50 text-amber-800'
+                          : 'border-rose-200 bg-rose-50 text-[#B91C1C]'
+                      }`}
                     >
-                      <span className="h-1.5 w-1.5 rounded-full shrink-0 bg-slate-400" />
-                      <span>{marketStatus.badgeShortText}</span>
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                          !marketStatus.isOpen ? 'bg-amber-500' : 'bg-[#E11D48]'
+                        }`}
+                      />
+                      <span>{!marketStatus.isOpen ? 'MARKET CLOSED' : 'FEED DELAYED'}</span>
                     </span>
                   )}
 
@@ -8998,8 +9072,33 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                         onToggle: () => setShowLiquidityHeatmap((v) => !v),
                       },
                       {
+                        id: 'ema-20-50',
+                        label: 'EMA 20 & 50',
+                        desc: 'Fast & medium trend exponential moving averages',
+                        active: showEma20 || showEma50,
+                        onToggle: () => {
+                          const next = !(showEma20 || showEma50);
+                          setShowEma20(next);
+                          setShowEma50(next);
+                        },
+                      },
+                      {
+                        id: 'whale-walls-dom',
+                        label: 'Live Orderbook Whale Walls',
+                        desc: 'Real Coinbase L2 top Bid & Ask liquidity zones',
+                        active: showOrderbookWalls,
+                        onToggle: () => setShowOrderbookWalls((v) => !v),
+                      },
+                      {
+                        id: 'rsi-14-fx',
+                        label: 'RSI (14) Oscillator',
+                        desc: 'Live 14-period momentum & overbought/oversold pane',
+                        active: showRsi,
+                        onToggle: () => setShowRsi((v) => !v),
+                      },
+                      {
                         id: 'smt-midnight',
-                        label: 'SMT Divergence & NY Midnight',
+                        label: 'PDH/PDL, SMT & NY Midnight',
                         desc: 'Real BTC/ETH or XAU/XAG SMT + 00:00 UTC & NY Open',
                         active: showSmtMidnight,
                         onToggle: () => setShowSmtMidnight((v) => !v),
@@ -9789,64 +9888,6 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             </div>
           )}
 
-          {activePositions.length > 0 && (() => {
-            const activePos = activePositions[0];
-            const posSpec = DEMO_SYMBOL_SPECS[activePos.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
-            const mark = livePriceRef.current ?? livePrice ?? activePos.entryPrice;
-            const posPnl = calcPositionPnl(activePos, mark, simMode);
-            const atBreakEven =
-              typeof activePos.sl === 'number' &&
-              Math.abs(activePos.sl - activePos.entryPrice) <= posSpec.spread * 0.5 + 1e-6;
-            return (
-              <div
-                role="region"
-                aria-label="Active trade quick controls"
-                className="w-full max-w-full rounded-xl border border-slate-200 bg-white px-2 py-1 shadow-[var(--vp-card-shadow)] flex items-center justify-between gap-1.5"
-              >
-                <div className="flex items-center gap-1 min-w-0 font-mono-tabular text-[10px]">
-                  <span
-                    className="font-extrabold shrink-0"
-                    style={{ color: activePos.side === 'BUY' ? '#059669' : '#E11D48' }}
-                  >
-                    {activePos.side}
-                  </span>
-                  <span className="font-semibold text-[#111827] shrink-0">
-                    {activePos.lots.toFixed(2)}
-                  </span>
-                  <span
-                    className="font-extrabold truncate"
-                    style={{ color: posPnl >= 0 ? '#059669' : '#E11D48' }}
-                  >
-                    {formatUsd(posPnl, true)}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onPartialCloseDemoPosition?.(activePos.id, 0.5)}
-                    className="rounded-lg border border-slate-200 bg-slate-100 hover:bg-slate-200 px-2 py-1 text-[9.5px] font-bold text-[#111827] whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
-                  >
-                    50% Partial Close
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onUpdateDemoPositionTpSl?.(activePos.id, activePos.tp, activePos.entryPrice);
-                      window.requestAnimationFrame(() => tradeOverlaySyncRef.current?.());
-                    }}
-                    className={`rounded-lg border px-2 py-1 text-[9.5px] font-bold whitespace-nowrap cursor-pointer active:scale-95 transition-transform ${
-                      atBreakEven
-                        ? 'border-emerald-300 bg-emerald-100 text-[#047857]'
-                        : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[#059669]'
-                    }`}
-                  >
-                    {atBreakEven ? 'SL at BE ✓' : 'Move SL to BE'}
-                  </button>
-                </div>
-              </div>
-            );
-          })()}
-
           {!compactMode && (() => {
             const syncedPriceStr = formatTerminalPrice(livePriceRef.current ?? livePrice, symbolMeta.precision);
             return (
@@ -9949,6 +9990,18 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
                 }`}
               >
                 Limits ({demoPendingOrders.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTradesStripTab((prev) => (prev === 'history' ? null : 'history'))}
+                className={`rounded-md border px-1.5 sm:px-2 py-0.5 text-[10px] sm:text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  tradesStripTab === 'history'
+                    ? 'border-transparent bg-slate-900 dark:bg-blue-600 text-white'
+                    : 'border-transparent dark:border-[#334155] bg-slate-100 dark:bg-[#1E293B] text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-200/80 dark:hover:bg-[#334155] dark:hover:text-white'
+                }`}
+              >
+                <span className="sm:hidden">Hist</span>
+                <span className="hidden sm:inline">History</span> ({demoHistory.length})
               </button>
             </div>
 
@@ -10155,6 +10208,51 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
             </div>
           )}
 
+          {tradesStripTab === 'history' && (
+            <div className="max-h-32 overflow-y-auto no-scrollbar border-t border-[var(--vp-border)] px-2 py-1.5 space-y-1">
+              {demoHistory.length === 0 ? (
+                <p className="text-[10.5px] font-normal text-[var(--vp-muted)] text-center py-1">
+                  No closed trades yet. Past PnL and AI reviews appear here.
+                </p>
+              ) : (
+                demoHistory.slice(0, 20).map((tr) => {
+                  const trSpec = DEMO_SYMBOL_SPECS[tr.symbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
+                  return (
+                    <div
+                      key={tr.id}
+                      title={tr.aiReview}
+                      className="flex items-center justify-between gap-2 text-[10px] font-mono-tabular rounded-lg bg-[var(--vp-elevated)] px-2 py-1"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0 truncate">
+                        <span
+                          className="font-medium"
+                          style={{ color: tr.side === 'BUY' ? '#089981' : '#F23645' }}
+                        >
+                          {tr.side}
+                        </span>
+                        <span className="font-medium text-[var(--vp-text)]">{trSpec.shortLabel}</span>
+                        <span className="font-normal text-[var(--vp-muted)]">{tr.lots.toFixed(2)}</span>
+                        <span className="font-normal text-[var(--vp-muted)] truncate">
+                          {tr.entryPrice.toFixed(trSpec.precision)}→{tr.closePrice.toFixed(trSpec.precision)}
+                        </span>
+                        {tr.emotionTag && (
+                          <span className="rounded bg-[var(--vp-surface)] px-1 py-0.2 text-[8.5px] font-normal text-[var(--vp-muted)]">
+                            {tr.emotionTag}
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className="font-medium shrink-0"
+                        style={{ color: tr.pnl >= 0 ? '#089981' : '#F23645' }}
+                      >
+                        {formatUsd(tr.pnl, true)}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center text-[9px] min-[400px]:text-[9.5px] font-normal leading-none text-[var(--vp-muted)] px-1">
           <button

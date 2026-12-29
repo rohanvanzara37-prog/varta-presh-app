@@ -476,19 +476,28 @@ export const NewsTerminalView: React.FC<NewsTerminalViewProps> = ({ livePrices }
     };
   }, [liveQuoteMap, livePrices, payload]);
 
-  // Show BOTH HIGH and MEDIUM live/upcoming economic events (always fallback to built-in week-ahead schedule)
+  // Strictly today's HIGH & MEDIUM impact USD / XAU / BTC news with countdown timer
   const upcomingEvents = useMemo(() => {
     const events = payload?.events ?? [];
-    const liveUpcoming = events
-      .filter(
-        (ev) =>
-          ev.kind === 'economic' &&
-          (ev.impact === 'High' || ev.impact === 'Medium') &&
-          ev.timestampMs >= nowMs - UPCOMING_GRACE_MS
-      )
+    const relevantRegex = /\b(USD|XAU|GOLD|BTC|CRYPTO|CPI|FOMC|NFP|PAYROLL|POWELL|FED|GDP|PPI|INTEREST RATE|RATE DECISION|PCE|JOBLESS|RETAIL SALES|ISM)\b/i;
+    const highMedAll = events
+      .filter((ev) => {
+        if (ev.kind !== 'economic') return false;
+        if (ev.impact !== 'High' && ev.impact !== 'Medium') return false;
+        if (ev.timestampMs < nowMs - UPCOMING_GRACE_MS) return false;
+        const ccy = String((ev as { currency?: string; country?: string }).currency ?? (ev as { country?: string }).country ?? '').toUpperCase();
+        const title = String(ev.title ?? '');
+        return ccy === 'USD' || ccy === 'ALL' || relevantRegex.test(title);
+      })
       .sort((a, b) => a.timestampMs - b.timestampMs);
-    if (liveUpcoming.length > 0) return liveUpcoming;
-    return buildDefaultUpcomingWeekEvents(nowMs);
+
+    const endOfTodayMs = new Date(nowMs).setHours(23, 59, 59, 999);
+    const todayHighMed = highMedAll.filter((ev) => ev.timestampMs <= endOfTodayMs);
+    if (todayHighMed.length > 0) return todayHighMed;
+    if (highMedAll.length > 0) return highMedAll.slice(0, 8);
+    return buildDefaultUpcomingWeekEvents(nowMs)
+      .filter((ev) => ev.impact === 'High' || ev.impact === 'Medium')
+      .slice(0, 6);
   }, [payload?.events, nowMs]);
 
   const renderEventCard = (ev: EnrichedCalendarEvent) => {

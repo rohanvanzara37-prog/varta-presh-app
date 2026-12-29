@@ -12,8 +12,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { AiProView } from './components/AiProView';
-import { CandleXrayView } from './components/CandleXrayView';
+import { FullAnalysisView } from './components/FullAnalysisView';
 import { BottomNavBar } from './components/BottomNavBar';
 import { DemoAccountDrawer } from './components/DemoAccountDrawer';
 import { ForexMarketView } from './components/ForexMarketView';
@@ -85,7 +84,6 @@ import {
 } from './utils/globalLivePriceStore';
 import { fetchAllLiveMarkets } from './utils/marketFeeds';
 import {
-  FRIDAY_REAL_CLOSE_GOLD,
   getMarketStatusInfo,
   isMarketOpenForSymbol,
 } from './utils/marketHours';
@@ -307,6 +305,10 @@ export default function App() {
   const [liveStoreSnap, setLiveStoreSnap] = useState<LiveStoreSnapshot>({
     prices: {},
     whaleFlow: {},
+    orderbookWalls: {},
+    feedStatus: {},
+    symbolLastTickAt: {},
+    feedSourceMap: {},
     dxyPrice: null,
     dxyChangePct: 0,
     updatedAt: 0,
@@ -1723,8 +1725,7 @@ export default function App() {
 
   const isFixedViewportTab =
     (activeTab === 'terminal' && !activeMarketAsset) ||
-    activeTab === 'aiPro' ||
-    activeTab === 'xray' ||
+    activeTab === 'analysis' ||
     activeTab === 'news';
 
   return (
@@ -1799,25 +1800,20 @@ export default function App() {
       <main
         className={
           (activeTab === 'terminal' && !activeMarketAsset) ||
-          activeTab === 'aiPro' ||
-          activeTab === 'xray'
+          activeTab === 'analysis'
             ? 'flex-1 min-h-0 w-full mx-auto max-w-7xl px-1.5 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-clip flex flex-col'
             : activeTab === 'news'
               ? 'flex-1 min-h-0 w-full mx-auto max-w-7xl px-2 sm:px-4 pt-1 pb-[calc(4.15rem+env(safe-area-inset-bottom))] md:pb-1 overflow-clip flex flex-col'
               : 'mx-auto max-w-7xl px-2 sm:px-5 pt-2.5 pb-20 md:pb-6 overflow-x-clip'
         }
       >
-        {/* All 4 bottom tabs stay permanently mounted in DOM for 0ms instant switching */}
-        <div className={activeTab === 'aiPro' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>
-          <AiProView
+        {/* All 3 bottom tabs stay permanently mounted in DOM for 0ms instant switching */}
+        <div className={activeTab === 'analysis' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>
+          <FullAnalysisView
             activeSymbol={activeDemoSymbol}
             liveSymbolPrices={liveSymbolPrices}
-            dxyPrice={liveStoreSnap.dxyPrice}
-            dxyChangePct={liveStoreSnap.dxyChangePct}
             whaleFlow={liveStoreSnap.whaleFlow}
             walletBalance={demoMetrics.equity > 0 ? demoMetrics.equity : demoAccount.balance}
-            demoPositions={demoAccount.positions}
-            demoMetrics={demoMetrics}
             onSelectSymbol={(sym) => {
               const tvMap: Partial<Record<SmcSymbol, string>> = {
                 XAUUSD: 'OANDA:XAUUSD',
@@ -1905,29 +1901,6 @@ export default function App() {
               initialShowAiSignals={aiSignalsUnlocked}
             />
           )}
-        </div>
-
-        <div className={activeTab === 'xray' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>
-          <CandleXrayView
-            onSelectSymbol={(sym) => {
-              const tvMap: Partial<Record<SmcSymbol, string>> = {
-                XAUUSD: 'OANDA:XAUUSD',
-                BTCUSDT: 'BINANCE:BTCUSDT',
-                XAGUSD: 'OANDA:XAGUSD',
-                USOIL: 'TVC:USOIL',
-                EURUSD: 'FX:EURUSD',
-                GBPUSD: 'FX:GBPUSD',
-                ETHUSDT: 'BINANCE:ETHUSDT',
-                SOLUSDT: 'BINANCE:SOLUSDT',
-              };
-              const tv = tvMap[sym];
-              if (tv) handleSelectMarketSymbol(tv);
-            }}
-            onNavigateTab={(tab) => {
-              if (tab === 'terminal') setAiSignalsUnlocked(true);
-              handleSelectTab(tab);
-            }}
-          />
         </div>
 
         <div className={activeTab === 'news' ? 'flex-1 min-h-0 flex flex-col w-full h-full' : 'hidden'}>

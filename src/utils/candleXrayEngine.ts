@@ -2,7 +2,7 @@ import type { QuantCandle } from './apexQuantEngine';
 import type { ApexTone } from './algoApexEngine';
 import { isWeekendForSymbol } from './marketHours';
 import type { SmcSymbol } from '../components/ProSmcTerminal';
-import type { WhaleFlowSnapshot } from './globalLivePriceStore';
+import type { WhaleFlowSnapshot, WhaleTradeEvent } from './globalLivePriceStore';
 
 export interface EntryChecklistItem {
   id: 'zone' | 'volume' | 'close';
@@ -63,6 +63,12 @@ export interface CandleXrayOutput {
   largeBuyUsd: number;
   largeSellUsd: number;
   isRealOrderflow: boolean;
+  cvdDeltaUsd: number;
+  cvdTrend: 'RISING' | 'FALLING' | 'FLAT';
+  cvdSeries: number[];
+  cvdDivergenceState: 'ALIGNED' | 'BULLISH_DIV' | 'BEARISH_DIV';
+  cvdDivergenceHi: string;
+  recentWhales: WhaleTradeEvent[];
   newEntrantsHi: string;
   exitingHi: string;
   volRatio: number;
@@ -535,6 +541,8 @@ export function runCandleXrayEngine(params: {
   if (realFlow) {
     largeBuyerCount = realFlow.largeBuyerCount;
     largeSellerCount = realFlow.largeSellerCount;
+    largeBuyersPct = realFlow.largeBuyersPct;
+    largeSellersPct = realFlow.largeSellersPct;
     largeBuyUsd = realFlow.largeBuyVol;
     largeSellUsd = realFlow.largeSellVol;
   } else {
@@ -546,10 +554,12 @@ export function runCandleXrayEngine(params: {
         else largeSellerCount += 1;
       }
     }
+    const totBig = largeBuyerCount + largeSellerCount;
+    if (totBig > 0) {
+      largeBuyersPct = Math.round((largeBuyerCount / totBig) * 100);
+      largeSellersPct = 100 - largeBuyersPct;
+    }
   }
-  // Always keep every buyer/seller % readout on Candle X-Ray synced to the exact same live candle delta calculation
-  largeBuyersPct = buyersPct;
-  largeSellersPct = sellersPct;
 
   // Live Flow Classification: New Entrants vs Short Covering / Long Liquidation
   const barRange = activeBar ? Math.max(1e-8, activeBar.high - activeBar.low) : 1;
@@ -632,6 +642,46 @@ export function runCandleXrayEngine(params: {
 
   const volumeProfile = computeVolumeProfile(valid, prec, spot);
 
+  // Live CVD trend & Price-vs-CVD divergence detection (100% consistent with buyersPct / sellersPct)
+  const priceTail = valid.slice(-6);
+  const priceSlopeUp =
+    priceTail.length >= 2 ? priceTail[priceTail.length - 1].close >= priceTail[0].open : isUpBar;
+  const fallbackCvdSeries = valid.slice(-16).reduce<number[]>((acc, b) => {
+    const prev = acc.length > 0 ? acc[acc.length - 1] : 0;
+    const rng = Math.max(1e-8, b.high - b.low);
+    const bodySign = b.close >= b.open ? 1 : -1;
+    const signedVol = Math.max(1, b.volume ?? 1) * (Math.abs(b.close - b.open) / rng) * bodySign;
+    acc.push(Math.round(prev + signedVol));
+    return acc;
+  }, []);
+  const cvdDeltaUsd = realFlow ? realFlow.cvdDeltaUsd : fallbackCvdSeries.at(-1) ?? 0;
+  const cvdSeries =
+    realFlow && realFlow.cvdSeries.length >= 2 ? realFlow.cvdSeries : fallbackCvdSeries;
+  const cvdTrend: 'RISING' | 'FALLING' | 'FLAT' = realFlow
+    ? realFlow.cvdTrend
+    : cvdSeries.length >= 4
+      ? cvdSeries[cvdSeries.length - 1] > cvdSeries[0]
+        ? 'RISING'
+        : cvdSeries[cvdSeries.length - 1] < cvdSeries[0]
+          ? 'FALLING'
+          : 'FLAT'
+      : 'FLAT';
+  let cvdDivergenceState: 'ALIGNED' | 'BULLISH_DIV' | 'BEARISH_DIV' = 'ALIGNED';
+  let cvdDivergenceHi =
+    cvdTrend === 'RISING'
+      ? 'CVD लगातार ऊपर जा रहा है — असली खरीदारी भाव का साथ दे रही है।'
+      : cvdTrend === 'FALLING'
+        ? 'CVD लगातार नीचे गिर रहा है — असली बिकवाली भाव पर दबाव बना रही है।'
+        : 'CVD और भाव दोनों फिलहाल संतुलित चल रहे हैं।';
+
+  if (priceSlopeUp && cvdTrend === 'FALLING') {
+    cvdDivergenceState = 'BEARISH_DIV';
+    cvdDivergenceHi = 'सावधान: भाव ऊपर जा रहा है पर CVD नीचे गिर रहा है (Diverging from Price) — नकली उछाल का ख़तरा!';
+  } else if (!priceSlopeUp && cvdTrend === 'RISING') {
+    cvdDivergenceState = 'BULLISH_DIV';
+    cvdDivergenceHi = 'बढ़िया संकेत: भाव नीचे है पर CVD ऊपर चढ़ रहा है (Diverging from Price) — नीचे से असली खरीदारी हो रही है!';
+  }
+
   return {
     isWeekendClosed,
     zeroLagIndicators,
@@ -660,6 +710,12 @@ export function runCandleXrayEngine(params: {
     largeBuyUsd,
     largeSellUsd,
     isRealOrderflow,
+    cvdDeltaUsd,
+    cvdTrend,
+    cvdSeries,
+    cvdDivergenceState,
+    cvdDivergenceHi,
+    recentWhales: realFlow?.recentWhales ?? [],
     newEntrantsHi,
     exitingHi,
     volRatio,

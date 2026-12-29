@@ -1,7 +1,5 @@
 import type { SmcSymbol } from '../components/ProSmcTerminal';
 
-export const FRIDAY_REAL_CLOSE_GOLD = 3729.28;
-
 export const CRYPTO_SYMBOLS = new Set<string>([
   'BTCUSDT',
   'ETHUSDT',
@@ -183,9 +181,5 @@ export function getMarketStatusInfo(symbol: string, nowMs = Date.now()): MarketS
 export function getFrozenPriceIfMarketClosed(symbol: string, currentPrice: number | null): number | null {
   const sym = symbol.toUpperCase();
   if (isCryptoSymbol(sym)) return currentPrice;
-  const status = getMarketStatusInfo(sym);
-  if (!status.isOpen && sym === 'XAUUSD') {
-    return FRIDAY_REAL_CLOSE_GOLD;
-  }
   return currentPrice;
 }
