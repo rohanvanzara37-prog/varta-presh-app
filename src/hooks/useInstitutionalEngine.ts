@@ -595,7 +595,14 @@ export function useInstitutionalEngine(symbolOverride?: SmcSymbol, walletBalance
     const c15m = pack?.c15m ?? [];
     const c1h = pack?.c1h ?? [];
     const c4h = pack?.c4h ?? [];
-    const spot = livePrice > 0 ? livePrice : spec.defaultPrice;
+    const spot =
+      livePrice > 0
+        ? livePrice
+        : c5m.length > 0
+          ? c5m[c5m.length - 1].close
+          : c15m.length > 0
+            ? c15m[c15m.length - 1].close
+            : 0;
     const isWeekend = ctx.isWeekendClosed(symbol);
 
     // 1. ICT / LuxAlgo SMC Suite

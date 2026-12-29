@@ -1,7 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  Bell,
-  BellOff,
   Calculator,
   Flame,
   ShieldCheck,
@@ -12,7 +10,7 @@ import type { SmcSymbol } from './ProSmcTerminal';
 import { DEMO_SYMBOL_SPECS, type DemoClosedTrade } from '../utils/demoAccount';
 import type { OrderbookWallsSnapshot, WhaleFlowSnapshot } from '../utils/globalLivePriceStore';
 import { ANALYSIS_SYMBOLS } from '../utils/fullAnalysisEngine';
-import { useMarketData } from '../context/MarketDataContext';
+import { useMarketData, type LiveTickEntry } from '../context/MarketDataContext';
 import { useInstitutionalEngine } from '../hooks/useInstitutionalEngine';
 import type { QuantCandle } from '../utils/apexQuantEngine';
 
@@ -31,8 +29,6 @@ interface FootprintRow {
   low: number;
   high: number;
   mid: number;
-  buyPct: number;
-  sellPct: number;
   buyVol: number;
   sellVol: number;
   totalVol: number;
@@ -41,58 +37,43 @@ interface FootprintRow {
   trappedLabelHi: string | null;
 }
 
-const SOUND_KEY = 'tredaura_xray_sound_v1';
 const RECOVERY_KEY = 'tredaura_xray_recovery_loss_v1';
 
-function playAlertBeep() {
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(784, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(1046.5, ctx.currentTime + 0.12);
-    gain.gain.setValueAtTime(0.001, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.16, ctx.currentTime + 0.025);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.38);
-    window.setTimeout(() => void ctx.close(), 550);
-  } catch {
-    // ignore autoplay restriction
-  }
-}
-
-function fmtVol(v: number): string {
+function fmtRealVal(v: number, hasRealVolume: boolean): string {
   if (!Number.isFinite(v) || v <= 0) return '0';
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
-  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
-  if (v >= 10) return v.toFixed(0);
-  return v.toFixed(2);
+  if (!hasRealVolume) return `${Math.round(v)}`;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(2)}K`;
+  if (v >= 10) return v.toFixed(1);
+  return v.toFixed(3);
 }
 
-function buildFootprint5Rows(
+/**
+ * 100% REAL tick-by-tick Footprint Ladder:
+ * Groups ONLY real incoming WebSocket ticks across the current candle's real High→Low into 5 price rows.
+ * Zero synthetic distribution, zero duplicate/fake numbers.
+ */
+function buildRealTickFootprint5Rows(
   candle: QuantCandle | undefined,
-  micro1m: QuantCandle[],
-  buyersPct: number,
+  liveTicks: LiveTickEntry[],
   prec: number
-): FootprintRow[] {
-  if (!candle || candle.high <= candle.low) return [];
-  const hi = candle.high;
-  const lo = candle.low;
-  const span = Math.max(1e-9, hi - lo);
-  const step = span / 5;
-  const baseTotal = Math.max(25, candle.volume && candle.volume > 0 ? candle.volume : 100);
-  const buyBias = Math.max(0.15, Math.min(0.85, buyersPct / 100));
-  const bodyLow = Math.min(candle.open, candle.close);
-  const bodyHigh = Math.max(candle.open, candle.close);
+): { rows: FootprintRow[]; hasRealVolume: boolean } {
+  if (liveTicks.length === 0) {
+    return { rows: [], hasRealVolume: false };
+  }
 
-  // Use 1m micro-candles overlapping the active 5m bar for realistic inside-candle distribution when available
-  const overlapping1m = micro1m.filter((m) => m.time >= candle.time - 60 && m.time <= candle.time + 300);
+  const hasRealVolume = liveTicks.some((t) => t.hasRealVolume);
+  const tickPrices = liveTicks.map((t) => t.price);
+  const minTick = Math.min(...tickPrices);
+  const maxTick = Math.max(...tickPrices);
+  const hi = candle ? Math.max(candle.high, maxTick) : maxTick;
+  const lo = candle ? Math.min(candle.low, minTick) : minTick;
+
+  const pip = Math.pow(10, -prec);
+  const effectiveLo = hi <= lo ? lo - pip * 2 : lo;
+  const effectiveHi = hi <= lo ? hi + pip * 2 : hi;
+  const span = effectiveHi - effectiveLo;
+  const step = span / 5;
 
   const rawRows: Array<{
     idx: number;
@@ -103,51 +84,35 @@ function buildFootprint5Rows(
     sellVol: number;
   }> = [];
 
-  // Top-to-bottom (row 0 = High, row 4 = Low)
   for (let i = 0; i < 5; i += 1) {
-    const rHigh = hi - i * step;
+    const rHigh = effectiveHi - i * step;
     const rLow = rHigh - step;
     const rMid = (rHigh + rLow) / 2;
-
-    let bVol = 0;
-    let sVol = 0;
-
-    if (overlapping1m.length >= 2) {
-      for (const m of overlapping1m) {
-        const mMid = (m.high + m.low + m.close) / 3;
-        const mVol = Math.max(1, m.volume && m.volume > 0 ? m.volume : baseTotal / overlapping1m.length);
-        const dist = Math.abs(mMid - rMid) / Math.max(step, 1e-9);
-        const w = Math.max(0.15, Math.exp(-dist * 0.9));
-        const mIsBull = m.close >= m.open;
-        bVol += mVol * w * (mIsBull ? 0.68 : 0.32);
-        sVol += mVol * w * (mIsBull ? 0.32 : 0.68);
-      }
-    } else {
-      const inBody = rMid >= bodyLow && rMid <= bodyHigh;
-      const inUpperWick = rMid > bodyHigh;
-      const inLowerWick = rMid < bodyLow;
-      const levelWeight = inBody ? 1.55 : 0.72;
-      const volAtRow = (baseTotal / 5) * levelWeight;
-
-      let localBuyShare = buyBias;
-      if (inUpperWick) localBuyShare = Math.max(0.18, buyBias - 0.18); // selling rejection near high
-      else if (inLowerWick) localBuyShare = Math.min(0.82, buyBias + 0.18); // buying absorption near low
-      bVol = volAtRow * localBuyShare;
-      sVol = volAtRow * (1 - localBuyShare);
-    }
-
     rawRows.push({
       idx: i,
       low: Number(rLow.toFixed(prec)),
       high: Number(rHigh.toFixed(prec)),
       mid: Number(rMid.toFixed(prec)),
-      buyVol: bVol,
-      sellVol: sVol,
+      buyVol: 0,
+      sellVol: 0,
     });
   }
 
-  let pocIdx = 0;
-  let maxTot = -1;
+  for (const tk of liveTicks) {
+    let rowIdx = Math.floor((effectiveHi - tk.price) / step);
+    if (!Number.isFinite(rowIdx)) rowIdx = 2;
+    rowIdx = Math.max(0, Math.min(4, rowIdx));
+    const unit = hasRealVolume ? tk.realVolume : 1;
+    if (unit <= 0) continue;
+    if (tk.price >= tk.prevPrice) {
+      rawRows[rowIdx].buyVol += unit;
+    } else {
+      rawRows[rowIdx].sellVol += unit;
+    }
+  }
+
+  let pocIdx = -1;
+  let maxTot = 0;
   rawRows.forEach((r, idx) => {
     const t = r.buyVol + r.sellVol;
     if (t > maxTot) {
@@ -156,40 +121,35 @@ function buildFootprint5Rows(
     }
   });
 
-  // Identify trapped buyers near top wick OR trapped sellers near bottom wick
+  const lastPx = candle?.close ?? liveTicks[liveTicks.length - 1].price;
   const topRow = rawRows[0];
   const botRow = rawRows[4];
-  const topTrappedBuyers = candle.close < topRow.low && topRow.buyVol >= topRow.sellVol * 0.85;
-  const botTrappedSellers = candle.close > botRow.high && botRow.sellVol >= botRow.buyVol * 0.85;
+  const topTrappedBuyers = topRow.buyVol > 0 && lastPx < topRow.low && topRow.buyVol >= topRow.sellVol;
+  const botTrappedSellers = botRow.sellVol > 0 && lastPx > botRow.high && botRow.sellVol >= botRow.buyVol;
 
-  const maxRowTotal = Math.max(1e-9, maxTot);
-  return rawRows.map((r, idx) => {
+  const rows: FootprintRow[] = rawRows.map((r, idx) => {
     const totalVol = r.buyVol + r.sellVol;
-    const buyPct = Math.round((r.buyVol / Math.max(1e-9, totalVol)) * 100);
-    const sellPct = 100 - buyPct;
     const isTrapped = (idx === 0 && topTrappedBuyers) || (idx === 4 && botTrappedSellers);
-    const trappedLabelHi =
-      idx === 0 && topTrappedBuyers
-        ? 'ऊपर खरीदार फँसे'
-        : idx === 4 && botTrappedSellers
-          ? 'नीचे बिकवाल फँसे'
-          : null;
-
     return {
       idx,
       low: r.low,
       high: r.high,
       mid: r.mid,
-      buyPct,
-      sellPct,
       buyVol: r.buyVol,
       sellVol: r.sellVol,
       totalVol,
-      isPoc: idx === pocIdx && maxRowTotal > 0,
+      isPoc: idx === pocIdx && maxTot > 0,
       isTrapped,
-      trappedLabelHi,
+      trappedLabelHi:
+        idx === 0 && topTrappedBuyers
+          ? 'ऊपर खरीदार फँसे'
+          : idx === 4 && botTrappedSellers
+            ? 'नीचे बिकवाल फँसे'
+            : null,
     };
   });
+
+  return { rows, hasRealVolume };
 }
 
 export const CandleXrayPanel: React.FC<CandleXrayPanelProps> = ({
@@ -197,17 +157,10 @@ export const CandleXrayPanel: React.FC<CandleXrayPanelProps> = ({
   walletBalance = 10_000,
   onSelectSymbol,
 }) => {
-  const { activeCandles } = useMarketData();
+  const { activeCandles, liveTicks, lastTickFlash } = useMarketData();
   const engine = useInstitutionalEngine(activeSymbol, walletBalance);
-  const { volume, momentum, precision, livePrice, symbolLabel, isWeekend } = engine;
+  const { momentum, precision, livePrice, symbolLabel, isWeekend } = engine;
 
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(SOUND_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
   const [recoveryInput, setRecoveryInput] = useState<string>(() => {
     try {
       return localStorage.getItem(RECOVERY_KEY) ?? '150';
@@ -217,113 +170,105 @@ export const CandleXrayPanel: React.FC<CandleXrayPanelProps> = ({
   });
 
   const activeCandle = activeCandles.c5m[activeCandles.c5m.length - 1];
-  const footprintRows = useMemo(
-    () => buildFootprint5Rows(activeCandle, activeCandles.c1m, volume.buyersPct, precision),
-    [activeCandle, activeCandles.c1m, volume.buyersPct, precision]
+  const { rows: footprintRows, hasRealVolume } = useMemo(
+    () => buildRealTickFootprint5Rows(activeCandle, liveTicks, precision),
+    [activeCandle, liveTicks, precision]
   );
 
-  // 1-Line Verdict inside current candle
+  // 100% Real Upward vs Downward Tick Pressure (from live WebSocket buffer ONLY)
+  const tickBias = useMemo(() => {
+    if (liveTicks.length === 0) return { buyersPct: 0, sellersPct: 0, hasData: false };
+    let b = 0;
+    let s = 0;
+    for (const tk of liveTicks) {
+      const unit = tk.hasRealVolume ? tk.realVolume : 1;
+      if (tk.price >= tk.prevPrice) b += unit;
+      else s += unit;
+    }
+    const tot = b + s;
+    if (tot <= 0) return { buyersPct: 0, sellersPct: 0, hasData: false };
+    const bp = Math.round((b / tot) * 100);
+    return { buyersPct: bp, sellersPct: 100 - bp, hasData: true };
+  }, [liveTicks]);
+
   const verdictInfo = useMemo(() => {
+    if (!tickBias.hasData) {
+      return {
+        titleHi: 'असली लाइव एक्सचेंज टिक का इंतज़ार...',
+        subHi: 'जैसे ही अगला असली ट्रेड/टिक आएगा, एक्स-रे तुरंत अपडेट होगा।',
+        bannerCls: 'bg-[#F8FAFC] border-[#CBD5E1] text-[#374151]',
+        icon: 'WAIT' as const,
+      };
+    }
     const c = activeCandle;
     const range = c ? Math.max(1e-9, c.high - c.low) : 1;
     const upperWick = c ? (c.high - Math.max(c.open, c.close)) / range : 0;
     const lowerWick = c ? (Math.min(c.open, c.close) - c.low) / range : 0;
-    const isTrap = (upperWick >= 0.32 && lowerWick >= 0.32) || (volume.hiddenAbsorptionActive && Math.abs(volume.buyersPct - volume.sellersPct) <= 10);
+    const isTrap = upperWick >= 0.34 && lowerWick >= 0.34;
 
     if (isTrap) {
       return {
-        key: 'TRAP' as const,
-        titleHi: 'रिटेल ट्रैप — दोनों तरफ़ से स्टॉप-लॉस कट रहे हैं (TRAP)',
+        titleHi: 'रिटेल ट्रैप — दोनों तरफ़ से स्टॉप-लॉस कट रहे हैं',
         subHi: 'ऊपर-नीचे लंबी विक बन रही है — शांत रहकर कैंडल क्लोज़ होने दें।',
         bannerCls: 'bg-amber-50 border-amber-300 text-[#92400E]',
         icon: 'TRAP' as const,
       };
     }
-    if (volume.buyersPct >= 55) {
+    if (tickBias.buyersPct >= 55) {
       return {
-        key: 'BUY' as const,
-        titleHi: 'असली खरीदारी हो रही है (BUYERS CONTROL)',
-        subHi: `कैंडल के अंदर ${volume.buyersPct}% दबाव खरीदारों के पक्ष में है।`,
+        titleHi: 'असली खरीदारी हो रही है — खरीदार भारी',
+        subHi: `पिछले ${liveTicks.length} असली टिक में ${tickBias.buyersPct}% ऊपर की तरफ़ दबाव है।`,
         bannerCls: 'bg-emerald-50 border-emerald-300 text-[#065F46]',
         icon: 'BUY' as const,
       };
     }
-    if (volume.sellersPct >= 55) {
+    if (tickBias.sellersPct >= 55) {
       return {
-        key: 'SELL' as const,
-        titleHi: 'बड़े खिलाड़ी माल बेच रहे हैं (SELLERS DUMPING)',
-        subHi: `कैंडल के अंदर ${volume.sellersPct}% दबाव बिकवालों के पक्ष में है।`,
+        titleHi: 'बड़े खिलाड़ी माल बेच रहे हैं — बिकवाल भारी',
+        subHi: `पिछले ${liveTicks.length} असली टिक में ${tickBias.sellersPct}% नीचे की तरफ़ दबाव है।`,
         bannerCls: 'bg-rose-50 border-rose-300 text-[#9F1239]',
         icon: 'SELL' as const,
       };
     }
     return {
-      key: 'WAIT' as const,
-      titleHi: 'संतुलित लड़ाई — पक्के ब्रेकआउट का इंतज़ार (WAIT)',
-      subHi: 'अभी खरीदार और बिकवाल लगभग बराबर हैं — जल्दबाज़ी न करें।',
+      titleHi: 'संतुलित लड़ाई — पक्के ब्रेकआउट का इंतज़ार',
+      subHi: `पिछले ${liveTicks.length} असली टिक में खरीदार (${tickBias.buyersPct}%) और बिकवाल (${tickBias.sellersPct}%) बराबरी पर हैं।`,
       bannerCls: 'bg-[#F8FAFC] border-[#CBD5E1] text-[#111827]',
       icon: 'WAIT' as const,
     };
-  }, [activeCandle, volume.buyersPct, volume.sellersPct, volume.hiddenAbsorptionActive]);
+  }, [activeCandle, tickBias, liveTicks.length]);
 
-  const prevVerdictRef = useRef<string>(verdictInfo.key);
-  useEffect(() => {
-    if (!soundEnabled) {
-      prevVerdictRef.current = verdictInfo.key;
-      return;
-    }
-    if (verdictInfo.key !== prevVerdictRef.current && verdictInfo.key !== 'WAIT') {
-      playAlertBeep();
-    }
-    prevVerdictRef.current = verdictInfo.key;
-  }, [soundEnabled, verdictInfo.key]);
-
-  const toggleSound = useCallback(() => {
-    setSoundEnabled((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(SOUND_KEY, next ? '1' : '0');
-      } catch {
-        // ignore quota errors
-      }
-      if (next) playAlertBeep();
-      return next;
-    });
-  }, []);
-
-  // Trapped Exits summary
   const trappedSummary = useMemo(() => {
     const topTrap = footprintRows.some((r) => r.isTrapped && r.idx === 0);
     const botTrap = footprintRows.some((r) => r.isTrapped && r.idx === 4);
     if (topTrap && botTrap) {
       return {
         labelHi: 'दोनों तरफ़ के SL कटे',
-        noteHi: 'ऊपर खरीदार और नीचे बिकवाल — दोनों को फँसाकर मार्केट पलट सकता है।',
+        noteHi: 'ऊपर खरीदार और नीचे बिकवाल — दोनों फँस चुके हैं।',
         cls: 'text-[#B45309] bg-amber-50 border-amber-200',
       };
     }
     if (topTrap) {
       return {
         labelHi: 'ऊपर खरीदारों के SL कट रहे हैं',
-        noteHi: 'ऊपर की कीमत पर फँसे खरीदार घबराकर निकल रहे हैं (नीचे दबाव)।',
+        noteHi: 'ऊपर की कीमत पर आए खरीदार फँस चुके हैं।',
         cls: 'text-[#BE123C] bg-rose-50 border-rose-200',
       };
     }
     if (botTrap) {
       return {
         labelHi: 'नीचे बिकवालों के SL कट रहे हैं',
-        noteHi: 'नीचे बेचने वाले फँस चुके हैं (ऊपर तेज़ी से शॉर्ट-कवरिंग संभव)।',
+        noteHi: 'नीचे बेचने वाले फँस चुके हैं।',
         cls: 'text-[#047857] bg-emerald-50 border-emerald-200',
       };
     }
     return {
       labelHi: 'कोई बड़ा स्टॉप-हंट नहीं',
-      noteHi: 'कैंडल में ऑर्डर सामान्य गति से चल रहे हैं।',
+      noteHi: 'असली टिक में अभी किसी किनारे पर ट्रैप नहीं दिखा।',
       cls: 'text-[#374151] bg-[#F8FAFC] border-[#E2E8F0]',
     };
   }, [footprintRows]);
 
-  // Compact Safe Recovery Calculator (0.75% risk + 1:1 BE alert)
   const recovery = useMemo(() => {
     const spec = DEMO_SYMBOL_SPECS[activeSymbol] ?? DEMO_SYMBOL_SPECS.XAUUSD;
     const balance = Math.max(100, walletBalance);
@@ -334,15 +279,22 @@ export const CandleXrayPanel: React.FC<CandleXrayPanelProps> = ({
     const lotSize = Math.max(0.01, Math.min(20, Number(lotRaw.toFixed(2))));
     const lossNum = Math.max(0, Number(recoveryInput) || 0);
     const winsNeeded = lossNum > 0 ? Math.max(1, Math.ceil(lossNum / Math.max(0.01, win2RUsd))) : 0;
-    const beSide = volume.sellersPct > volume.buyersPct ? 'SELL' : 'BUY';
+    const beSide = tickBias.sellersPct > tickBias.buyersPct ? 'SELL' : 'BUY';
     const bePrice = livePrice > 0 ? (beSide === 'BUY' ? livePrice + slDist : livePrice - slDist) : 0;
-    return { riskUsd, win2RUsd, lotSize, winsNeeded, beSide, bePrice, slDist };
-  }, [activeSymbol, walletBalance, momentum.atr5m, livePrice, recoveryInput, volume.buyersPct, volume.sellersPct]);
+    return { riskUsd, lotSize, winsNeeded, beSide, bePrice };
+  }, [activeSymbol, walletBalance, momentum.atr5m, livePrice, recoveryInput, tickBias.buyersPct, tickBias.sellersPct]);
 
   const maxRowVol = useMemo(
     () => Math.max(1e-9, ...footprintRows.map((r) => Math.max(r.buyVol, r.sellVol))),
     [footprintRows]
   );
+
+  const priceColorCls =
+    lastTickFlash === 'UP'
+      ? 'text-[#059669]'
+      : lastTickFlash === 'DOWN'
+        ? 'text-[#E11D48]'
+        : 'text-[#111827]';
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-[#FFFFFF] text-[#111827] overflow-hidden">
@@ -354,34 +306,23 @@ export const CandleXrayPanel: React.FC<CandleXrayPanelProps> = ({
               <span className="text-sm font-extrabold tracking-tight text-[#111827]">
                 {symbolLabel} • कैंडल X-Ray
               </span>
-              {volume.isRealWs && (
-                <span className="rounded px-1.5 py-0.5 text-[10px] font-bold bg-emerald-100 text-[#047857]">
-                  लाइव
-                </span>
-              )}
               {isWeekend && (
                 <span className="rounded px-1.5 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-800">
                   बाज़ार बंद
                 </span>
               )}
             </div>
-            <div className="text-lg font-extrabold tabular-nums text-[#111827] leading-tight">
-              {livePrice > 0 ? `$${livePrice.toFixed(precision)}` : 'लोड हो रहा है...'}
+            <div className={`text-lg font-extrabold tabular-nums leading-tight transition-colors duration-100 ${priceColorCls}`}>
+              {livePrice > 0 ? `$${livePrice.toFixed(precision)}` : '—'}
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={toggleSound}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer shrink-0 transition-colors ${
-              soundEnabled
-                ? 'border-emerald-300 bg-emerald-50 text-[#047857]'
-                : 'border-[#D1D5DB] bg-[#F9FAFB] text-[#374151]'
-            }`}
-          >
-            {soundEnabled ? <Bell className="h-3.5 w-3.5" /> : <BellOff className="h-3.5 w-3.5" />}
-            {soundEnabled ? 'घंटी ON' : 'घंटी OFF'}
-          </button>
+          <div className="text-right shrink-0">
+            <div className="text-[10px] font-semibold text-[#6B7280]">असली लाइव टिक</div>
+            <div className="text-xs font-black tabular-nums text-[#111827]">
+              {liveTicks.length}/100
+            </div>
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
@@ -405,9 +346,9 @@ export const CandleXrayPanel: React.FC<CandleXrayPanelProps> = ({
         </div>
       </div>
 
-      {/* Unified Clean Inside-Candle X-Ray Screen */}
+      {/* 100% Real Tick-by-Tick Inside-Candle X-Ray */}
       <div className="flex-1 min-h-0 overflow-y-auto px-2.5 pt-2.5 pb-28 space-y-3">
-        {/* 1. सीधा X-Ray फैसला (1-Line Verdict Banner) */}
+        {/* 1. सीधा X-Ray फैसला */}
         <section className={`rounded-2xl border-2 p-3 shadow-sm ${verdictInfo.bannerCls}`}>
           <div className="flex items-start gap-2">
             {verdictInfo.icon === 'BUY' ? (
@@ -420,39 +361,39 @@ export const CandleXrayPanel: React.FC<CandleXrayPanelProps> = ({
               <ShieldCheck className="h-5 w-5 shrink-0 mt-0.5" />
             )}
             <div className="min-w-0">
-              <div className="text-[10px] font-bold opacity-80">1. सीधा X-Ray फैसला (चालू 5M कैंडल)</div>
+              <div className="text-[10px] font-bold opacity-80">1. सीधा X-Ray फैसला (असली एक्सचेंज टिक)</div>
               <div className="text-sm font-black leading-snug">{verdictInfo.titleHi}</div>
               <div className="text-[11px] font-medium opacity-90 mt-0.5">{verdictInfo.subHi}</div>
             </div>
           </div>
         </section>
 
-        {/* 2. कैंडल के अंदर प्राइस-लेवल एक्स-रे (Live Footprint Ladder — 5 Price Rows) */}
+        {/* 2. कैंडल के अंदर प्राइस-लेवल एक्स-रे (5 Rows — ONLY Real Ticks) */}
         <section className="rounded-2xl border border-[#CBD5E1] bg-[#FFFFFF] shadow-sm overflow-hidden">
           <div className="bg-[#0F172A] px-3 py-2 flex items-center justify-between text-white">
             <h2 className="text-xs font-extrabold">
-              2. कैंडल के अंदर प्राइस-लेवल एक्स-रे (5 Rows)
+              2. कैंडल के अंदर प्राइस-लेवल एक्स-रे (5 स्तर)
             </h2>
             <span className="text-[10px] font-semibold text-slate-300">
-              High → Low
+              {hasRealVolume ? 'असली वॉल्यूम' : 'असली टिक गिनती'}
             </span>
           </div>
 
           <div className="p-2.5 space-y-2">
             <div className="grid grid-cols-[1fr_76px_1fr] gap-2 px-1 text-[10px] font-bold text-[#6B7280]">
-              <span className="text-right text-[#047857]">खरीदार (Buy Vol)</span>
+              <span className="text-right text-[#047857]">खरीद मात्रा</span>
               <span className="text-center">भाव</span>
-              <span className="text-left text-[#BE123C]">बिकवाल (Sell Vol)</span>
+              <span className="text-left text-[#BE123C]">बिक्री मात्रा</span>
             </div>
 
             {footprintRows.length === 0 ? (
               <div className="py-6 text-center text-xs font-semibold text-[#6B7280]">
-                लाइव कैंडल डेटा लोड हो रहा है...
+                असली लाइव एक्सचेंज टिक का इंतज़ार है...
               </div>
             ) : (
               footprintRows.map((row) => {
-                const buyW = Math.max(8, Math.round((row.buyVol / maxRowVol) * 100));
-                const sellW = Math.max(8, Math.round((row.sellVol / maxRowVol) * 100));
+                const buyW = row.buyVol > 0 ? Math.max(8, Math.round((row.buyVol / maxRowVol) * 100)) : 0;
+                const sellW = row.sellVol > 0 ? Math.max(8, Math.round((row.sellVol / maxRowVol) * 100)) : 0;
                 const rowTone = row.isPoc
                   ? 'border-blue-400 bg-blue-50/70'
                   : row.isTrapped
@@ -465,34 +406,35 @@ export const CandleXrayPanel: React.FC<CandleXrayPanelProps> = ({
                     className={`rounded-xl border px-2 py-2 space-y-1 ${rowTone}`}
                   >
                     <div className="grid grid-cols-[1fr_76px_1fr] items-center gap-2">
-                      {/* Buy Vol Bar (grows right-to-left) */}
                       <div className="flex items-center justify-end gap-1.5 min-w-0">
                         <span className="text-[10px] font-bold tabular-nums text-[#047857] shrink-0">
-                          {fmtVol(row.buyVol)}
+                          {fmtRealVal(row.buyVol, hasRealVolume)}
                         </span>
                         <div className="h-3 flex-1 rounded-l-md bg-emerald-100 overflow-hidden flex justify-end">
-                          <div
-                            className="h-full bg-emerald-600 rounded-l-md transition-all duration-300"
-                            style={{ width: `${buyW}%` }}
-                          />
+                          {buyW > 0 && (
+                            <div
+                              className="h-full bg-emerald-600 rounded-l-md transition-all duration-100"
+                              style={{ width: `${buyW}%` }}
+                            />
+                          )}
                         </div>
                       </div>
 
-                      {/* Price */}
                       <div className="text-center text-[11px] font-black tabular-nums text-[#111827]">
                         {row.mid.toFixed(precision)}
                       </div>
 
-                      {/* Sell Vol Bar (grows left-to-right) */}
                       <div className="flex items-center justify-start gap-1.5 min-w-0">
                         <div className="h-3 flex-1 rounded-r-md bg-rose-100 overflow-hidden">
-                          <div
-                            className="h-full bg-rose-600 rounded-r-md transition-all duration-300"
-                            style={{ width: `${sellW}%` }}
-                          />
+                          {sellW > 0 && (
+                            <div
+                              className="h-full bg-rose-600 rounded-r-md transition-all duration-100"
+                              style={{ width: `${sellW}%` }}
+                            />
+                          )}
                         </div>
                         <span className="text-[10px] font-bold tabular-nums text-[#BE123C] shrink-0">
-                          {fmtVol(row.sellVol)}
+                          {fmtRealVal(row.sellVol, hasRealVolume)}
                         </span>
                       </div>
                     </div>
@@ -501,12 +443,12 @@ export const CandleXrayPanel: React.FC<CandleXrayPanelProps> = ({
                       <div className="flex items-center justify-center gap-1.5">
                         {row.isPoc && (
                           <span className="rounded bg-[#2563EB] px-1.5 py-0.5 text-[9px] font-extrabold text-white">
-                            POC (सबसे ज़्यादा वॉल्यूम ज़ोन)
+                            सबसे ज़्यादा वॉल्यूम ज़ोन
                           </span>
                         )}
                         {row.isTrapped && row.trappedLabelHi && (
                           <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[9px] font-extrabold text-white">
-                            Trapped Zone: {row.trappedLabelHi}
+                            फँसा हुआ ज़ोन: {row.trappedLabelHi}
                           </span>
                         )}
                       </div>
@@ -518,38 +460,44 @@ export const CandleXrayPanel: React.FC<CandleXrayPanelProps> = ({
           </div>
         </section>
 
-        {/* 3. नए खिलाड़ी बनाम भागते हुए ट्रेडर्स (New Money vs Liquidations) */}
+        {/* 3. नए खिलाड़ी बनाम भागते हुए ट्रेडर्स */}
         <section className="space-y-2">
           <h2 className="text-xs font-extrabold text-[#111827] px-0.5">
             3. नए खिलाड़ी बनाम भागते हुए ट्रेडर्स
           </h2>
           <div className="grid grid-cols-2 gap-2">
-            {/* Box A: New Positions */}
             <div className="rounded-2xl border border-[#E2E8F0] bg-[#FFFFFF] p-3 shadow-sm space-y-2">
-              <div className="text-[10px] font-bold text-[#6B7280]">नए ऑर्डर (New Positions)</div>
+              <div className="text-[10px] font-bold text-[#6B7280]">नए ऑर्डर (असली टिक %)</div>
               <div className="flex items-center justify-between text-xs font-black tabular-nums">
-                <span className="text-[#047857]">{volume.buyersPct}%</span>
-                <span className="text-[#BE123C]">{volume.sellersPct}%</span>
+                <span className="text-[#047857]">{tickBias.hasData ? `${tickBias.buyersPct}%` : '—'}</span>
+                <span className="text-[#BE123C]">{tickBias.hasData ? `${tickBias.sellersPct}%` : '—'}</span>
               </div>
-              <div className="h-2.5 w-full rounded-full bg-rose-100 overflow-hidden flex">
-                <div className="h-full bg-emerald-600 transition-all" style={{ width: `${volume.buyersPct}%` }} />
-                <div className="h-full bg-rose-600 transition-all" style={{ width: `${volume.sellersPct}%` }} />
+              <div className="h-2.5 w-full rounded-full bg-gray-100 overflow-hidden flex">
+                {tickBias.hasData && (
+                  <>
+                    <div className="h-full bg-emerald-600 transition-all duration-100" style={{ width: `${tickBias.buyersPct}%` }} />
+                    <div className="h-full bg-rose-600 transition-all duration-100" style={{ width: `${tickBias.sellersPct}%` }} />
+                  </>
+                )}
               </div>
               <div className="text-[10px] font-semibold text-[#374151]">
-                {volume.buyersPct >= volume.sellersPct ? 'खरीदारों का नया पैसा ज़्यादा' : 'बिकवालों का नया पैसा ज़्यादा'}
+                {!tickBias.hasData
+                  ? 'असली टिक का इंतज़ार'
+                  : tickBias.buyersPct >= tickBias.sellersPct
+                    ? 'ऊपर की तरफ़ दबाव ज़्यादा'
+                    : 'नीचे की तरफ़ दबाव ज़्यादा'}
               </div>
             </div>
 
-            {/* Box B: Trapped Exits */}
             <div className={`rounded-2xl border p-3 shadow-sm space-y-1.5 ${trappedSummary.cls}`}>
-              <div className="text-[10px] font-bold opacity-80">फँसे हुए ट्रेडर्स (Trapped Exits)</div>
+              <div className="text-[10px] font-bold opacity-80">फँसे हुए ट्रेडर्स</div>
               <div className="text-xs font-black leading-snug">{trappedSummary.labelHi}</div>
               <div className="text-[10px] font-medium opacity-90 leading-snug">{trappedSummary.noteHi}</div>
             </div>
           </div>
         </section>
 
-        {/* 4. सुरक्षित रिकवरी व रिस्क कैलकुलेटर (Compact Recovery Box) */}
+        {/* 4. सुरक्षित रिकवरी व रिस्क कैलकुलेटर */}
         <section className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3 shadow-sm space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-xs font-extrabold text-[#111827] inline-flex items-center gap-1.5">
@@ -600,7 +548,7 @@ export const CandleXrayPanel: React.FC<CandleXrayPanelProps> = ({
           </div>
 
           <div className="rounded-xl bg-[#FFFFFF] border border-blue-200 px-3 py-1.5 text-[11px] font-bold text-[#1D4ED8] flex items-center justify-between gap-2">
-            <span>1:1 ब्रेक-इवन अलर्ट ({recovery.beSide})</span>
+            <span>1:1 ब्रेक-इवन अलर्ट ({recovery.beSide === 'BUY' ? 'खरीद' : 'बिक्री'})</span>
             <span className="tabular-nums font-black text-[#111827]">
               {recovery.bePrice > 0 ? `$${recovery.bePrice.toFixed(precision)}` : '—'}
             </span>

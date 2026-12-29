@@ -95,33 +95,7 @@ export async function fetchRealXauGoldPrice(): Promise<XauSpotResult> {
     // Try tertiary live endpoint
   }
 
-  // Tertiary: gold-api.com (live XAU spot in USD)
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    const res = await fetch('https://api.gold-api.com/price/XAU', {
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-
-    if (res.ok) {
-      const data = (await res.json()) as { price?: number };
-      if (typeof data?.price === 'number' && data.price > 500 && data.price < 15000) {
-        const rounded = Number(data.price.toFixed(2));
-        lastKnownXauSpot = { priceUsd: rounded, provider: 'Gold-API Spot' };
-        return {
-          priceUsd: rounded,
-          source: 'live',
-          provider: 'Gold-API Spot',
-          updatedAt: nowLabel,
-        };
-      }
-    }
-  } catch {
-    // Try fallback live endpoint
-  }
-
-  // Quaternary: fawazahmed0 currency-api (XAU -> USD)
+  // Tertiary: fawazahmed0 currency-api (XAU -> USD)
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
@@ -558,11 +532,14 @@ export async function fetchAllLiveMarkets(): Promise<LiveMarketsSnapshot> {
     try {
       const controller = new AbortController();
       const t = setTimeout(() => controller.abort(), 3200);
-      const r = await fetch('https://api.gold-api.com/price/XAG', { signal: controller.signal });
+      const r = await fetch('https://api.bybit.com/v5/market/tickers?category=linear&symbol=XAGUSDT', {
+        signal: controller.signal,
+      });
       clearTimeout(t);
       if (r.ok) {
-        const j = (await r.json()) as { price?: number };
-        if (typeof j?.price === 'number' && j.price > 5) return Number(j.price.toFixed(2));
+        const j = (await r.json()) as { result?: { list?: Array<{ lastPrice?: string }> } };
+        const px = Number(j?.result?.list?.[0]?.lastPrice);
+        if (Number.isFinite(px) && px > 5) return Number(px.toFixed(2));
       }
     } catch {
       // ignore

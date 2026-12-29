@@ -138,6 +138,7 @@ import { ChartSettingsModal, type ChartSettingsTab } from './ChartSettingsModal'
 import {
   getLatestBusPrices,
   publishSymbolTickDirect,
+  subscribeSymbolTick,
 } from '../utils/liveTickBus';
 import {
   getMarketStatusInfo,
@@ -1604,6 +1605,71 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       window.removeEventListener('tredaura-clear-ai-plan', handleClearAiPlan);
     };
   }, []);
+
+  // Direct zero-latency (<100ms) live WebSocket tick consumer calling candlestickSeries.update() smoothly like PrimeXBT
+  useEffect(() => {
+    const unsub = subscribeSymbolTick((tickSym, tickPrice, isBull) => {
+      if (tickSym !== symbol || replayActiveRef.current) return;
+      const cs = candleSeriesRef.current;
+      const bars = fullCandlesRef.current;
+      if (!cs || !bars || bars.length === 0 || !Number.isFinite(tickPrice) || tickPrice <= 0) return;
+
+      const stepSec = TIMEFRAME_SECONDS[timeframeRef.current] ?? 300;
+      const nowSec = Math.floor(Date.now() / 1000);
+      const bucketSec = Math.floor(nowSec / stepSec) * stepSec;
+      const lastBar = bars[bars.length - 1];
+      let nextBar: TerminalCandle;
+
+      if (bucketSec > lastBar.time) {
+        nextBar = {
+          time: bucketSec as UTCTimestamp,
+          open: tickPrice,
+          high: tickPrice,
+          low: tickPrice,
+          close: tickPrice,
+          volume: 0,
+        };
+        bars.push(nextBar);
+        if (bars.length > 1500) bars.shift();
+      } else {
+        if (lastBar.close === tickPrice && lastBar.high >= tickPrice && lastBar.low <= tickPrice) return;
+        nextBar = {
+          ...lastBar,
+          close: tickPrice,
+          high: Math.max(lastBar.high, tickPrice),
+          low: Math.min(lastBar.low, tickPrice),
+        };
+        bars[bars.length - 1] = nextBar;
+      }
+
+      livePriceRef.current = tickPrice;
+      isBullTickRef.current = isBull;
+      latestBarRef.current = nextBar;
+      lastCandleSeriesTimeRef.current = Number(nextBar.time);
+      try {
+        cs.update({
+          time: nextBar.time as UTCTimestamp,
+          open: nextBar.open,
+          high: nextBar.high,
+          low: nextBar.low,
+          close: nextBar.close,
+        });
+        syncFutureWhitespace(Number(nextBar.time));
+      } catch {
+        // ignore stale series during symbol switch
+      }
+      if (lastPriceLineBullRef.current !== isBull) {
+        lastPriceLineBullRef.current = isBull;
+        try {
+          cs.applyOptions({ priceLineColor: isBull ? '#16A34A' : '#DC2626' });
+        } catch {
+          // ignore
+        }
+      }
+      onLivePriceTickRef.current?.(tickSym, tickPrice, isBull);
+    });
+    return unsub;
+  }, [symbol, syncFutureWhitespace]);
 
   // Auto-clear broken Entry/SL/TP lines immediately if price breaches SL or breaks through the zone
   useEffect(() => {
@@ -4929,8 +4995,11 @@ const ProSmcTerminalInner: React.FC<ProSmcTerminalProps> = ({
       }, 500);
     };
 
-    // Quiet safety-net REST backup ONLY when the live WebSocket has been silent >6s (never fights active ticks)
+    // Live WebSocket ticks & 500ms auto-reconnect are owned by the single central LiveMarketProvider
     const ensureSpotWatchBackup = () => {
+      return;
+    };
+    const _unusedSpotWatchGuard = () => {
       if (disposed || spotWatchPollTimerId !== null || !isMarketOpenForSymbol(activeSym)) return;
       spotWatchPollTimerId = window.setInterval(() => {
         if (disposed || !historicalLoadedRef.current || replayActiveRef.current || !isMarketOpenForSymbol(activeSym)) return;

@@ -616,43 +616,21 @@ async function pollBybitOrderbookDepth(): Promise<void> {
 async function pollMetalsOilAndForex(): Promise<void> {
   if (!started) return;
 
-  // 1. Direct CORS-friendly Gold-API for real XAU/USD & XAG/USD
-  const [xauRes, xagRes, backendRes] = await Promise.all([
-    fetchJsonGuarded<{ price?: number }>('https://api.gold-api.com/price/XAU', 3500),
-    fetchJsonGuarded<{ price?: number }>('https://api.gold-api.com/price/XAG', 3500),
-    fetchJsonGuarded<{
-      quotes?: Record<string, { price?: number; changePct24h?: number }>;
-    }>(apiUrl('/api/markets/quotes'), 3500),
-  ]);
+  // Live XAU/XAG/USOIL/EUR/GBP ticks come exclusively from CORS-free Binance & Bybit WebSockets inside LiveMarketProvider.
+  // Backend /api/markets/quotes is used only for DXY index context.
+  const backendRes = await fetchJsonGuarded<{
+    quotes?: Record<string, { price?: number; changePct24h?: number }>;
+  }>(apiUrl('/api/markets/quotes'), 3500);
 
-  if (typeof xauRes?.price === 'number' && Number.isFinite(xauRes.price) && xauRes.price > 0) {
-    applyRealPrice('XAUUSD', xauRes.price, 'GOLD-API', false);
-  }
-  if (typeof xagRes?.price === 'number' && Number.isFinite(xagRes.price) && xagRes.price > 0) {
-    applyRealPrice('XAGUSD', xagRes.price, 'GOLD-API', false);
-  }
-
-  // 2. Backend live Yahoo Finance / FX feed for USOIL, EURUSD, GBPUSD, DXY (+ XAU/XAG fallback)
-  const q = backendRes?.quotes;
-  if (q) {
-    for (const [sym, entry] of Object.entries(q)) {
-      const px = entry?.price;
-      if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) continue;
-      if (sym === 'DXY') {
-        dxyPrice = Number(px.toFixed(2));
-        if (typeof entry.changePct24h === 'number' && Number.isFinite(entry.changePct24h)) {
-          dxyChangePct = Number(entry.changePct24h.toFixed(2));
-        }
-        updatedAt = Date.now();
-        emitThrottled();
-        continue;
-      }
-      if (isCryptoSymbol(sym)) continue; // Strictly owned by Bybit WS / REST
-      if ((sym === 'XAUUSD' && xauRes?.price) || (sym === 'XAGUSD' && xagRes?.price)) continue;
-      if (ALL_TRACKED_SYMBOLS.includes(sym as SmcSymbol)) {
-        applyRealPrice(sym as SmcSymbol, px, 'LIVE SPOT', false);
-      }
+  const dxyEntry = backendRes?.quotes?.DXY;
+  const dxyPx = dxyEntry?.price;
+  if (typeof dxyPx === 'number' && Number.isFinite(dxyPx) && dxyPx > 0) {
+    dxyPrice = Number(dxyPx.toFixed(2));
+    if (typeof dxyEntry?.changePct24h === 'number' && Number.isFinite(dxyEntry.changePct24h)) {
+      dxyChangePct = Number(dxyEntry.changePct24h.toFixed(2));
     }
+    updatedAt = Date.now();
+    emitThrottled();
   }
 }
 
@@ -660,13 +638,9 @@ export function startGlobalLivePriceEngine(): () => void {
   refCount += 1;
   if (!started) {
     started = true;
-    connectBybitWs();
-    void pollBybitAndFallbackCrypto();
-    void pollBybitOrderbookDepth();
+    // One-time initial seed only; live real-time ticks (<100ms) are owned exclusively by LiveMarketProvider WebSockets
     void pollMetalsOilAndForex();
-    cryptoPollTimer = window.setInterval(() => void pollBybitAndFallbackCrypto(), 3_000);
-    depthPollTimer = window.setInterval(() => void pollBybitOrderbookDepth(), 6_000);
-    metalsFxPollTimer = window.setInterval(() => void pollMetalsOilAndForex(), 5_000);
+    void pollBybitOrderbookDepth();
   }
 
   return () => {

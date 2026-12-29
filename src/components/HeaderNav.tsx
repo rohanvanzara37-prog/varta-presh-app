@@ -50,8 +50,24 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   const equityValueRef = useRef<HTMLSpanElement | null>(null);
 
   useEffect(() => {
-    const applyVisuals = (eq: number, pnl: number, count: number) => {
-      const color = pnl > 0.005 ? '#059669' : pnl < -0.005 ? '#E11D48' : 'var(--vp-text)';
+    let rafId: number | null = null;
+    let pending: { eq: number; pnl: number; count: number; isBull?: boolean } | null = null;
+
+    const flushVisuals = () => {
+      rafId = null;
+      if (!pending) return;
+      const { eq, pnl, count, isBull } = pending;
+      pending = null;
+      const color =
+        pnl > 0.005
+          ? '#059669'
+          : pnl < -0.005
+            ? '#E11D48'
+            : isBull === true
+              ? '#059669'
+              : isBull === false
+                ? '#E11D48'
+                : 'var(--vp-text)';
       const borderColor =
         pnl > 0.005
           ? 'rgba(16,185,129,0.35)'
@@ -89,10 +105,21 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
       }
     };
 
-    applyVisuals(demoEquity, demoFloatingPnl, openPositionsCount);
-    return subscribeAccountTick((payload) => {
-      applyVisuals(payload.equity, payload.floatingPnl, payload.openPositionsCount);
+    const schedule = (eq: number, pnl: number, count: number, isBull?: boolean) => {
+      pending = { eq, pnl, count, isBull };
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flushVisuals);
+      }
+    };
+
+    schedule(demoEquity, demoFloatingPnl, openPositionsCount);
+    const unsub = subscribeAccountTick((payload) => {
+      schedule(payload.equity, payload.floatingPnl, payload.openPositionsCount, payload.isBull);
     });
+    return () => {
+      unsub();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, [demoEquity, demoFloatingPnl, openPositionsCount]);
 
   const pnlColor =
